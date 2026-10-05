@@ -4,7 +4,7 @@ PATCHLEVEL = 1
 SUBLEVEL = 157
 EXTRAVERSION =
 NAME = Curry Ramen
-SAMPATCHLEVEL = DZE1
+SAMPATCHLEVEL = DZG1
 
 # *DOCUMENTATION*
 # To see a list of typical targets execute "make help"
