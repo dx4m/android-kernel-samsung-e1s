@@ -27,7 +27,7 @@
 STUI_DEBUG_PARAM_DECLARE(tuihw, STUI_LOG_LEVEL);
 
 #define trace_print(lvl, param, fmt, ...)			\
-	do { if (lvl <= param) pr_err("TUIHW %s: "fmt, tui_print_prefix(lvl), ##__VA_ARGS__); } while (0)
+	do { if (lvl <= param) pr_info("TUIHW %s: "fmt, tui_print_prefix(lvl), ##__VA_ARGS__); } while (0)
 
 #define PRINT_LOG(x) trace_print(STUI_LOG_LEVEL_TRACE, tuihw_verbosity, "%s", x)
 #define STUI_LOG_LIMIT 512

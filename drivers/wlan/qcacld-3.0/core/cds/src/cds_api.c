@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -125,6 +125,18 @@ cds_send_delba(struct cdp_ctrl_objmgr_psoc *psoc,
 }
 
 /**
+ * cds_dp_trigger_recovery() - callback for DP trigger recovery
+ * @reason: reason for recovery
+ *
+ * Return: None
+ */
+static inline void
+cds_dp_trigger_recovery(enum qdf_hang_reason reason)
+{
+	cds_trigger_recovery(reason);
+}
+
+/**
  * wlan_dp_stc_peer_event_notify() - Handle the peer map/unmap events
  * @soc: CDP soc
  * @event: Peer event
@@ -149,6 +161,7 @@ static struct ol_if_ops dp_ol_if_ops = {
 	.get_con_mode = cds_get_conparam,
 	.send_delba = cds_send_delba,
 	.dp_rx_get_pending = dp_rx_tm_get_pending,
+	.dp_trigger_recovery = cds_dp_trigger_recovery,
 #ifdef DP_MEM_PRE_ALLOC
 	.dp_prealloc_get_context = dp_prealloc_get_context_memory,
 	.dp_prealloc_put_context = dp_prealloc_put_context_memory,
@@ -173,7 +186,9 @@ static struct ol_if_ops dp_ol_if_ops = {
 #endif
 #ifdef WLAN_DP_FEATURE_STC
 	.dp_peer_event_notify = wlan_dp_stc_peer_event_notify,
+	.rx_fst_inv_peer_id = wlan_dp_fisa_rx_fst_inv_peer_id,
 #endif
+	.peer_sta_kickout = wma_peer_sta_kickout,
 	/* TODO: Add any other control path calls required to OL_IF/WMA layer */
 };
 #else /* !QCA_WIFI_QCA8074 */
@@ -181,6 +196,24 @@ static struct ol_if_ops dp_ol_if_ops = {
 	.dp_rx_get_pending = cds_get_rx_thread_pending,
 };
 #endif /* QCA_WIFI_QCA8074 */
+
+static scan_flush_recovery_callback cds_scan_flush_recovery_callback;
+
+void cds_register_scan_flush_recovery_callback(scan_flush_recovery_callback cb)
+{
+	cds_scan_flush_recovery_callback = cb;
+}
+
+void cds_unregister_scan_flush_recovery_callback(void)
+{
+	cds_scan_flush_recovery_callback = NULL;
+}
+
+void cds_scan_flush_on_recovery(void)
+{
+	if (cds_scan_flush_recovery_callback)
+		cds_scan_flush_recovery_callback();
+}
 
 static void cds_trigger_recovery_work(void *param);
 
@@ -313,64 +346,16 @@ static void cds_update_recovery_reason(enum qdf_hang_reason recovery_reason)
 	gp_cds_context->recovery_reason = recovery_reason;
 }
 
-/**
- * cds_sys_reboot_lock_init() - Create lock for system reboot
- *
- * Return: QDF_STATUS_SUCCESS if the lock was created and an error on failure
- */
-static QDF_STATUS cds_sys_reboot_lock_init(void)
-{
-	return qdf_mutex_create(&gp_cds_context->sys_reboot_lock);
-}
-
-/**
- * cds_sys_reboot_lock_deinit() - destroy lock for system reboot
- *
- * Return: none
- */
-static void cds_sys_reboot_lock_deinit(void)
-{
-	qdf_mutex_destroy(&gp_cds_context->sys_reboot_lock);
-}
-
-void cds_set_sys_rebooting(void)
-{
-	qdf_mutex_acquire(&gp_cds_context->sys_reboot_lock);
-	cds_set_driver_state(CDS_DRIVER_STATE_SYS_REBOOTING);
-	qdf_mutex_release(&gp_cds_context->sys_reboot_lock);
-}
-
-bool cds_sys_reboot_protect(void)
-{
-	enum cds_driver_state state;
-
-	qdf_mutex_acquire(&gp_cds_context->sys_reboot_lock);
-
-	state = cds_get_driver_state();
-	return __CDS_IS_DRIVER_STATE(state, CDS_DRIVER_STATE_SYS_REBOOTING);
-}
-
-void cds_sys_reboot_unprotect(void)
-{
-	qdf_mutex_release(&gp_cds_context->sys_reboot_lock);
-}
-
 QDF_STATUS cds_init(void)
 {
 	QDF_STATUS status;
 
 	gp_cds_context = &g_cds_context;
 
-	status = cds_sys_reboot_lock_init();
-	if (QDF_IS_STATUS_ERROR(status)) {
-		cds_err("Failed to init sys reboot lock; status:%u", status);
-		goto deinit;
-	}
-
 	status = cds_recovery_work_init();
 	if (QDF_IS_STATUS_ERROR(status)) {
 		cds_err("Failed to init recovery work; status:%u", status);
-		goto destroy_lock;
+		goto deinit;
 	}
 
 	cds_ssr_protect_init();
@@ -393,8 +378,6 @@ QDF_STATUS cds_init(void)
 
 	return QDF_STATUS_SUCCESS;
 
-destroy_lock:
-	cds_sys_reboot_lock_deinit();
 deinit:
 	gp_cds_context = NULL;
 	qdf_mem_zero(&g_cds_context, sizeof(g_cds_context));
@@ -430,7 +413,6 @@ void cds_deinit(void)
 	/* currently, no ssr_protect_deinit */
 
 	cds_recovery_work_deinit();
-	cds_sys_reboot_lock_deinit();
 
 	gp_cds_context = NULL;
 	qdf_mem_zero(&g_cds_context, sizeof(g_cds_context));
@@ -754,21 +736,6 @@ static qdf_notif_block cds_hang_event_notifier = {
 };
 
 /**
- * cds_set_exclude_selftx_from_cca_busy_time() - Set exclude self tx time
- * from cca busy time bool in cds config
- * @exclude_selftx_from_cca_busy: Bool to be stored in cds config
- * @cds_cfg: Pointer to cds config
- *
- * Return: None
- */
-static void
-cds_set_exclude_selftx_from_cca_busy_time(bool exclude_selftx_from_cca_busy,
-					  struct cds_config_info *cds_cfg)
-{
-	cds_cfg->exclude_selftx_from_cca_busy = exclude_selftx_from_cca_busy;
-}
-
-/**
  * cds_open() - open the CDS Module
  *
  * cds_open() function opens the CDS Scheduler
@@ -884,9 +851,6 @@ QDF_STATUS cds_open(struct wlan_objmgr_psoc *psoc)
 		goto err_htc_close;
 	}
 
-	cds_set_exclude_selftx_from_cca_busy_time(
-				hdd_ctx->config->exclude_selftx_from_cca_busy,
-				cds_cfg);
 	/*Open the WMA module */
 	status = wma_open(psoc, hdd_update_tgt_cfg, cds_cfg,
 			  hdd_ctx->target_type);
@@ -1060,7 +1024,8 @@ QDF_STATUS cds_dp_open(struct wlan_objmgr_psoc *psoc)
 	    hdd_ctx->target_type == TARGET_TYPE_PEACH ||
 	    hdd_ctx->target_type == TARGET_TYPE_WCN6450 ||
 	    hdd_ctx->target_type == TARGET_TYPE_WCN7750 ||
-	    hdd_ctx->target_type == TARGET_TYPE_QCC2072) {
+	    hdd_ctx->target_type == TARGET_TYPE_QCC2072 ||
+	    hdd_ctx->target_type == TARGET_TYPE_FIG) {
 		qdf_status = cdp_pdev_init(cds_get_context(QDF_MODULE_ID_SOC),
 					   gp_cds_context->htc_ctx,
 					   gp_cds_context->qdf_ctx, 0);
@@ -2094,7 +2059,7 @@ static void cds_trigger_recovery_handler(const char *func, const uint32_t line)
 
 	cds_err("critical host timeout trigger fw recovery for reason code %d",
 		gp_cds_context->recovery_reason);
-
+	cds_scan_flush_on_recovery();
 	cds_set_recovery_in_progress(true);
 	cds_set_assert_target_in_progress(true);
 	if (pld_force_collect_target_dump(qdf->dev))
@@ -3009,6 +2974,7 @@ cds_dp_get_vdev_stats(uint8_t vdev_id, struct cds_vdev_dp_stats *stats)
 		stats->tx_retries_mpdu = vdev_stats->tx.retries_mpdu;
 		stats->tx_mpdu_success_with_retries =
 			vdev_stats->tx.mpdu_success_with_retries;
+		stats->tx_dropped = vdev_stats->tx_i.dropped.dropped_pkt.num;
 		ret = true;
 	}
 

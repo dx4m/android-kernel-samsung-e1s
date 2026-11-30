@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0
 VERSION = 6
 PATCHLEVEL = 1
-SUBLEVEL = 157
+SUBLEVEL = 162
 EXTRAVERSION =
 NAME = Curry Ramen
-SAMPATCHLEVEL = DZG1
+SAMPATCHLEVEL = EZIF
 
 # *DOCUMENTATION*
 # To see a list of typical targets execute "make help"

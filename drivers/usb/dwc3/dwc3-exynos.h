@@ -129,6 +129,7 @@ struct dwc3_exynos {
 	struct freq_qos_request qos_req_cpu_cl0;
 
 	bool		usb_data_enabled;
+	bool			id_active;
 };
 
 struct usb_xhci_pre_alloc {

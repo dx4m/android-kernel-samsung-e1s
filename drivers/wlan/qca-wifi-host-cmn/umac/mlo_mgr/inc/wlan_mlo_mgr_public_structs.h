@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -36,6 +36,7 @@
 #ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
 #include "cfg_mlme_generic.h"
 #endif
+#include <wlan_mgmt_txrx_utils_api.h>
 
 /* MAX MLO dev support */
 #ifndef WLAN_UMAC_MLO_MAX_VDEVS
@@ -110,6 +111,7 @@ struct ptqm_migrate_peer_context;
 
 /* MLO link id max value */
 #define MAX_MLO_LINK_ID 15
+#define WLAN_MAX_AID_VALUE        0xFFFF
 
 #ifdef WLAN_MLO_MULTI_CHIP
 
@@ -158,7 +160,7 @@ enum MLO_SOC_LIST {
 /* MLO Bridge link */
 #define MLO_NUM_CHIPS_FOR_BRIDGE_LINK 4
 #define MLO_MAX_BRIDGE_LINKS_PER_MLD 2
-#define MLO_MAX_BRIDGE_LINKS_PER_RADIO 8
+#define MLO_MAX_BRIDGE_LINKS_PER_RADIO WLAN_MAX_PDEV_BRIDGE_VDEVS
 
 /**
  * struct mlo_chip_info: MLO chip info per link
@@ -273,6 +275,85 @@ typedef QDF_STATUS
 (*mlo_mgr_link_switch_notifier_cb)(struct wlan_objmgr_vdev *vdev,
 				   struct wlan_mlo_link_switch_req *lswitch_req,
 				   enum wlan_mlo_link_switch_notify_reason notify_reason);
+
+/**
+ * struct wlan_mlo_link_recfg_bss_info - Data Structure for one link of
+ * reconfiguration add/del information.
+ * @vdev_id: assigned vdev id for add link only
+ * @link_id: IEEE Link id
+ * @freq: channel frequency to be deleted/added
+ * @ap_link_addr: AP Link address to be deleted/added
+ * @self_link_addr: self link address for add link only
+ * @status_code: status code updated after link reconfig response is received.
+ * @link_assoc_rsp: Link specific association response for add link only
+ */
+struct wlan_mlo_link_recfg_bss_info {
+	uint8_t vdev_id;
+	uint8_t link_id;
+	qdf_freq_t freq;
+	struct qdf_mac_addr ap_link_addr;
+	struct qdf_mac_addr self_link_addr;
+	enum wlan_status_code status_code;
+	struct element_info link_assoc_rsp;
+};
+
+/**
+ * struct wlan_mlo_link_recfg_info - Data Structure for of link
+ * reconfiguration add/del information.
+ * @link: ap link info
+ * @num_links: number of ap bss info in list
+ */
+struct wlan_mlo_link_recfg_info {
+	struct wlan_mlo_link_recfg_bss_info link[WLAN_MAX_ML_BSS_LINKS];
+	uint8_t num_links;
+};
+
+/*
+ * struct wlan_mlo_link_recfg_ind_param - Link recfg indication params
+ * @vdev_id: vdev id
+ * @ap_mld_addr: ap mld address
+ * @trigger_reason: link recfg trigger reason
+ * @trigger_result: link recfg result if trigger reason is
+ * ROAM_TRIGGER_REASON_FORCED
+ * @add_link: add link info
+ * @del_link: del link info
+ */
+struct wlan_mlo_link_recfg_ind_param {
+	uint8_t vdev_id;
+	struct qdf_mac_addr ap_mld_addr;
+	uint32_t trigger_reason;
+	uint32_t trigger_result;
+	struct wlan_mlo_link_recfg_info	add_link;
+	struct wlan_mlo_link_recfg_info del_link;
+};
+
+/*
+ * struct wlan_mlo_link_recfg_complete_params - Link recfg complete params
+ * @vdev_id: vdev id
+ * @ap_mld_addr: ap mld address
+ * @status: link recfg success or not
+ * @reassoc_if_failure: fw trigger reassoc or not if link recfg failed
+ */
+struct wlan_mlo_link_recfg_complete_params {
+	uint8_t vdev_id;
+	struct qdf_mac_addr ap_mld_addr;
+	uint32_t  status;
+	uint32_t  reassoc_if_failure;
+};
+
+/*
+ * struct wlan_mlo_ttlm_complete_params - TTLM complete params
+ * @vdev_id: vdev id
+ * @ap_mld_addr: ap mld address
+ * @status: TTLM success or not
+ * @reassoc_if_failure: fw trigger reassoc or not if TTLM failed
+ */
+struct wlan_mlo_ttlm_complete_params {
+	uint8_t vdev_id;
+	struct qdf_mac_addr ap_mld_addr;
+	uint32_t status;
+	uint32_t reassoc_if_failure;
+};
 
 #ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
 /*
@@ -452,12 +533,18 @@ struct wlan_mlo_key_mgmt {
  * struct mlo_link_bss_params - link bss param
  * @link_id: link id
  * @ap_mld_mac: mld mac address
+ * @ap_link_addr: ap link address
+ * @self_link_addr: self link address
  * @chan: channel
+ * @op_code: operation for provided link
  */
 struct mlo_link_bss_params {
 	int8_t link_id;
 	int8_t ap_mld_mac[QDF_MAC_ADDR_SIZE];
+	struct qdf_mac_addr ap_link_addr;
+	struct qdf_mac_addr self_link_addr;
 	struct wlan_channel *chan;
+	uint8_t op_code;
 };
 
 #ifdef WLAN_FEATURE_11BE_MLO
@@ -698,12 +785,18 @@ enum mlo_link_force_mode {
  *  Set force specific links because of AP side link removal
  * @MLO_LINK_FORCE_REASON_TDLS:
  *  Set force specific links because of TDLS operation
+ * @MLO_LINK_FORCE_REASON_LINK_DELETE:
+ *  Set link inactive because of link deleted
+ * @MLO_LINK_FORCE_REASON_SINGLE_LINK_EMLSR_OP:
+ *  Set force specific link as EMLSR link
  */
 enum mlo_link_force_reason {
 	MLO_LINK_FORCE_REASON_CONNECT    = 1,
 	MLO_LINK_FORCE_REASON_DISCONNECT = 2,
 	MLO_LINK_FORCE_REASON_LINK_REMOVAL = 3,
 	MLO_LINK_FORCE_REASON_TDLS = 4,
+	MLO_LINK_FORCE_REASON_LINK_DELETE = 6,
+	MLO_LINK_FORCE_REASON_SINGLE_LINK_EMLSR_OP = 7,
 };
 
 /**
@@ -833,6 +926,10 @@ struct mlnawds_config {
 
 /* AP removed link flag bit position for link_status_flags in
  * struct mlo_link_info
+ * If link is deleted from setup links by link recfg, the link
+ * will be handled by similar behaviour as link removed. So use
+ * same flag to indicate link is removed from setup links for
+ * link delete case.
  */
 #define LS_F_AP_REMOVAL_BIT 0
 
@@ -840,6 +937,7 @@ struct mlnawds_config {
  * struct mlo_link_info - ML link info
  * @link_addr: link mac address
  * @link_id: link index
+ * @bpcc: Value of BPCC from the beacon or probe response in RNR or ML IE.
  * @is_bridge : Bridge peer or not
  * @chan_freq: Operating channel frequency
  * @nawds_config: peer's NAWDS configurarion
@@ -854,6 +952,7 @@ struct mlnawds_config {
 struct mlo_link_info {
 	struct qdf_mac_addr link_addr;
 	uint8_t link_id;
+	uint8_t bpcc;
 	bool is_bridge;
 	uint16_t chan_freq;
 #ifdef UMAC_SUPPORT_MLNAWDS
@@ -939,6 +1038,18 @@ struct wlan_mlo_sta_assoc_pending_list {
 };
 
 /**
+ * struct link_assoc_rsp_info - generated link specific assoc response data
+ * @ap_mld_addr: ap mld address
+ * @link_id: link id
+ * @assoc_rsp: generated link specific assoc response
+ */
+struct link_assoc_rsp_info {
+	struct qdf_mac_addr ap_mld_addr;
+	uint8_t link_id;
+	struct element_info assoc_rsp;
+};
+
+/**
  * struct wlan_mlo_sta - MLO sta additional info
  * @wlan_connect_req_links: list of vdevs selected for connection with the MLAP
  * @wlan_connected_links: list of vdevs associated with this MLO connection
@@ -947,9 +1058,9 @@ struct wlan_mlo_sta_assoc_pending_list {
  * @copied_conn_req: original connect req
  * @copied_conn_req_lock: lock for the original connect request
  * @assoc_rsp: Raw assoc response frame
+ * @link_assoc_rsp_cache: generated partner link assoc resp frames
  * @mlo_quiet_status:
  * @mlo_csa_param: CSA request parameters for mlo sta
- * @mlo_cu_param: critical update parameters for mlo sta
  * @disconn_req: disconnect req params
  * @copied_reassoc_rsp: Reassoc response copied from assoc link roam handling
  *                      to re-use while link connect in case of deferred/need
@@ -976,9 +1087,9 @@ struct wlan_mlo_sta {
 	qdf_mutex_t copied_conn_req_lock;
 #endif
 	struct element_info assoc_rsp;
+	struct link_assoc_rsp_info link_assoc_rsp_cache[WLAN_MAX_ML_BSS_LINKS];
 	struct mlo_sta_quiet_status mlo_quiet_status[WLAN_UMAC_MLO_MAX_VDEVS];
 	struct mlo_sta_csa_params mlo_csa_param[WLAN_UMAC_MLO_MAX_VDEVS];
-	struct mlo_sta_cu_params mlo_cu_param[WLAN_UMAC_MLO_MAX_VDEVS];
 	struct wlan_cm_disconnect_req *disconn_req;
 #ifdef WLAN_FEATURE_ROAM_OFFLOAD
 	struct wlan_cm_connect_resp *copied_reassoc_rsp;
@@ -1002,7 +1113,8 @@ struct wlan_mlo_sta {
 
 /**
  * struct wlan_mlo_ap - MLO AP related info
- * @num_ml_vdevs: number of vdevs to form MLD
+ * @vdev_up_candidate_count: Number of vdevs in the MLD to be transitioned to UP
+ *                           state.
  * @ml_aid_mgr: ML AID mgr
  * @mlo_ap_lock: lock to sync VDEV SM event
  * @mlo_vdev_quiet_bmap: Bitmap of vdevs for which quiet ie needs to enabled
@@ -1011,7 +1123,7 @@ struct wlan_mlo_sta {
  * @mlo_link_reject: Enum to indicate if MLO link rejection configuration
  */
 struct wlan_mlo_ap {
-	uint8_t num_ml_vdevs;
+	uint8_t vdev_up_candidate_count;
 	struct wlan_ml_vdev_aid_mgr *ml_aid_mgr;
 #ifdef WLAN_MLO_USE_SPINLOCK
 	qdf_spinlock_t mlo_ap_lock;
@@ -1081,11 +1193,14 @@ struct wlan_mlo_link_mac_update {
  * @epcs_ctx: EPCS related information
  * @ptqm_migrate_timer: timer for ptqm migration
  * @mlo_peer_id_bmap: mlo_peer_id bitmap for ptqm migration
+ * @link_rcfg_req: link reconfig request from user space
  * @link_ctx: link related information
+ * @link_recfg_ctx: link reconfig context
  * @mlo_max_recom_simult_links: Max Recommended Simultaneous Links
  * @mlo_extmld_cap_advertisement: Enable/disable Extended MLD Cap and OP
  *                                advertisement
  * @link_ptqm_migrate_ctx: PTQM migration link context
+ * @link_recfg_op_support: Peer link reconfig operation support
  */
 struct wlan_mlo_dev_context {
 	qdf_list_node_t node;
@@ -1120,9 +1235,12 @@ struct wlan_mlo_dev_context {
 	struct ptqm_migrate_link_req_context *link_ptqm_migrate_ctx
 		[WLAN_UMAC_MLO_MAX_VDEVS];
 #endif
+	struct mlo_link_recfg_user_req_params link_rcfg_req;
 	struct mlo_link_switch_context *link_ctx;
+	struct mlo_link_recfg_context *link_recfg_ctx;
 	uint8_t mlo_max_recom_simult_links;
 	bool mlo_extmld_cap_advertisement;
+	bool link_recfg_op_support;
 };
 
 /**
@@ -1225,6 +1343,7 @@ struct wlan_mlo_msd_cap {
  * @str_freq_sep: Frequency separation suggested by STR non-AP MLD
  *                OR Type of AP-MLD
  * @aar_support: AAR Support
+ * @link_reconfig_operation_support: link reconfig support
  * @reserved: Reserved
  */
 struct wlan_mlo_mld_cap {
@@ -1233,7 +1352,26 @@ struct wlan_mlo_mld_cap {
 		 tid2link_neg_support:2,
 		 str_freq_sep:5,
 		 aar_support:1,
-		 reserved:3;
+		 link_reconfig_operation_support:1,
+		 reserved:2;
+};
+
+/**
+ * struct wlan_mlo_ext_mld_cap - Extended MLD capabilities of MLD
+ * @op_update_para_support: Operation Parameter Update Support
+ * @recommended_max_simultaneous_links: Recommended Max Simultaneous Links
+ * @nstr_status_update_support: NSTR Status Update Support
+ * @emlsr_one_link_support: EMLSR Enablement On One Link Support
+ * @btm_recommended_for_multi_ap: BTM MLD Recommendation For Multiple APs Supp
+ * @reserved: Reserved
+ */
+struct wlan_mlo_ext_mld_cap {
+	uint32_t op_update_para_support:1,
+		 recommended_max_simultaneous_links:4,
+		 nstr_status_update_support:1,
+		 emlsr_one_link_support:1,
+		 btm_recommended_for_multi_ap:1,
+		 reserved:24;
 };
 
 #ifdef WLAN_FEATURE_11BE_MLO_TTLM
@@ -1281,6 +1419,8 @@ struct ttlm_state_sm {
  * @is_mesh_ml_peer: flag to indicate if ml_peer is MESH configured
  * @mesh_config: eack link peer's MESH configuration
  * @mlpeer_mldcap: MLD Capability information for ML peer
+ * @ext_mld_cap_present: Extended MLD capability present bit
+ * @mlpeer_ext_mldcap: Extended MLD capability info for ML peer
  * @mlpeer_nstrinfo: NSTR Capability info
  * @migrate_primary_umac_psoc_id: primary umac psoc id selected for umac
  * migration
@@ -1329,6 +1469,8 @@ struct wlan_mlo_peer_context {
 	struct mlnawds_config mesh_config[MAX_MLO_LINK_PEERS];
 #endif
 	struct wlan_mlo_mld_cap mlpeer_mldcap;
+	bool ext_mld_cap_present;
+	struct wlan_mlo_ext_mld_cap mlpeer_ext_mldcap;
 	struct mlo_nstr_info mlpeer_nstrinfo[WLAN_UMAC_MLO_MAX_VDEVS];
 	uint8_t migrate_primary_umac_psoc_id;
 	bool primary_umac_migration_in_progress;
@@ -1471,7 +1613,9 @@ struct wlan_mlo_bridge_sta {
  * @mlo_mlme_ext_sta_op_class:
  * @mlo_mlme_ext_peer_reassoc: Callback to process reassoc
  * @mlo_mlme_ext_connect_get_partner_info: Callback to get MLO partner info
+ * @mlo_mlme_ext_set_ieee_link_id: Callback to update ieee_link_id in vap
  * @mlo_mlme_ext_teardown_tdls: Callback to teardown TDLS
+ * @mlo_mlme_ext_link_add_join_continue: Callback to continue link add connecting
  */
 struct mlo_mlme_ext_ops {
 	QDF_STATUS (*mlo_mlme_ext_validate_conn_req)(
@@ -1516,22 +1660,32 @@ struct mlo_mlme_ext_ops {
 				struct wlan_objmgr_vdev *vdev,
 				const struct cfg80211_connect_params *req,
 				struct mlo_partner_info *partner_info);
+	QDF_STATUS (*mlo_mlme_ext_set_ieee_link_id)(struct wlan_objmgr_vdev *vdev);
 #endif
 	QDF_STATUS (*mlo_mlme_ext_teardown_tdls)(struct wlan_objmgr_psoc *psoc,
 						 uint8_t vdev_id);
+	QDF_STATUS (*mlo_mlme_ext_link_add_join_continue)(
+					struct wlan_objmgr_psoc *psoc,
+					uint8_t vdev_id,
+					QDF_STATUS recfg_rsp_status);
 };
 
 /*
  * struct mlo_osif_ext_ops - MLO manager to OSIF callback functions
  * @mlo_mgr_osif_update_bss_info: Callback to update each link connection info.
+ * @mlo_mgr_osif_clear_link_info: Callback to clear existing link info.
  * @mlo_mgr_osif_update_mac_addr: Callback to notify MAC addr update complete
  *                                from old link id to new link id for the vdev.
  * @mlo_roam_osif_update_mac_addr: Callback to notify MAC addr update during
 				   roam sync for the vdev.
  * @mlo_mgr_osif_link_rej_update_mac_addr: Callback to notify MAC addr update
  *                                for link rejection.
+ * @mlo_link_recfg_osif_update_mac_addr: Callback to notify mac addr update for
+ * link rejction in link recfg
  * @mlo_mgr_osif_link_switch_notification: Notify OSIF on start of link switch
  * @mlo_mgr_osif_update_link_state: update link state in OSIF
+ * @mlo_mgr_osif_chan_switch_notification: Callback to update standby link chan
+ *                                         info to HDD on channel switch.
  */
 struct mlo_osif_ext_ops {
 	QDF_STATUS
@@ -1539,13 +1693,18 @@ struct mlo_osif_ext_ops {
 					struct qdf_mac_addr *bssid,
 					int32_t link_id);
 
+	void (*mlo_mgr_osif_clear_link_info)(uint8_t vdev_id);
 	QDF_STATUS (*mlo_mgr_osif_update_mac_addr)(int32_t ieee_old_link_id,
 						   int32_t ieee_new_link_id,
 						   uint8_t vdev_id);
-	QDF_STATUS (*mlo_roam_osif_update_mac_addr)(struct wlan_objmgr_vdev *vdev,
+	QDF_STATUS (*mlo_roam_osif_update_mac_addr)(struct wlan_objmgr_vdev *primary_vdev,
+						    uint8_t vdev_id,
 						    struct qdf_mac_addr *old_self_mac,
 						    struct qdf_mac_addr *new_self_mac);
-
+	QDF_STATUS (*mlo_link_recfg_osif_update_mac_addr)(
+					struct wlan_objmgr_vdev *vdev,
+					struct qdf_mac_addr *old_self_mac,
+					struct qdf_mac_addr *new_self_mac);
 	QDF_STATUS (*mlo_mgr_osif_link_rej_update_mac_addr)(uint8_t ieee_rej_link_id,
 				     uint8_t ieee_acc_link_id, uint8_t vdev_id);
 
@@ -1556,6 +1715,10 @@ struct mlo_osif_ext_ops {
 
 	void (*mlo_mgr_osif_update_link_state)(uint8_t vdev_id,
 					       bool is_link_active);
+
+	QDF_STATUS
+	(*mlo_mgr_osif_chan_switch_notification)(
+					struct qdf_mac_addr *link_mac_address);
 };
 
 /* maximum size of vdev bitmap array for MLO link set active command */
@@ -1624,6 +1787,7 @@ struct mlo_link_num_param {
  * from set link event respone handler
  * @dont_reschedule_workqueue: don't reschedule force scc workqueue
  * after set link response
+ * @set_link_for_recfg: set link command for link recfg
  */
 struct mlo_control_flags {
 	bool overwrite_force_active_bitmap;
@@ -1632,6 +1796,7 @@ struct mlo_control_flags {
 	bool post_re_evaluate;
 	uint8_t post_re_evaluate_loops;
 	bool dont_reschedule_workqueue;
+	bool set_link_for_recfg;
 };
 
 /* struct ml_link_force_cmd - force command for links

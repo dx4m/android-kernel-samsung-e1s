@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -101,6 +101,11 @@ static inline int pld_pcie_wlan_hw_enable(void)
 	return 0;
 }
 
+static inline int pld_pcie_set_host_param(struct device *dev,
+					  const char *chip_name)
+{
+	return 0;
+}
 #else
 
 /**
@@ -130,6 +135,25 @@ int pld_pcie_wlan_enable(struct device *dev, struct pld_wlan_enable_cfg *config,
  *         Non zero failure code for errors
  */
 int pld_pcie_wlan_disable(struct device *dev, enum pld_driver_mode mode);
+
+/**
+ * pld_pcie_set_host_param() - set host param
+ * @dev: device
+ * @chip_name: chip name
+ *
+ * This function passes host param chipname.
+ * Return: 0 for success
+ *         Non zero failure code for errors
+ */
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+int pld_pcie_set_host_param(struct device *dev, const char *chip_name);
+#else
+static inline int pld_pcie_set_host_param(struct device *dev,
+					  const char *chip_name)
+{
+	return 0;
+}
+#endif
 
 #ifdef FEATURE_CNSS_HW_SECURE_DISABLE
 static inline int pld_pcie_wlan_hw_enable(void)
@@ -224,6 +248,11 @@ static inline int
 pld_pcie_smmu_unmap(struct device *dev, uint32_t iova_addr, size_t size)
 {
 	return 0;
+}
+
+static inline int pld_pcie_get_tsf_gpio(struct device *dev)
+{
+	return -EINVAL;
 }
 
 static inline int
@@ -511,6 +540,12 @@ static inline bool pld_pcie_audio_is_direct_link_supported(struct device *dev)
 	return false;
 }
 
+static inline int pld_pcie_get_direct_link_sid(struct device *dev,
+					       uint16_t *sid)
+{
+	return 0;
+}
+
 static inline bool pld_pcie_is_audio_shared_iommu_group(struct device *dev)
 {
 	return false;
@@ -577,6 +612,12 @@ pld_pcie_get_cpumask_for_wlan_tx_comp_interrupts(struct device *dev,
 {
 }
 
+static inline int
+pld_pcie_get_iova_info(struct device *dev, uint64_t *addr, uint64_t *size)
+{
+	return -EINVAL;
+}
+
 static inline
 int pld_pcie_set_vendor_wonder_priv_data(const void *priv_data)
 {
@@ -593,6 +634,14 @@ static inline int pld_pcie_set_wfc_mode(struct device *dev,
 	return 0;
 }
 #endif
+
+/**
+ * pld_pcie_get_tsf_gpio() - Get GPIO pin number for GPIO IRQ based TSF sync
+ * @dev: device
+ *
+ * Return: GPIO pin number; Negative error code for failure
+ */
+int pld_pcie_get_tsf_gpio(struct device *dev);
 
 /**
  * pld_pcie_get_fw_files_for_target() - Get FW file names
@@ -677,7 +726,8 @@ pld_pcie_qmi_send(struct device *dev, int type, void *cmd,
 }
 
 #if defined(WLAN_CHIPSET_STATS) && \
-	(LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
+	((LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)) || \
+	 defined(CNSS_QMI_ASYNC_EVENT_SUPPORT))
 static inline int
 pld_pcie_register_qmi_ind(struct device *dev, void *cb_ctx,
 			  int (*cb)(void *ctx, uint16_t type,
@@ -923,7 +973,8 @@ static inline int pld_pcie_get_pci_slot(struct device *dev)
 }
 #endif
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
+#if ((LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)) || \
+	defined(CNSS_PLAT_WIFI_KOBJ_SUPPORT))
 static inline struct kobject *pld_pcie_get_wifi_kobj(struct device *dev)
 {
 	return cnss_get_wifi_kobj(dev);
@@ -1105,6 +1156,24 @@ int pld_pcie_get_fw_lpass_shared_mem(struct device *dev, dma_addr_t *iova,
 }
 #endif
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
+static inline int pld_pcie_get_direct_link_sid(struct device *dev,
+						uint16_t *sid)
+{
+#if defined(CONFIG_CNSS_EXYNOS)
+	return -EINVAL;
+#else
+	return cnss_get_direct_link_sid(dev, sid);
+#endif
+}
+#else
+static inline int pld_pcie_get_direct_link_sid(struct device *dev,
+						uint16_t *sid)
+{
+	return -EINVAL;
+}
+#endif
+
 #ifdef CONFIG_DT_CPU_MASK_DP_INTR
 static inline void
 pld_pcie_get_cpumask_for_wlan_rx_interrupts(struct device *dev,
@@ -1132,6 +1201,16 @@ pld_pcie_get_cpumask_for_wlan_tx_comp_interrupts(struct device *dev,
 {
 }
 #endif /* CONFIG_DT_CPU_MASK_DP_INTR */
+
+static inline int
+pld_pcie_get_iova_info(struct device *dev, uint64_t *addr, uint64_t *size)
+{
+#if defined(CONFIG_CNSS_EXYNOS)
+	return -EINVAL;
+#else
+	return cnss_pci_get_iova_info(dev, addr, size);
+#endif
+}
 
 static inline
 int pld_pcie_set_vendor_wonder_priv_data(const void *priv_data)

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -444,7 +444,6 @@ static void lim_process_set_default_scan_ie_request(struct mac_context *mac_ctx,
 	uint16_t local_ie_len;
 	struct scheduler_msg msg_q = {0};
 	QDF_STATUS ret_code;
-	struct pe_session *pe_session;
 
 	if (!msg_buf) {
 		pe_err("msg_buf is NULL");
@@ -458,11 +457,9 @@ static void lim_process_set_default_scan_ie_request(struct mac_context *mac_ctx,
 	if (!local_ie_buf)
 		return;
 
-	pe_session = pe_find_session_by_vdev_id(mac_ctx,
-						set_ie_params->vdev_id);
 	if (lim_update_ext_cap_ie(mac_ctx,
 			(uint8_t *)set_ie_params->ie_data,
-			local_ie_buf, &local_ie_len, pe_session)) {
+			local_ie_buf, &local_ie_len, set_ie_params->vdev_id)) {
 		pe_err("Update ext cap IEs fails");
 		goto scan_ie_send_fail;
 	}
@@ -1276,6 +1273,46 @@ lim_is_mgmt_frame_loggable(uint8_t type, uint8_t subtype)
 }
 #endif
 
+static struct pe_session *
+lim_get_preauth_vdev_session(struct mac_context *mac,
+			     struct wlan_objmgr_vdev *vdev,
+			     tpSirMacMgmtHdr hdr)
+{
+	struct wlan_objmgr_vdev *preauth_vdev;
+	struct pe_session *pe_session = NULL;
+	uint8_t pdev_id;
+
+	pdev_id = wlan_objmgr_pdev_get_pdev_id(mac->pdev);
+	/*
+	 * In MLO roaming scenario when we try to initiate preauth to BSSID
+	 * that already exists on the other vdev, then wrong vdev id is fetch
+	 * resulting in preauth failure.
+	 * So fetch the correct vdev in such scenario by looking up the vdev
+	 * based on the DA address.
+	 */
+	preauth_vdev = wlan_objmgr_get_vdev_by_macaddr_from_psoc(
+					mac->psoc, pdev_id,
+					hdr->da, WLAN_LEGACY_MAC_ID);
+	if (!preauth_vdev) {
+		pe_err("not able to find preauth vdev by mac " QDF_MAC_ADDR_FMT,
+		       QDF_MAC_ADDR_REF(hdr->da));
+		return pe_session;
+	}
+
+	if (!cm_is_vdev_connecting(vdev) &&
+	    wlan_vdev_mlme_is_mlo_vdev(vdev) && preauth_vdev) {
+		pe_session = pe_find_session_by_vdev_id(
+					mac, wlan_vdev_get_id(preauth_vdev));
+		pe_debug("SAE: given vdev_id:%d lookup vdev_id:%d",
+			 wlan_vdev_get_id(vdev),
+			 wlan_vdev_get_id(preauth_vdev));
+	}
+
+	wlan_objmgr_vdev_release_ref(preauth_vdev, WLAN_LEGACY_MAC_ID);
+
+	return pe_session;
+}
+
 /**
  * lim_handle80211_frames()
  *
@@ -1305,6 +1342,7 @@ lim_handle80211_frames(struct mac_context *mac, struct scheduler_msg *limMsg,
 	tSirMacFrameCtl fc;
 	tpSirMacMgmtHdr pHdr = NULL;
 	struct pe_session *pe_session = NULL;
+	struct pe_session *preauth_pe_session = NULL;
 	uint8_t sessionId;
 	bool isFrmFt = false;
 	uint32_t frequency;
@@ -1494,6 +1532,11 @@ lim_handle80211_frames(struct mac_context *mac, struct scheduler_msg *limMsg,
 			break;
 
 		case SIR_MAC_MGMT_AUTH:
+			preauth_pe_session = lim_get_preauth_vdev_session(
+						mac, pe_session->vdev, pHdr);
+			if (preauth_pe_session)
+				pe_session = preauth_pe_session;
+
 			lim_process_auth_frame(mac, pRxPacketInfo,
 					       pe_session);
 			break;
@@ -2175,6 +2218,16 @@ static void lim_process_messages(struct mac_context *mac_ctx,
 		break;
 	case eWNI_SME_PASSTHRU_DEINIT_SESSION:
 		lim_passthrough_deinit_session(mac_ctx, msg->bodyptr);
+		qdf_mem_free((void *)msg->bodyptr);
+		msg->bodyptr = NULL;
+		break;
+	case WNI_SME_PASSTHRU_PEER_SETUP:
+		lim_passthrough_peer_setup(mac_ctx, msg->bodyptr);
+		qdf_mem_free((void *)msg->bodyptr);
+		msg->bodyptr = NULL;
+		break;
+	case WNI_SME_PASSTHRU_PEER_DEL:
+		lim_passthru_peer_del(mac_ctx, msg->bodyptr);
 		qdf_mem_free((void *)msg->bodyptr);
 		msg->bodyptr = NULL;
 		break;

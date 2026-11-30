@@ -326,7 +326,7 @@ static int kunit_mock_slsi_configure_tx_power_sar_scenario(struct net_device *de
 }
 
 #if !(defined(SCSC_SEP_VERSION) && SCSC_SEP_VERSION < 11) || defined(CONFIG_SCSC_WLAN_SUPPORT_6G)
-static u8 kunit_mock_slsi_bss_connect_type_get(struct slsi_dev *sdev, const u8 *ie, size_t ie_len, u8 *ie_type)
+static u8 kunit_mock_slsi_bss_connect_type_get(struct slsi_dev *sdev, const u8 *ie, size_t ie_len)
 {
 	const u8 *rsn;
 	u8 akm_type = 0;

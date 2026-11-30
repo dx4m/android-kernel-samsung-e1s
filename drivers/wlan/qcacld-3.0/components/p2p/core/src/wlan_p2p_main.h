@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2020 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -51,7 +51,9 @@
 #define p2p_debug_rl(params...) \
 	QDF_TRACE_DEBUG_RL(QDF_MODULE_ID_P2P, params)
 #define p2p_info_rl(params...) \
-		QDF_TRACE_INFO_RL(QDF_MODULE_ID_P2P, params)
+	QDF_TRACE_INFO_RL(QDF_MODULE_ID_P2P, params)
+#define p2p_err_rl(params...) \
+	QDF_TRACE_ERROR_RL(QDF_MODULE_ID_P2P, params)
 
 #define p2p_alert(params ...) \
 	QDF_TRACE_FATAL(QDF_MODULE_ID_P2P, params)
@@ -264,7 +266,6 @@ struct p2p_param {
  * @param:            p2p parameters to be used
  * @connection_status:Global P2P connection status
  * @mcc_quota_ev_os_if_cb:  callback to OS IF to indicate mcc quota event
- * @mgmt_frm_registration_update: mgmt frame registration update
  * @sta_vdev_for_p2p_dev_operations: Use sta vdev for p2p device operations
  * @sta_vdev_id: store sta vdev_id to use it for p2p device operation.
  */
@@ -288,7 +289,6 @@ struct p2p_soc_priv_obj {
 #ifdef WLAN_FEATURE_MCC_QUOTA
 	mcc_quota_event_callback mcc_quota_ev_os_if_cb;
 #endif
-	uint32_t mgmt_frm_registration_update;
 	bool sta_vdev_for_p2p_dev_operations;
 	uint32_t sta_vdev_id;
 };
@@ -382,6 +382,7 @@ struct p2p_ap_assist_dfs_ap_info {
  * to DFS owner capability and AP assisted params
  * @is_dfs_owner: Is DFS owner
  * @is_client_csa: Can client send CSA request
+ * @is_user_restrict_csa: User restrict CSA on P2P GO
  * @extn_cap_attr_found: Is extended cap attr found
  * @wlan_ap_info_attr_found: Is WLAN AP info attr found
  * @is_valid_ap_assist: Is assisted AP params valid
@@ -391,6 +392,7 @@ struct p2p_ap_assist_dfs_ap_info {
 struct p2p_ap_assist_dfs_group_info {
 	bool is_dfs_owner;
 	bool is_client_csa;
+	bool is_user_restrict_csa;
 	bool extn_cap_attr_found;
 	bool wlan_ap_info_attr_found;
 	bool is_valid_ap_assist;
@@ -698,26 +700,6 @@ p2p_check_and_force_scc_go_plus_go(struct wlan_objmgr_psoc *psoc,
 #endif /* WLAN_FEATURE_P2P_P2P_STA */
 
 /**
- * p2p_set_mgmt_frm_registration_update() - Set mgmt registration update
- * @psoc: pointer to psoc object
- * @mgmt_frm_registration_update: mgmt frame registration update value
- *
- * Return: None
- */
-void
-p2p_set_mgmt_frm_registration_update(struct wlan_objmgr_psoc *psoc,
-				     uint32_t mgmt_frm_registration_update);
-
-/**
- * p2p_get_mgmt_frm_registration_update() - Get mgmt registration update
- * @psoc: pointer to psoc object
- *
- * Return: uint32_t
- */
-uint32_t
-p2p_get_mgmt_frm_registration_update(struct wlan_objmgr_psoc *psoc);
-
-/**
  * p2p_parse_assoc_ie_for_device_info() - This function finds P2P interface
  * address from assocaition IE
  * @assoc_ie: Association request IE
@@ -727,7 +709,8 @@ p2p_get_mgmt_frm_registration_update(struct wlan_objmgr_psoc *psoc);
  */
 const uint8_t *p2p_parse_assoc_ie_for_device_info(const uint8_t *assoc_ie,
 						  uint32_t assoc_ie_len);
-#ifdef FEATURE_WLAN_SUPPORT_USD
+
+#if defined(FEATURE_WLAN_SUPPORT_USD) || defined(FEATURE_WLAN_SUPPORT_P2P_R2)
 /**
  * p2p_send_usd_params() - Sent USD parameters to target
  * @psoc: pointer to PSOC object
@@ -737,7 +720,40 @@ const uint8_t *p2p_parse_assoc_ie_for_device_info(const uint8_t *assoc_ie,
  */
 QDF_STATUS p2p_send_usd_params(struct wlan_objmgr_psoc *psoc,
 			       struct p2p_usd_attr_params *param);
-#endif /* FEATURE_WLAN_SUPPORT_USD */
+/**
+ * p2p_is_fw_support_usd() - wrapper API for API
+ * tgt_p2p_is_fw_support_usd()
+ * @psoc: pointer to PSOC object
+ *
+ * Return: true if USD is supported by FW else false
+ */
+bool p2p_is_fw_support_usd(struct wlan_objmgr_psoc *psoc);
+#endif /* FEATURE_WLAN_SUPPORT_USD || FEATURE_WLAN_SUPPORT_P2P_R2 */
+
+#ifdef FEATURE_WLAN_SUPPORT_P2P_R2
+/**
+ * p2p_is_vdev_wfd_r2_mode() - Returns true if current mode of VDEV operation
+ * is WFD-R2.
+ * @vdev: VDEV object manager.
+ *
+ * Return: bool
+ */
+bool p2p_is_vdev_wfd_r2_mode(struct wlan_objmgr_vdev *vdev);
+
+/**
+ * p2p_is_fw_support_wfd_r2() - wrapper API for API
+ * tgt_p2p_is_fw_support_wfd_r2()
+ * @psoc: pointer to PSOC object
+ *
+ * Return: true if WFD R2 is supported by FW else false
+ */
+bool p2p_is_fw_support_wfd_r2(struct wlan_objmgr_psoc *psoc);
+#else
+static inline bool p2p_is_vdev_wfd_r2_mode(struct wlan_objmgr_vdev *vdev)
+{
+	return false;
+}
+#endif /* FEATURE_WLAN_SUPPORT_P2P_R2 */
 
 /**
  * p2p_extract_ap_assist_dfs_params() - Extract P2P2 IE for assisted AP
@@ -763,6 +779,7 @@ QDF_STATUS p2p_extract_ap_assist_dfs_params(struct wlan_objmgr_vdev *vdev,
  * @vdev: VDEV object manager pointer of P2P entity
  * @is_dfs_owner: Pointer to get DFS owner capability in extended cap of P2P2 IE
  * @is_valid_ap_assist: Is assisted AP params valid
+ * @is_usr_restrict_csa: Is user restricted CSA
  * @ap_bssid: Pointer to get AP BSSID of assisted AP in DFS oper extracted from
  * wlan ap info attribute
  * @opclass: Operating class of the AP pointed in @ap_bssid
@@ -773,6 +790,7 @@ QDF_STATUS p2p_extract_ap_assist_dfs_params(struct wlan_objmgr_vdev *vdev,
 QDF_STATUS p2p_get_ap_assist_dfs_params(struct wlan_objmgr_vdev *vdev,
 					bool *is_dfs_owner,
 					bool *is_valid_ap_assist,
+					bool *is_usr_restrict_csa,
 					struct qdf_mac_addr *ap_bssid,
 					uint8_t *opclass, uint8_t *chan);
 
@@ -924,4 +942,27 @@ p2p_set_rand_mac_for_p2p_dev(struct wlan_objmgr_psoc *soc,
 			     uint32_t vdev_id, uint32_t freq,
 			     uint64_t rnd_cookie, uint32_t duration);
 
+/**
+ * p2p_is_p2p_go_noa_in_progress() - Check whether P2P GO single shot noa
+ * is in progress or not
+ * @pdev: PDEV object manager for P2P GO
+ * @vdev_id: vdev id
+ *
+ * Return: True/False
+ */
+bool p2p_is_p2p_go_noa_in_progress(struct wlan_objmgr_pdev *pdev,
+				   uint8_t vdev_id);
+
+/**
+ * p2p_force_restrict_dfs_go_csa() - API to handle user restricted CSA via
+ * test configuration.
+ * @vdev: VDEV object manager.
+ * @val: User config value.
+ *
+ * API to configure restriction of CSA from user for assisted P2P group.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+p2p_force_restrict_dfs_go_csa(struct wlan_objmgr_vdev *vdev, bool val);
 #endif /* _WLAN_P2P_MAIN_H_ */

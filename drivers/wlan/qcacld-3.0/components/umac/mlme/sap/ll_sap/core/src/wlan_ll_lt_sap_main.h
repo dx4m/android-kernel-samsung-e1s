@@ -27,6 +27,7 @@
 #include <qdf_types.h>
 #include "wlan_ll_sap_main.h"
 #include "wlan_ll_sap_public_structs.h"
+#include "wlan_serialization_api.h"
 
 /**
  * ll_lt_sap_is_supported() - Check if ll_lt_sap is supported or not
@@ -78,6 +79,18 @@ QDF_STATUS ll_lt_sap_init(struct wlan_objmgr_vdev *vdev);
  * else error code
  */
 QDF_STATUS ll_lt_sap_deinit(struct wlan_objmgr_vdev *vdev);
+
+/**
+ * ll_lt_sap_high_ap_availability_ser_cmd_remove() - Remove high ap availability
+ * command from serialization
+ * @vdev: LL_LT_SAP vdev
+ * @type: Type of the serialization command
+ *
+ * Return: none
+ */
+void ll_lt_sap_high_ap_availability_ser_cmd_remove(
+					struct wlan_objmgr_vdev *vdev,
+					enum wlan_serialization_cmd_type type);
 
 /**
  * ll_lt_sap_high_ap_availability() - Request for high ap availability
@@ -133,6 +146,15 @@ bool ll_lt_sap_get_bearer_switch_cap_for_csa(struct wlan_objmgr_psoc *psoc);
 bool ll_lt_sap_is_freq_in_avoid_list(
 			struct ll_sap_psoc_priv_obj *ll_sap_psoc_obj,
 			qdf_freq_t freq);
+
+/**
+ * ll_lt_sap_flush_old_entries() - Flush old channels stored in DCS database
+ * by ageout time
+ * @ll_sap_psoc_obj: pointer to ll_sap_psoc object
+ *
+ * Return: True/False
+ */
+void ll_lt_sap_flush_old_entries(struct ll_sap_psoc_priv_obj *ll_sap_psoc_obj);
 
 /**
  * ll_lt_store_to_avoid_list_and_flush_old() - Store the current frequency in

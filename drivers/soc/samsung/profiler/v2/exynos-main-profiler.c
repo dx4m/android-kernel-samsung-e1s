@@ -6,6 +6,7 @@
 
 /* 9925 ~ 9945 has 512KB * 16 ways, total 8MB */
 #define MAX_LLC_WAY 16
+#define RESET_MO_VAL 0x10
 
 /******************************************************************************/
 /*                               Global Variables                             */
@@ -916,6 +917,9 @@ static void control_mo(int id, int value)
 		for (idx = 0; idx < profiler.len_mo_id; idx++)
 			bts_change_mo(profiler.bts_idx, profiler.mo_id[idx], value, value);
 	} else if (profiler.bts_added) {
+		for (idx = 0; idx < profiler.len_mo_id; idx++) {
+			bts_change_mo(profiler.bts_idx, profiler.mo_id[idx], RESET_MO_VAL, RESET_MO_VAL);
+		}
 		bts_del_scenario(profiler.bts_idx);
 		profiler.bts_added = 0;
 	}

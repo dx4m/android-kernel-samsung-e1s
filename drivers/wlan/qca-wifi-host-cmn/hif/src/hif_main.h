@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -103,6 +103,7 @@
 #define QCA6490_DEVICE_ID (0x1103)
 #define MANGO_DEVICE_ID (0x110a)
 #define PEACH_DEVICE_ID (0x110e)
+#define FIG_DEVICE_ID (0x1111)
 
 /* TODO: change IDs for Moselle */
 #define QCA6750_EMULATION_DEVICE_ID (0x010c)
@@ -223,12 +224,12 @@ struct hif_latency_detect {
 	qdf_time_t credit_report_time;
 };
 #endif
-
 /*
  * Note: For MCL, #if defined (HIF_CONFIG_SLUB_DEBUG_ON) needs to be checked
  * for defined here
  */
-#if defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF)
+#if defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF) ||\
+	defined(RECORD_DP_CE_EVTS)
 
 #define HIF_CE_MAX_LATEST_HIST 2
 #define HIF_CE_MAX_LATEST_EVTS 2
@@ -249,6 +250,9 @@ struct ce_desc_hist {
 	uint8_t ce_id_hist_map[CE_COUNT_MAX];
 	bool enable[CE_COUNT_MAX];
 	bool data_enable[CE_COUNT_MAX];
+#ifdef RECORD_DP_CE_EVTS
+	uint64_t evt_mask[CE_COUNT_MAX];
+#endif
 	qdf_mutex_t ce_dbg_datamem_lock[CE_COUNT_MAX];
 	uint32_t hist_index;
 	uint32_t hist_id;
@@ -260,7 +264,7 @@ void hif_record_latest_evt(struct ce_desc_hist *ce_hist,
 			   uint8_t type,
 			   int ce_id, uint64_t time,
 			   uint32_t hp, uint32_t tp);
-#endif /*defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF)*/
+#endif /*HIF_CONFIG_SLUB_DEBUG_ON || HIF_CE_DEBUG_DATA_BUF|| RECORD_DP_CE_EVTS*/
 
 /**
  * struct hif_cfg() - store ini config parameters in hif layer
@@ -348,6 +352,7 @@ struct hif_reg_write_soc_stats {
  * @work_scheduled_time: work scheduled time (qdf_log_timestamp)
  * @dequeue_time: dequeue time (qdf_log_timestamp)
  * @cpu_id: record cpuid when schedule work
+ * @ce_cmn_reg_cfg_support_qmi: support of ce common reg config over qmi.
  */
 struct hif_reg_write_q_elem {
 	struct CE_state *ce_state;
@@ -444,9 +449,12 @@ struct hif_softc {
  * Note: For MCL, #if defined (HIF_CONFIG_SLUB_DEBUG_ON) needs to be checked
  * for defined here
  */
-#if defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF)
+#if defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF) ||\
+	defined(RECORD_DP_CE_EVTS)
 	struct ce_desc_hist hif_ce_desc_hist;
-#endif /*defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF)*/
+#endif /* defined(HIF_CONFIG_SLUB_DEBUG_ON) || defined(HIF_CE_DEBUG_DATA_BUF) ||
+	* defined(RECORD_DP_CE_EVTS)
+	*/
 #ifdef IPA_OFFLOAD
 	qdf_shared_mem_t *ipa_ce_ring;
 #endif
@@ -527,6 +535,9 @@ struct hif_softc {
 #endif /* FEATURE_HIF_DELAYED_REG_WRITE */
 #ifdef WLAN_DP_LOAD_BALANCE_SUPPORT
 	bool is_load_balance_enabled;
+#endif
+#ifdef CE_CMN_REG_CFG_QMI
+	bool ce_cmn_reg_cfg_support_qmi;
 #endif
 };
 
@@ -889,4 +900,9 @@ static inline bool hif_is_ep_vote_access_disabled(struct hif_softc *scn)
 	return false;
 }
 #endif
+
+#define BUSY_PRINT	0
+#define FULL_PRINT	1
+#define DIAG_PRINT	2
+QDF_STATUS hif_print_ce(struct hif_softc *scn, uint8_t print_type);
 #endif /* __HIF_MAIN_H__ */

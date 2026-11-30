@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -51,6 +51,7 @@ dp_wfds_send_config_msg(struct dp_direct_link_wfds_context *dl_wfds)
 	hal_ring_handle_t refill_ring;
 	qdf_dma_addr_t fw_lpass_mem_iova = 0;
 	qdf_size_t fw_lpass_mem_size;
+	uint16_t lpass_sid = 0;
 	uint8_t i;
 
 	qdf_dev = dp_ctx->qdf_dev;
@@ -215,6 +216,26 @@ dp_wfds_send_config_msg(struct dp_direct_link_wfds_context *dl_wfds)
 		dp_err("Unable to allocate apss_lpass shared memory");
 	}
 
+	if (qdf_dev->bus_type == QDF_BUS_TYPE_PCI) {
+		info->target_type_valid = 1;
+		info->target_type = QMI_WFDS_TARGET_TYPE_DISCRETE_V01;
+	} else if (qdf_dev->bus_type == QDF_BUS_TYPE_IPCI) {
+		info->target_type_valid = 1;
+		info->target_type = QMI_WFDS_TARGET_TYPE_INTG_V01;
+	} else {
+		dp_err("Direct link not supported for %d bus type",
+		       qdf_dev->bus_type);
+	}
+
+	status = pld_get_direct_link_sid(qdf_dev->dev, &lpass_sid);
+	if (QDF_IS_STATUS_SUCCESS(status)) {
+		info->wfds_lpass_sid_valid = 1;
+		info->wfds_lpass_sid = lpass_sid;
+		dp_info("Direct link LPASS SID value:%u", info->wfds_lpass_sid);
+	} else {
+		dp_err("Unable to get LPASS SID value");
+	}
+
 	status = wlan_qmi_wfds_send_config_msg(dp_ctx->psoc, info);
 	qdf_mem_free(info);
 
@@ -239,8 +260,7 @@ static QDF_STATUS
 dp_wfds_req_mem_msg(struct dp_direct_link_wfds_context *dl_wfds)
 {
 	struct wlan_qmi_wfds_mem_req_msg *info;
-	struct dp_soc *dp_soc =
-		wlan_psoc_get_dp_handle(dl_wfds->direct_link_ctx->dp_ctx->psoc);
+	struct dp_soc *dp_soc;
 	struct hif_opaque_softc *hif_ctx;
 	qdf_device_t qdf_dev;
 	QDF_STATUS status;
@@ -248,10 +268,15 @@ dp_wfds_req_mem_msg(struct dp_direct_link_wfds_context *dl_wfds)
 	uint16_t num_pages;
 	uint8_t i;
 
+	if (!dl_wfds)
+		return QDF_STATUS_E_NOSUPPORT;
+
+	dp_soc =
+		wlan_psoc_get_dp_handle(dl_wfds->direct_link_ctx->dp_ctx->psoc);
 	qdf_dev = dl_wfds->direct_link_ctx->dp_ctx->qdf_dev;
 
-	if (!dl_wfds || !dp_soc || !dp_soc->hif_handle || !qdf_dev)
-		return QDF_STATUS_E_NOSUPPORT;
+	if (!dp_soc || !dp_soc->hif_handle || !qdf_dev)
+		return QDF_STATUS_E_INVAL;
 
 	hif_ctx = dp_soc->hif_handle;
 
@@ -536,7 +561,7 @@ void
 dp_wfds_handle_request_mem_ind(struct wlan_qmi_wfds_mem_ind_msg *mem_msg)
 {
 	struct dp_direct_link_wfds_context *dl_wfds = gp_dl_wfds_ctx;
-	uint8_t i;
+	int i;
 
 	if (!dl_wfds)
 		return;
@@ -711,9 +736,10 @@ void dp_wfds_del_server(void)
 			mp_info = &dl_wfds->mem_arena_pages[i];
 			for (page_idx = 0; page_idx < mp_info->num_pages;
 			     page_idx++)
-				pld_audio_smmu_unmap(qdf_ctx->dev,
-				       mp_info->dma_pages[page_idx].page_p_addr,
-				       mp_info->page_size);
+				if (!dl_wfds->is_audio_shared_iommu_group)
+					pld_audio_smmu_unmap(qdf_ctx->dev,
+					mp_info->dma_pages[page_idx].page_p_addr,
+					mp_info->page_size);
 
 			dp_wfds_free_mem_arena(dl_wfds, i);
 		}
@@ -727,39 +753,44 @@ void dp_wfds_del_server(void)
 								     &buf_size);
 		qdf_assert(dma_addr);
 
-		while (num_pages--)
-			pld_audio_smmu_unmap(qdf_ctx->dev, dma_addr[num_pages],
-					     buf_size);
+		if (!dl_wfds->is_audio_shared_iommu_group) {
+			while (num_pages--)
+				pld_audio_smmu_unmap(qdf_ctx->dev,
+						     dma_addr[num_pages],
+						     buf_size);
+		}
 
 		qdf_mem_free(dma_addr);
 	}
 
 	if (dl_wfds_state >= DP_WFDS_SVC_CONFIG_DONE) {
-		pld_audio_smmu_unmap(qdf_ctx->dev,
-				     dl_wfds->iommu_cfg.shadow_rdptr_paddr,
-				     dl_wfds->iommu_cfg.shadow_rdptr_map_size);
-		pld_audio_smmu_unmap(qdf_ctx->dev,
-				     dl_wfds->iommu_cfg.shadow_wrptr_paddr,
-				     dl_wfds->iommu_cfg.shadow_wrptr_map_size);
-
-		for (i = 0; i < QMI_WFDS_CE_MAX_SRNG; i++)
+		if (!dl_wfds->is_audio_shared_iommu_group) {
 			pld_audio_smmu_unmap(qdf_ctx->dev,
+				dl_wfds->iommu_cfg.shadow_rdptr_paddr,
+				dl_wfds->iommu_cfg.shadow_rdptr_map_size);
+			pld_audio_smmu_unmap(qdf_ctx->dev,
+				dl_wfds->iommu_cfg.shadow_wrptr_paddr,
+				dl_wfds->iommu_cfg.shadow_wrptr_map_size);
+
+			for (i = 0; i < QMI_WFDS_CE_MAX_SRNG; i++)
+				pld_audio_smmu_unmap(qdf_ctx->dev,
 				dl_wfds->iommu_cfg.direct_link_srng_ring_base_paddr[i],
 				dl_wfds->iommu_cfg.direct_link_srng_ring_map_size[i]);
 
-		pld_audio_smmu_unmap(qdf_ctx->dev,
+			pld_audio_smmu_unmap(qdf_ctx->dev,
 			dl_wfds->iommu_cfg.direct_link_refill_ring_base_paddr,
 			dl_wfds->iommu_cfg.direct_link_refill_ring_map_size);
 
-		if (dl_wfds->fw_lpass_shared_mem_pa)
-			pld_audio_smmu_unmap(qdf_ctx->dev,
-					     dl_wfds->fw_lpass_shared_mem_pa,
-					     dl_wfds->fw_lpass_shared_mem_size);
+			if (dl_wfds->fw_lpass_shared_mem_pa)
+				pld_audio_smmu_unmap(qdf_ctx->dev,
+				dl_wfds->fw_lpass_shared_mem_pa,
+				dl_wfds->fw_lpass_shared_mem_size);
 
-		if (dl_wfds->apss_lpass_shared_mem_pa)
-			pld_audio_smmu_unmap(qdf_ctx->dev,
-					     dl_wfds->apss_lpass_shared_mem_pa,
-					     dl_wfds->apss_lpass_shared_mem_size);
+			if (dl_wfds->apss_lpass_shared_mem_pa)
+				pld_audio_smmu_unmap(qdf_ctx->dev,
+				dl_wfds->apss_lpass_shared_mem_pa,
+				dl_wfds->apss_lpass_shared_mem_size);
+		}
 
 		if (dl_wfds->apss_lpass_shared_mem_va)
 			qdf_mem_free_consistent(qdf_ctx, qdf_ctx->dev,

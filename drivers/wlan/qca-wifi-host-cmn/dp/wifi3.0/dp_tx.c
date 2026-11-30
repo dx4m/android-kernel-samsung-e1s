@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -31,7 +31,7 @@
 #include "qdf_module.h"
 #include <wlan_cfg.h>
 #include "dp_ipa.h"
-#if defined(MESH_MODE_SUPPORT) || defined(FEATURE_PERPKT_INFO)
+#if defined(MESH_MODE_SUPPORT)
 #include "if_meta_hdr.h"
 #endif
 #include "enet.h"
@@ -72,6 +72,10 @@
 
 /* disable TQM_BYPASS */
 #define TQM_BYPASS_WAR 0
+
+/* Added for HAPS usecase*/
+#define TRY_LOCK_TIMEOUT_NS    20000
+#define HP_UPDATE_TIME_LIMIT   1000
 
 #define DP_RETRY_COUNT 7
 #ifdef WLAN_PEER_JITTER
@@ -145,6 +149,9 @@ uint8_t sec_type_map[MAX_CDP_SEC_TYPE] = {HAL_TX_ENCRYPT_TYPE_NO_CIPHER,
 					  HAL_TX_ENCRYPT_TYPE_WAPI_GCM_SM4};
 qdf_export_symbol(sec_type_map);
 
+uint16_t cdp_latency_hist_bucket[] = {0, 5, 10, 20, 30, 50, 100, 200};
+uint16_t cdp_latency_perc_bucket[] = {50, 75, 90, 95, 99};
+
 #ifdef DP_FEATURE_TX_PAGE_POOL
 /**
  * dp_tx_is_page_pool_enabled() - Check if TX page pool is enabled
@@ -177,13 +184,15 @@ static void dp_tx_pp_orig_nbuf_free(struct dp_tx_desc_s *tx_desc)
  * @vdev: DP vdev handle
  * @nbuf: skb
  * @tx_desc: SW TX descriptor
+ * @new_nbuf: Newly allocated buffer
  *
  * This function allocates an nbuf from page pool memory, copies the
  * network layer generated TX packet into the page pool nbuf.
  */
-static qdf_nbuf_t
+static QDF_STATUS
 dp_tx_page_pool_handle_nbuf_single(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
-				   struct dp_tx_desc_s *tx_desc)
+				   struct dp_tx_desc_s *tx_desc,
+				   qdf_nbuf_t *new_nbuf)
 {
 	struct dp_soc *soc = vdev->pdev->soc;
 	struct dp_tx_page_pool *tx_pp = soc->tx_pp[vdev->vdev_id];
@@ -192,73 +201,108 @@ dp_tx_page_pool_handle_nbuf_single(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 	qdf_nbuf_t pp_nbuf;
 	qdf_page_t page;
 	uint32_t offset;
-	size_t size;
+	size_t size = qdf_nbuf_get_end_offset(nbuf);
+	bool is_sw_tso;
 
-	if (!dp_tx_is_page_pool_enabled(soc) || !tx_pp ||
-	    !tx_pp->page_pool_init)
-		return nbuf;
+	if (!dp_tx_is_page_pool_enabled(soc))
+		return QDF_STATUS_E_NOSUPPORT;
 
-	if (qdf_nbuf_get_dev_scratch(nbuf) != QDF_NBUF_SW_TSO_DEV_SCRATCH_VAL)
+	if (qdf_unlikely(!tx_pp || !tx_pp->page_pool_init)) {
+		if (!qdf_is_pp_nbuf(nbuf))
+			return QDF_STATUS_E_INVAL;
+
+		/* In cases where TX page pool is enabled in the
+		 * INI and TX page pool is not yet initialized,
+		 * Copy RX page pool buffer into a normal buffer before
+		 * DMA map.
+		 */
+		pp_nbuf = qdf_nbuf_alloc_simple(soc->osdev, size, 0, 0, FALSE);
+		if (qdf_unlikely(!pp_nbuf))
+			return QDF_STATUS_E_NOMEM;
+		goto copy_data;
+	}
+
+	is_sw_tso = (qdf_nbuf_get_dev_scratch(nbuf) ==
+			QDF_NBUF_SW_TSO_DEV_SCRATCH_VAL);
+	if (!is_sw_tso)
 		QDF_NBUF_CB_PADDR(nbuf) = 0;
 
 	if (tx_desc->flags & DP_TX_DESC_FLAG_TDLS_FRAME)
-		return nbuf;
-
-	/* Non linear SKBs are not expected in this path */
-	if (qdf_nbuf_is_nonlinear(nbuf))
-		return nbuf;
+		return QDF_STATUS_E_INVAL;
 
 	qdf_spin_lock_bh(&tx_pp->pp_lock);
 	pp_params = &tx_pp->tx_pool;
-	pp = pp_params->pp;
 
 	/* Skip SW TSO packets */
-	if (qdf_nbuf_get_dev_scratch(nbuf) == QDF_NBUF_SW_TSO_DEV_SCRATCH_VAL) {
+	if (is_sw_tso) {
 		if (qdf_is_pp_nbuf(nbuf))
 			pp_params->alloc_success++;
 		else
 			pp_params->alloc_fail++;
 
 		qdf_spin_unlock_bh(&tx_pp->pp_lock);
-		return nbuf;
+
+		/* Fill original nbuf into new_nbuf for SW TSO case,
+		 * page pool handling is already taken care for
+		 * SW TSO segments.
+		 */
+		*new_nbuf = nbuf;
+		return QDF_STATUS_SUCCESS;
 	}
 
-	if (!pp || qdf_page_pool_empty(pp))
-		goto alloc_fail;
+	/* Non linear SKBs are not expected in this path */
+	if (qdf_nbuf_is_nonlinear(nbuf)) {
+		pp_params->pp_err_nonlinear++;
+		qdf_spin_unlock_bh(&tx_pp->pp_lock);
+		return QDF_STATUS_E_INVAL;
+	}
 
-	size = qdf_nbuf_get_end_offset(nbuf);
+	pp = pp_params->pp;
 
-	pp_nbuf = qdf_nbuf_page_pool_alloc(soc->osdev, size, 0, 0, pp,
-					   &offset);
-	if (!pp_nbuf)
-		goto alloc_fail;
+	if (pp && !qdf_page_pool_empty(pp)) {
+		pp_nbuf = qdf_nbuf_page_pool_alloc(soc->osdev, size, 0, 0, pp,
+						   &offset);
+		if (qdf_likely(pp_nbuf)) {
+			pp_params->alloc_success++;
+			qdf_spin_unlock_bh(&tx_pp->pp_lock);
+			goto copy_data;
+		}
+	}
 
-	pp_params->alloc_success++;
+	/* Fallback to direct allocation */
+	pp_params->alloc_fail++;
+	pp_nbuf = qdf_nbuf_alloc_simple(soc->osdev, size, 0, 0, FALSE);
+	if (qdf_unlikely(!pp_nbuf)) {
+		pp_params->direct_alloc_fail++;
+		qdf_spin_unlock_bh(&tx_pp->pp_lock);
+		return QDF_STATUS_E_NOMEM;
+	}
 	qdf_spin_unlock_bh(&tx_pp->pp_lock);
 
-	/* Copy data in to the pp nbuf */
+copy_data:
+	/* Copy data in to the new nbuf */
 	qdf_mem_copy(pp_nbuf->data, nbuf->data, nbuf->len);
 	qdf_nbuf_set_pktlen(pp_nbuf, nbuf->len);
 	qdf_nbuf_copy_header(pp_nbuf, nbuf);
 
-	page = qdf_virt_to_head_page(pp_nbuf->data);
-	QDF_NBUF_CB_PADDR(pp_nbuf) = qdf_page_pool_get_dma_addr(page) + offset +
-				 qdf_nbuf_headroom(pp_nbuf);
+	if (qdf_is_pp_nbuf(pp_nbuf)) {
+		page = qdf_virt_to_head_page(pp_nbuf->data);
+		QDF_NBUF_CB_PADDR(pp_nbuf) = qdf_page_pool_get_dma_addr(page) +
+					      offset +
+					      qdf_nbuf_headroom(pp_nbuf);
+	}
 
 	tx_desc->nbuf = pp_nbuf;
 	tx_desc->orig_nbuf = nbuf;
+	*new_nbuf = pp_nbuf;
 
-	return pp_nbuf;
-
-alloc_fail:
-	pp_params->alloc_fail++;
-	qdf_spin_unlock_bh(&tx_pp->pp_lock);
-	return nbuf;
+	return QDF_STATUS_SUCCESS;
 }
 
 /**
  * dp_tx_release_pp_nbuf() - Free page pool nbuf in the TX descriptor.
  * @tx_desc: SW DP TX descriptor
+ * @nbuf: Network buffer
  *
  * This function frees the page pool nbuf attached to the TX descriptor.
  */
@@ -267,7 +311,7 @@ dp_tx_release_pp_nbuf(struct dp_tx_desc_s *tx_desc, qdf_nbuf_t nbuf)
 {
 	qdf_nbuf_t orig_nbuf;
 
-	if (!qdf_is_pp_nbuf(nbuf) || !tx_desc->orig_nbuf)
+	if (!tx_desc->orig_nbuf)
 		return nbuf;
 
 	qdf_nbuf_free(nbuf);
@@ -288,11 +332,12 @@ static inline void dp_tx_pp_orig_nbuf_free(struct dp_tx_desc_s *tx_desc)
 {
 }
 
-static inline qdf_nbuf_t
+static inline QDF_STATUS
 dp_tx_page_pool_handle_nbuf_single(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
-				   struct dp_tx_desc_s *tx_desc)
+				   struct dp_tx_desc_s *tx_desc,
+				   qdf_nbuf_t *new_nbuf)
 {
-	return nbuf;
+	return QDF_STATUS_E_NOSUPPORT;
 }
 
 static inline qdf_nbuf_t
@@ -733,17 +778,10 @@ static uint8_t dp_tx_prepare_htt_metadata(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 	    msdu_info->exception_fw) {
 		if (qdf_unlikely(qdf_nbuf_headroom(nbuf) <
 				 htt_desc_size_aligned)) {
-			nbuf = qdf_nbuf_realloc_headroom(nbuf,
-							 htt_desc_size_aligned);
+			nbuf = qdf_nbuf_realloc_headroom_no_free(
+							nbuf,
+							htt_desc_size_aligned);
 			if (!nbuf) {
-				/*
-				 * qdf_nbuf_realloc_headroom won't do skb_clone
-				 * as skb_realloc_headroom does. so, no free is
-				 * needed here.
-				 */
-				DP_STATS_INC(vdev,
-					     tx_i[msdu_info->xmit_type].dropped.headroom_insufficient,
-					     1);
 				qdf_print(" %s[%d] skb_realloc_headroom failed",
 					  __func__, __LINE__);
 				return 0;
@@ -753,7 +791,6 @@ static uint8_t dp_tx_prepare_htt_metadata(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 		hdr = qdf_nbuf_push_head(nbuf, htt_desc_size_aligned);
 		if (!hdr) {
 			dp_tx_err("Error in filling HTT metadata");
-
 			return 0;
 		}
 		qdf_mem_copy(hdr, desc_ext, htt_desc_size);
@@ -770,13 +807,14 @@ static uint8_t dp_tx_prepare_htt_metadata(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
  * @soc: soc handle
  * @tso_seg: TSO segment to process
  * @ext_desc: Pointer to MSDU extension descriptor
+ * @data_len: length of the tso segment
  *
  * Return: void
  */
 #if defined(FEATURE_TSO)
 static void dp_tx_prepare_tso_ext_desc(struct dp_soc *soc,
 				       struct qdf_tso_seg_t *tso_seg,
-				       void *ext_desc)
+				       void *ext_desc, uint16_t *data_len)
 {
 	uint8_t num_frag;
 	uint32_t tso_flags;
@@ -812,6 +850,7 @@ static void dp_tx_prepare_tso_ext_desc(struct dp_soc *soc,
 			tso_seg->tso_frags[num_frag].paddr, &lo, &hi);
 		hal_tx_ext_desc_set_buffer(ext_desc, num_frag, lo, hi,
 			tso_seg->tso_frags[num_frag].length);
+			*data_len += tso_seg->tso_frags[num_frag].length;
 	}
 
 	return;
@@ -819,7 +858,7 @@ static void dp_tx_prepare_tso_ext_desc(struct dp_soc *soc,
 #else
 static void dp_tx_prepare_tso_ext_desc(struct dp_soc *soc,
 				       struct qdf_tso_seg_t *tso_seg,
-				       void *ext_desc)
+				       void *ext_desc, uint16_t *data_len)
 {
 	return;
 }
@@ -1062,12 +1101,14 @@ QDF_COMPILE_TIME_ASSERT(dp_tx_htt_metadata_len_check,
  * @vdev: DP Vdev handle
  * @msdu_info: MSDU info to be setup in MSDU extension descriptor
  * @desc_pool_id: Descriptor Pool ID
+ * @data_len: length of the segment
  *
  * Return:
  */
 static
 struct dp_tx_ext_desc_elem_s *dp_tx_prepare_ext_desc(struct dp_vdev *vdev,
-		struct dp_tx_msdu_info_s *msdu_info, uint8_t desc_pool_id)
+		struct dp_tx_msdu_info_s *msdu_info, uint8_t desc_pool_id,
+		uint16_t *data_len)
 {
 	uint8_t i;
 	uint8_t cached_ext_desc[HAL_TX_EXT_DESC_WITH_META_DATA];
@@ -1105,6 +1146,7 @@ struct dp_tx_ext_desc_elem_s *dp_tx_prepare_ext_desc(struct dp_vdev *vdev,
 				seg_info->frags[i].paddr_lo,
 				seg_info->frags[i].paddr_hi,
 				seg_info->frags[i].len);
+			*data_len += seg_info->frags[i].len;
 		}
 
 		break;
@@ -1112,7 +1154,7 @@ struct dp_tx_ext_desc_elem_s *dp_tx_prepare_ext_desc(struct dp_vdev *vdev,
 	case dp_tx_frm_tso:
 		dp_tx_prepare_tso_ext_desc(soc,
 					   &msdu_info->u.tso_info.curr_seg->seg,
-					   &cached_ext_desc[0]);
+					   &cached_ext_desc[0], data_len);
 		break;
 
 
@@ -1164,7 +1206,7 @@ static void dp_tx_trace_pkt(struct dp_soc *soc,
 				 op_mode));
 
 	qdf_dp_trace_log_pkt(vdev_id, skb, QDF_TX, QDF_TRACE_DEFAULT_PDEV_ID,
-			     op_mode);
+			     op_mode, 0);
 
 	DPTRACE(qdf_dp_trace_data_pkt(skb, QDF_TRACE_DEFAULT_PDEV_ID,
 				      QDF_DP_TRACE_LI_DP_TX_PACKET_RECORD,
@@ -1421,6 +1463,41 @@ dp_tx_is_wds_ast_override_en(struct dp_soc *soc,
 }
 #endif
 
+#if defined(WLAN_MAX_PDEVS) && (WLAN_MAX_PDEVS == 1)
+static inline
+void dp_tx_multipass_pkt_drop(struct dp_vdev *vdev, uint8_t xmit_type)
+{
+	DP_STATS_INC(vdev, tx_i[xmit_type].dropped.multipass_en, 1);
+}
+
+static inline
+void dp_tx_pushhead_pkt_drop(struct dp_vdev *vdev, uint8_t xmit_type)
+{
+	DP_STATS_INC(vdev, tx_i[xmit_type].dropped.push_head_fail, 1);
+}
+
+static inline
+void dp_tx_metadatafail_pkt_drop(struct dp_vdev *vdev, uint8_t xmit_type)
+{
+	DP_STATS_INC(vdev, tx_i[xmit_type].dropped.prep_metadata_fail, 1);
+}
+#else
+static inline
+void dp_tx_multipass_pkt_drop(struct dp_vdev *vdev, uint8_t xmit_type)
+{
+}
+
+static inline
+void dp_tx_pushhead_pkt_drop(struct dp_vdev *vdev, uint8_t xmit_type)
+{
+}
+
+static inline
+void dp_tx_metadatafail_pkt_drop(struct dp_vdev *vdev, uint8_t xmit_type)
+{
+}
+#endif
+
 /**
  * dp_tx_prepare_desc_single() - Allocate and prepare Tx descriptor
  * @vdev: DP vdev handle
@@ -1452,10 +1529,10 @@ struct dp_tx_desc_s *dp_tx_prepare_desc_single(struct dp_vdev *vdev,
 		return NULL;
 
 	/* Allocate software Tx descriptor */
-	if (nbuf->protocol == QDF_NBUF_TRAC_EAPOL_ETH_TYPE)
+	if (qdf_unlikely(nbuf->protocol == QDF_NBUF_TRAC_EAPOL_ETH_TYPE))
 		tx_desc = dp_tx_spcl_desc_alloc(soc, desc_pool_id);
 	else
-		tx_desc = dp_tx_desc_alloc(soc, desc_pool_id);
+		tx_desc = dp_tx_desc_alloc(soc, desc_pool_id, nbuf);
 
 	if (qdf_unlikely(!tx_desc)) {
 		DP_STATS_INC(vdev,
@@ -1485,8 +1562,10 @@ struct dp_tx_desc_s *dp_tx_prepare_desc_single(struct dp_vdev *vdev,
 			vdev->qdf_opmode);
 
 	if (qdf_unlikely(vdev->multipass_en)) {
-		if (!dp_tx_multipass_process(soc, vdev, nbuf, msdu_info))
+		if (!dp_tx_multipass_process(soc, vdev, nbuf, msdu_info)) {
+			dp_tx_multipass_pkt_drop(vdev, xmit_type);
 			goto failure;
+		}
 	}
 
 	/* Packets marked by upper layer (OS-IF) to be sent to FW */
@@ -1545,13 +1624,16 @@ struct dp_tx_desc_s *dp_tx_prepare_desc_single(struct dp_vdev *vdev,
 
 		if (qdf_nbuf_push_head(nbuf, align_pad) == NULL) {
 			dp_tx_err("qdf_nbuf_push_head failed");
+			dp_tx_pushhead_pkt_drop(vdev, xmit_type);
 			goto failure;
 		}
 
 		htt_hdr_size = dp_tx_prepare_htt_metadata(vdev, nbuf,
 				msdu_info);
-		if (htt_hdr_size == 0)
+		if (htt_hdr_size == 0) {
+			dp_tx_metadatafail_pkt_drop(vdev, xmit_type);
 			goto failure;
+		}
 
 		tx_desc->length = qdf_nbuf_headlen(nbuf);
 		tx_desc->pkt_offset = align_pad + htt_hdr_size;
@@ -1581,6 +1663,40 @@ failure:
 	return NULL;
 }
 
+#if defined(WLAN_SOFTUMAC_SUPPORT) || defined(CONFIG_BORON)
+/**
+ * dp_tx_desc_update_length() - update the length field in tx descriptor
+ * @tx_desc: tx descriptor reference
+ * @flags: tx descriptor flgs
+ * @len: tso segment length
+ *
+ * In SOFTUMAC architecture, FW can't access the EXT_DESC memory to
+ * calculate the data payload size of the segment. Hence, update the
+ * data segment length in the TCL_DATA_CMD.data_len for SOFTUMAC
+ * architecture which is used by the FW to populate MSDU deatils
+ * structure to TQM.
+ *
+ * In Boron TCL-Lite will not perform MSDU extn read. Update the msdu length
+ * in direct TCL descriptor as well in link extension descriptor.
+ */
+static inline void
+dp_tx_desc_update_length(struct dp_tx_desc_s *tx_desc,
+			 uint16_t flags, uint16_t len)
+{
+	tx_desc->length = len;
+}
+#else
+static inline void
+dp_tx_desc_update_length(struct dp_tx_desc_s *tx_desc,
+			 uint16_t flags, uint16_t len)
+{
+	if (flags & DP_TX_EXT_DESC_FLAG_METADATA_VALID)
+		tx_desc->length = HAL_TX_EXT_DESC_WITH_META_DATA;
+	else
+		tx_desc->length = HAL_TX_EXTENSION_DESC_LEN_BYTES;
+}
+#endif
+
 /**
  * dp_tx_prepare_desc() - Allocate and prepare Tx descriptor for multisegment
  *                        frame
@@ -1604,15 +1720,16 @@ static struct dp_tx_desc_s *dp_tx_prepare_desc(struct dp_vdev *vdev,
 	struct dp_tx_ext_desc_elem_s *msdu_ext_desc;
 	struct dp_pdev *pdev = vdev->pdev;
 	struct dp_soc *soc = pdev->soc;
+	uint16_t data_len = 0;
 
 	if (dp_tx_limit_check(vdev, nbuf))
 		return NULL;
 
 	/* Allocate software Tx descriptor */
-	if (nbuf->protocol == QDF_NBUF_TRAC_EAPOL_ETH_TYPE)
+	if (qdf_unlikely(nbuf->protocol == QDF_NBUF_TRAC_EAPOL_ETH_TYPE))
 		tx_desc = dp_tx_spcl_desc_alloc(soc, desc_pool_id);
 	else
-		tx_desc = dp_tx_desc_alloc(soc, desc_pool_id);
+		tx_desc = dp_tx_desc_alloc(soc, desc_pool_id, nbuf);
 
 	if (!tx_desc) {
 		DP_STATS_INC(vdev,
@@ -1637,7 +1754,8 @@ static struct dp_tx_desc_s *dp_tx_prepare_desc(struct dp_vdev *vdev,
 
 	/* Handle scattered frames - TSO/SG/ME */
 	/* Allocate and prepare an extension descriptor for scattered frames */
-	msdu_ext_desc = dp_tx_prepare_ext_desc(vdev, msdu_info, desc_pool_id);
+	msdu_ext_desc = dp_tx_prepare_ext_desc(vdev, msdu_info,
+					       desc_pool_id, &data_len);
 	if (!msdu_ext_desc) {
 		dp_tx_info("Tx Extension Descriptor Alloc Fail");
 		goto failure;
@@ -1662,10 +1780,7 @@ static struct dp_tx_desc_s *dp_tx_prepare_desc(struct dp_vdev *vdev,
 
 	tx_desc->dma_addr = msdu_ext_desc->paddr;
 
-	if (msdu_ext_desc->flags & DP_TX_EXT_DESC_FLAG_METADATA_VALID)
-		tx_desc->length = HAL_TX_EXT_DESC_WITH_META_DATA;
-	else
-		tx_desc->length = HAL_TX_EXTENSION_DESC_LEN_BYTES;
+	dp_tx_desc_update_length(tx_desc, msdu_ext_desc->flags, data_len);
 
 	return tx_desc;
 failure:
@@ -1818,6 +1933,20 @@ void dp_vdev_peer_stats_update_protocol_cnt_tx(struct dp_vdev *vdev_hdl,
 						       (nbuf_local),
 						       NULL, 1, 0);
 	} while (0);
+}
+#endif
+
+#ifdef WLAN_HAPS_ENABLE
+int dp_tx_attempt_coalescing_wrapper(struct dp_soc *soc, struct dp_vdev *vdev,
+				     struct dp_tx_desc_s *tx_desc, uint8_t tid,
+				     struct dp_tx_msdu_info_s *msdu_info,
+				     uint8_t ring_id)
+{
+	if (dp_is_haps_paused(soc, vdev->osif_vdev))
+		return 1;
+	else
+		return dp_tx_attempt_coalescing(soc, vdev, tx_desc, tid,
+						msdu_info, ring_id);
 }
 #endif
 
@@ -2052,6 +2181,92 @@ dp_tx_ring_access_end_wrapper(struct dp_soc *soc,
 #endif
 #endif
 
+#ifdef WLAN_HAPS_ENABLE
+/**
+ * dp_try_hp_update() - Try HP update for all TCL rings
+ * @haps_ctx: Haps ctx pointer
+ * @is_direct_reg_write: To decide whether delayed reg write or direct reg
+ *			 is required
+ *
+ * Returns: QDF_STATUS
+ */
+QDF_STATUS dp_try_hp_update(struct dp_haps *haps_ctx, bool is_direct_reg_write)
+{
+	hal_ring_handle_t hal_ring_hdl;
+	QDF_STATUS ret = QDF_STATUS_SUCCESS;
+	uint32_t hp, cached_tp;
+	uint8_t ring_id;
+	struct dp_soc *soc = haps_ctx->soc;
+	qdf_time_t start_time, delta;
+
+	for (ring_id = 0; ring_id < soc->num_tcl_data_rings; ring_id++) {
+		hal_ring_hdl = soc->tcl_data_ring[ring_id].hal_srng;
+
+		if (qdf_unlikely(dp_hal_srng_try_access_start(soc->hal_soc,
+		    hal_ring_hdl, TRY_LOCK_TIMEOUT_NS))) {
+			ret |= QDF_STATUS_E_TIMEOUT;
+			continue;
+		}
+
+		cached_tp = hal_srng_src_get_cached_tp(hal_ring_hdl);
+		hp = hal_srng_src_get_hp(hal_ring_hdl);
+
+		if (hp == cached_tp) {
+			hal_srng_access_end_reap(soc->hal_soc, hal_ring_hdl);
+			continue;
+		}
+
+		if (hif_rtpm_get(HIF_RTPM_GET_ASYNC, HIF_RTPM_ID_DP)) {
+			hal_srng_access_end_reap(soc->hal_soc, hal_ring_hdl);
+			hal_srng_set_event(hal_ring_hdl, HAL_SRNG_FLUSH_EVENT);
+			hal_srng_inc_flush_cnt(hal_ring_hdl);
+			continue;
+		}
+
+		if (is_direct_reg_write) {
+			start_time = qdf_get_log_timestamp_usecs();
+
+			hal_srng_update_hp_direct(soc->hal_soc, hal_ring_hdl);
+
+			delta = qdf_get_log_timestamp_usecs() - start_time;
+			/* The HP update time is not anticipated to exceed 1ms,
+			 * as the FW can only be in the L1SS state at most.
+			 */
+			if (delta > HP_UPDATE_TIME_LIMIT)
+				dp_err("HAPS: hp update time(%zu) is high for vdev(%u)",
+				       delta, haps_ctx->vdev_id);
+		} else {
+			dp_tx_ring_access_end_wrapper(soc, hal_ring_hdl, 0);
+		}
+
+		hif_rtpm_put(HIF_RTPM_PUT_ASYNC, HIF_RTPM_ID_DP);
+	}
+
+	return ret;
+}
+#endif
+
+#ifdef CONFIG_BORON
+static inline
+void dp_tx_msdu_info_set_dport(struct dp_tx_msdu_info_s *msdu_info,
+			       uint8_t *L3datap, uint8_t offset)
+{
+	uint8_t *hdr;
+
+	if (msdu_info->l4_proto == QDF_NBUF_TRAC_UDP_TYPE ||
+	    msdu_info->l4_proto == QDF_NBUF_TRAC_TCP_TYPE) {
+		hdr = L3datap + offset;
+		msdu_info->l4_dport = (hdr[2] << 8) | hdr[3];
+	}
+}
+#else
+static inline
+void dp_tx_msdu_info_set_dport(struct dp_tx_msdu_info_s *msdu_info,
+			       uint8_t *L3datap, uint8_t offset)
+{
+}
+#endif
+
 /**
  * dp_tx_get_tid() - Obtain TID to be used for this frame
  * @vdev: DP vdev handle
@@ -2070,8 +2285,8 @@ static void dp_tx_get_tid(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 	uint8_t is_mcast = 0;
 	qdf_ether_header_t *eh = NULL;
 	qdf_ethervlan_header_t *evh = NULL;
-	uint16_t   ether_type;
-	qdf_llc_t *llcHdr;
+	uint16_t ether_type;
+	struct llc_snap_hdr_t *llc_hdr;
 	struct dp_pdev *pdev = (struct dp_pdev *)vdev->pdev;
 
 	DP_TX_TID_OVERRIDE(msdu_info, nbuf);
@@ -2088,33 +2303,41 @@ static void dp_tx_get_tid(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 	}
 
 	is_mcast = DP_FRAME_IS_MULTICAST(hdr_ptr);
-	ether_type = eh->ether_type;
+	DP_TX_MSDU_INFO_SET_MC(msdu_info, is_mcast);
+	dp_tx_msdu_info_set_bc(msdu_info, hdr_ptr);
+	ether_type = qdf_ntohs(eh->ether_type);
 
-	llcHdr = (qdf_llc_t *)(nbuf->data + sizeof(qdf_ether_header_t));
+	llc_hdr = (struct llc_snap_hdr_t *)(nbuf->data +
+					    sizeof(qdf_ether_header_t));
 	/*
 	 * Check if packet is dot3 or eth2 type.
 	 */
-	if (DP_FRAME_IS_LLC(ether_type) && DP_FRAME_IS_SNAP(llcHdr)) {
+	if (DP_FRAME_IS_LLC(ether_type) && DP_FRAME_IS_SNAP(llc_hdr)) {
 		ether_type = (uint16_t)*(nbuf->data + 2*QDF_MAC_ADDR_SIZE +
-				sizeof(*llcHdr));
+				sizeof(*llc_hdr));
+
+		dp_tx_msdu_info_set_llc_snap_oui(msdu_info, llc_hdr);
 
 		if (ether_type == htons(ETHERTYPE_VLAN)) {
 			L3datap = hdr_ptr + sizeof(qdf_ethervlan_header_t) +
-				sizeof(*llcHdr);
+				sizeof(*llc_hdr);
 			ether_type = (uint16_t)*(nbuf->data + 2*QDF_MAC_ADDR_SIZE
-					+ sizeof(*llcHdr) +
+					+ sizeof(*llc_hdr) +
 					sizeof(qdf_net_vlanhdr_t));
+			ether_type = qdf_ntohs(ether_type);
 		} else {
 			L3datap = hdr_ptr + sizeof(qdf_ether_header_t) +
-				sizeof(*llcHdr);
+				sizeof(*llc_hdr);
 		}
 	} else {
-		if (ether_type == htons(ETHERTYPE_VLAN)) {
+		if (ether_type == ETHERTYPE_VLAN) {
 			evh = (qdf_ethervlan_header_t *) eh;
-			ether_type = evh->ether_type;
+			ether_type = qdf_ntohs(evh->ether_type);
 			L3datap = hdr_ptr + sizeof(qdf_ethervlan_header_t);
 		}
 	}
+
+	dp_tx_msdu_info_set_eth_type_fields(msdu_info, ether_type);
 
 	/*
 	 * Find priority from IP TOS DSCP field
@@ -2136,6 +2359,9 @@ static void dp_tx_get_tid(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 			dscp_tid_override = 1;
 
 		}
+		DP_TX_MSDU_INFO_SET_L4_PROTO(msdu_info, ip->ip_proto);
+		dp_tx_msdu_info_set_dport(msdu_info, L3datap,
+					  QDF_NBUF_TRAC_IPV4_HEADER_SIZE);
 	} else if (qdf_nbuf_is_ipv6_pkt(nbuf)) {
 		/* TODO
 		 * use flowlabel
@@ -2143,11 +2369,17 @@ static void dp_tx_get_tid(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 		 */
 		unsigned long ver_pri_flowlabel;
 		unsigned long pri;
+		uint8_t ip_proto;
+
 		ver_pri_flowlabel = *(unsigned long *) L3datap;
 		pri = (ntohl(ver_pri_flowlabel) & IPV6_FLOWINFO_PRIORITY) >>
 			DP_IPV6_PRIORITY_SHIFT;
 		tos = pri;
 		dscp_tid_override = 1;
+		ip_proto = ((qdf_net_ipv6hdr_t *)L3datap)->ipv6_nexthdr;
+		DP_TX_MSDU_INFO_SET_L4_PROTO(msdu_info, ip_proto);
+		dp_tx_msdu_info_set_dport(msdu_info, L3datap,
+					  QDF_NBUF_TRAC_IPV6_HEADER_SIZE);
 	} else if (qdf_nbuf_is_ipv4_eapol_pkt(nbuf))
 		msdu_info->tid = DP_VO_TID;
 	else if (qdf_nbuf_is_ipv4_arp_pkt(nbuf)) {
@@ -2176,9 +2408,31 @@ static void dp_tx_get_tid(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 	if (msdu_info->tid >= CDP_MAX_DATA_TIDS)
 		msdu_info->tid = CDP_MAX_DATA_TIDS - 1;
 
+	DP_TX_MSDU_INFO_SET_DSCP(msdu_info, tos);
+
 	return;
 }
 
+#ifdef CONFIG_BORON
+/**
+ * dp_tx_classify_tid() - Obtain TID to be used for this frame
+ * @vdev: DP vdev handle
+ * @nbuf: skb
+ * @msdu_info: msdu descriptor
+ *
+ * Software based TID classification is required boron chips.
+ *
+ * Return: void
+ */
+static inline void dp_tx_classify_tid(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
+				      struct dp_tx_msdu_info_s *msdu_info)
+{
+	DP_TX_TID_OVERRIDE(msdu_info, nbuf);
+	DP_FLOW_TX_TID_OVERRIDE(msdu_info, nbuf);
+
+	dp_tx_get_tid(vdev, nbuf, msdu_info);
+}
+#else /* CONFIG_BORON */
 /**
  * dp_tx_classify_tid() - Obtain TID to be used for this frame
  * @vdev: DP vdev handle
@@ -2220,6 +2474,7 @@ static inline void dp_tx_classify_tid(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 
 	dp_tx_get_tid(vdev, nbuf, msdu_info);
 }
+#endif /* !CONFIG_BORON */
 
 #ifdef FEATURE_WLAN_TDLS
 /**
@@ -2461,8 +2716,7 @@ qdf_dma_addr_t dp_tx_nbuf_map(struct dp_vdev *vdev,
 			      struct dp_tx_desc_s *tx_desc,
 			      qdf_nbuf_t nbuf)
 {
-	if (qdf_likely(nbuf->is_from_recycler) &&
-	    qdf_likely(nbuf->fast_xmit)) {
+	if (qdf_likely(tx_desc->flags & DP_TX_DESC_FLAG_FAST)) {
 		qdf_nbuf_dma_clean_range((void *)nbuf->data,
 					 (void *)(nbuf->data + nbuf->len));
 		return (qdf_dma_addr_t)qdf_mem_virt_to_phys(nbuf->data);
@@ -3397,6 +3651,7 @@ dp_tx_send_msdu_single(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 	struct cdp_tid_tx_stats *tid_stats = NULL;
 	qdf_dma_addr_t paddr;
 	bool enable_eapol_drop_stats = vdev->dp_eapol_stats;
+	qdf_nbuf_t pp_nbuf = NULL;
 
 	/* Setup Tx descriptor for an MSDU, and MSDU extension descriptor */
 	tx_desc = dp_tx_prepare_desc_single(vdev, nbuf, tx_q->desc_pool_id,
@@ -3410,7 +3665,20 @@ dp_tx_send_msdu_single(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 
 	dp_tx_update_tdls_flags(soc, vdev, tx_desc);
 
-	nbuf = dp_tx_page_pool_handle_nbuf_single(vdev, nbuf, tx_desc);
+	status = dp_tx_page_pool_handle_nbuf_single(vdev, nbuf,
+						    tx_desc, &pp_nbuf);
+	if (QDF_IS_STATUS_SUCCESS(status)) {
+		nbuf = pp_nbuf;
+	} else if (qdf_is_pp_nbuf(nbuf) && status == QDF_STATUS_E_NOMEM) {
+		/* When original (input) nbuf is a page pool buffer (RX page
+		 * pool buffer redirected to the TX path by network stack or
+		 * a RX intra-bss forwarded page pool buffer), and if TX
+		 * page pool handling for such buffers has failed, do not
+		 * attempt TX; DMA map/unmap ops currently on such buffers
+		 * is complex and error prone.
+		 */
+		goto release_desc;
+	}
 
 	if (qdf_unlikely(peer_id == DP_INVALID_PEER)) {
 		htt_tcl_metadata = vdev->htt_tcl_metadata;
@@ -3429,8 +3697,8 @@ dp_tx_send_msdu_single(struct dp_vdev *vdev, qdf_nbuf_t nbuf,
 	if (msdu_info->exception_fw)
 		DP_TX_TCL_METADATA_VALID_HTT_SET(htt_tcl_metadata, 1);
 
-	dp_tx_desc_update_fast_comp_flag(soc, tx_desc,
-					 !pdev->enhanced_stats_en);
+	dp_tx_desc_update_fast_flag(soc, tx_desc,
+				    !pdev->enhanced_stats_en);
 
 	dp_tx_desc_update_bcast_flag(soc, tx_desc, nbuf);
 
@@ -5084,12 +5352,16 @@ dp_ipa_tx_opt_dp_ctrl_reinject(struct dp_soc *soc, struct dp_vdev *vdev,
 			       qdf_nbuf_t nbuf,
 			       uint8_t reinject_reason)
 {
+	static int ctrl_pkt_reinject;
+
 	if (tx_desc->msdu_ext_desc) {
-		dp_err("extension descriptor should not be required for opt_dp_ctrl");
+		dp_ipa_err("extension descriptor should not be required for opt_dp_ctrl");
 		qdf_assert_always(0);
 	}
 	if (reinject_reason == HTT_TX_FW2WBM_REINJECT_REASON_OPT_DP_CTRL) {
-		dp_info("opt_dp_ctrl: tx pkt reinjected from fw");
+		ctrl_pkt_reinject += 1;
+		dp_ipa_debug("opt_dp_ctrl: tx pkt reinjected from fw, cnt: %d",
+			     ctrl_pkt_reinject);
 		dp_tx_nbuf_unmap(soc, tx_desc);
 		if (soc->arch_ops.dp_tx_ipa_opt_dp_ctrl)
 			soc->arch_ops.dp_tx_ipa_opt_dp_ctrl(soc,
@@ -5940,6 +6212,38 @@ dp_tx_update_peer_extd_stats(struct hal_tx_completion_status *ts,
 }
 #endif
 
+#ifdef WLAN_FEATURE_SON
+/**
+ * dp_tx_update_peer_ezmesh_stats()- Update Tx ezmesh_stats for peer
+ *
+ * @ts: Tx compltion status
+ * @txrx_peer: datapath txrx_peer handle
+ * @link_id: Link id
+ *
+ * ezmesh requires avg_ack_rssi, last_ack_rssi, etc.
+ * They can be obtained from Tx compltion status.
+ * Return: void
+ */
+static inline void
+dp_tx_update_peer_ezmesh_stats(struct hal_tx_completion_status *ts,
+			       struct dp_txrx_peer *txrx_peer, uint8_t link_id)
+{
+	struct dp_peer_ezmesh_stats *ezmesh_stats;
+
+	ezmesh_stats = &txrx_peer->stats[link_id].ezmesh_stats;
+
+	DP_PEER_EZMESH_STATS_UPD(txrx_peer, tx.last_ack_rssi,
+				 ts->ack_frame_rssi, link_id);
+	CDP_SNR_UPDATE_AVG(ezmesh_stats->tx.avg_ack_rssi, ts->ack_frame_rssi);
+}
+#else
+static inline void
+dp_tx_update_peer_ezmesh_stats(struct hal_tx_completion_status *ts,
+			       struct dp_txrx_peer *txrx_peer, uint8_t link_id)
+{
+}
+#endif
+
 #if defined(WLAN_FEATURE_11BE_MLO) && \
 	(defined(QCA_ENHANCED_STATS_SUPPORT) || \
 		defined(DP_MLO_LINK_STATS_SUPPORT))
@@ -6075,6 +6379,9 @@ dp_tx_update_peer_stats(struct dp_tx_desc_s *tx_desc,
 		if (ts->status == HAL_TX_TQM_RR_FRAME_ACKED) {
 			DP_PEER_PER_PKT_STATS_INC_PKT(txrx_peer, tx.tx_success,
 						      1, length, link_id);
+			dp_debug_rl("peer %d comp from link %d",
+				    txrx_peer->peer_id, link_id);
+
 			if (qdf_unlikely(txrx_peer->in_twt)) {
 				DP_PEER_PER_PKT_STATS_INC_PKT(txrx_peer,
 							      tx.tx_success_twt,
@@ -6143,6 +6450,8 @@ dp_tx_update_peer_stats(struct dp_tx_desc_s *tx_desc,
 							qdf_system_ticks();
 
 		dp_tx_update_peer_extd_stats(ts, txrx_peer, link_id);
+
+		dp_tx_update_peer_ezmesh_stats(ts, txrx_peer, link_id);
 
 		return;
 	}
@@ -6613,6 +6922,264 @@ void dp_set_delta_tsf(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 #endif
 
 #ifdef WLAN_FEATURE_TSF_UPLINK_DELAY
+#ifdef WLAN_FEATURE_UL_JITTER
+static inline void
+dp_tx_update_jitter_stats(struct dp_vdev *vdev,
+			  struct dp_mlo_latency_stats *stats)
+{
+	stats->avg_jitter_ms = vdev->stats.tx.hwtx_ul_jitter_fw.avg;
+
+	qdf_mem_zero(&vdev->stats.tx.hwtx_ul_jitter_fw,
+		     sizeof(struct cdp_hist_stats));
+}
+
+static inline void
+dp_accumulate_hwtx_ul_jitter_fw(struct dp_vdev *vdev)
+{
+	dp_accumulate_hist_stats(&vdev->stats.tx.hwtx_ul_jitter,
+				 &vdev->stats.tx.hwtx_ul_jitter_fw);
+}
+
+static inline void
+dp_accumulate_hwtx_ul_jitter_tsf(struct dp_vdev *vdev)
+{
+	dp_accumulate_hist_stats(&vdev->stats.tx.hwtx_ul_jitter,
+				 &vdev->stats.tx.hwtx_ul_jitter_tsf);
+}
+
+static inline void
+dp_reset_hwtx_ul_jitter(struct dp_vdev *vdev)
+{
+	qdf_mem_zero(&vdev->stats.tx.hwtx_ul_jitter,
+		     sizeof(struct cdp_hist_stats));
+}
+#else
+static inline void
+dp_tx_update_jitter_stats(struct dp_vdev *vdev,
+			  struct dp_mlo_latency_stats *stats)
+{
+}
+
+static inline void
+dp_accumulate_hwtx_ul_jitter_fw(struct dp_vdev *vdev)
+{
+}
+
+static inline void
+dp_accumulate_hwtx_ul_jitter_tsf(struct dp_vdev *vdev)
+{
+}
+
+static inline void
+dp_reset_hwtx_ul_jitter(struct dp_vdev *vdev)
+{
+}
+#endif
+
+/**
+ * dp_tx_average_ul_delay() - calculate average ul delay
+ * @vdev: vdev handle
+ * @opt_dp: ul delay for opt_dp
+ * @val: pointer to store average delay
+ */
+static inline int
+dp_tx_average_ul_delay(struct dp_vdev *vdev, bool opt_dp, uint32_t *val)
+{
+	uint32_t curr_delay_accum;
+	uint32_t curr_pkts_accum;
+	uint32_t total_delay_accum;
+	uint32_t total_pkts_accum;
+	uint32_t *prev_delay_accum;
+	uint32_t *prev_pkts_accum;
+
+	if (opt_dp) {
+		prev_delay_accum =
+			&vdev->prev_delay_stats.prev_delay_accum_opt_dp;
+		prev_pkts_accum =
+			&vdev->prev_delay_stats.prev_pkt_accum_opt_dp;
+	} else {
+		prev_delay_accum =
+			&vdev->prev_delay_stats.prev_delay_accum_bus_bw;
+		prev_pkts_accum =
+			&vdev->prev_delay_stats.prev_pkt_accum_bus_bw;
+	}
+
+	/* Average uplink delay based on accumulated values on current window*/
+	curr_delay_accum = qdf_atomic_read(&vdev->ul_delay_accum);
+	curr_pkts_accum = qdf_atomic_read(&vdev->ul_pkts_accum);
+	if (curr_delay_accum < *prev_delay_accum)
+		total_delay_accum = (U32_MAX - *prev_delay_accum) +
+				    curr_delay_accum;
+	else
+		total_delay_accum = curr_delay_accum - *prev_delay_accum;
+
+	if (curr_pkts_accum < *prev_pkts_accum)
+		total_pkts_accum = (U32_MAX - *prev_pkts_accum) +
+				   curr_pkts_accum;
+	else
+		total_pkts_accum = curr_pkts_accum - *prev_pkts_accum;
+
+	if (total_pkts_accum)
+		*val = total_delay_accum / total_pkts_accum;
+	else
+		*val = 0;
+
+	*prev_delay_accum = curr_delay_accum;
+	*prev_pkts_accum = curr_pkts_accum;
+
+	return total_pkts_accum;
+}
+
+/**
+ * dp_tx_report_tx_delay_to_fw() - Send Tx delay stats to FW
+ * @vdev: Vdev handle
+ *
+ * Return: None
+ */
+static inline void
+dp_tx_report_tx_delay_to_fw(struct dp_vdev *vdev)
+{
+	struct dp_mlo_latency_stats stats = { 0 };
+	uint64_t current_time, report_interval;
+	QDF_STATUS status;
+	uint32_t pkts_accum = 0;
+	uint32_t avg_delay;
+
+	current_time = qdf_get_log_timestamp_usecs();
+	report_interval = current_time - vdev->latency_stats.last_report_time;
+
+	if (report_interval < vdev->latency_stats.report_interval * 1000)
+		return;
+
+	pkts_accum = dp_tx_average_ul_delay(vdev, false, &avg_delay);
+	if (!pkts_accum)
+		return;
+
+	stats.vdev_id = vdev->vdev_id;
+	stats.avg_latency_ms = avg_delay;
+	stats.num_of_tx_pkt = pkts_accum;
+	vdev->latency_stats.last_report_time = current_time;
+
+	dp_tx_update_jitter_stats(vdev, &stats);
+
+	status = dp_h2t_tx_mlo_latency_stats_msg_send(vdev->pdev->soc, &stats);
+	if (QDF_IS_STATUS_ERROR(status))
+		dp_err("Failed to send stats, Status: %d", status);
+}
+
+/*
+ * dp_process_ul_delay() - Process UL delay
+ * @soc_hdl: DP SOC handle
+ * @vdev_id: Vdev ID
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS dp_process_ul_delay(struct cdp_soc_t *soc_hdl, uint8_t vdev_id)
+{
+	struct dp_soc *soc = cdp_soc_t_to_dp_soc(soc_hdl);
+	struct dp_vdev *vdev;
+
+	vdev = dp_vdev_get_ref_by_id(soc, vdev_id, DP_MOD_ID_CDP);
+	if (!vdev) {
+		dp_err_rl("vdev %d does not exist", vdev_id);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (!qdf_atomic_read(&vdev->enable_ul_delay))
+		goto end;
+
+	if (qdf_atomic_read(&vdev->tsf_ul_delay_report))
+		dp_accumulate_hwtx_ul_jitter_tsf(vdev);
+
+	if (qdf_atomic_read(&vdev->latency_stats.enable_report)) {
+		dp_accumulate_hwtx_ul_jitter_fw(vdev);
+		dp_tx_report_tx_delay_to_fw(vdev);
+	}
+
+	dp_reset_hwtx_ul_jitter(vdev);
+
+end:
+	dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS
+dp_enable_ul_delay(struct dp_vdev *vdev, enum ul_delay_client_id id,
+		   bool enable)
+{
+	int client;
+	bool all_disabled;
+
+	if (id >= UL_DELAY_CALC_ID_MAX) {
+		dp_err("Invalid client id: %u", id);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	qdf_spin_lock(&vdev->ul_delay_lock);
+	vdev->ul_delay_cal_ctrl[id] = enable;
+
+	if (enable) {
+		qdf_atomic_set(&vdev->enable_ul_delay, true);
+	} else {
+		all_disabled  = true;
+		for (client = 0; client < UL_DELAY_CALC_ID_MAX; client++) {
+			if (vdev->ul_delay_cal_ctrl[client]) {
+				all_disabled  = false;
+				break;
+			}
+		}
+		if (all_disabled)
+			qdf_atomic_set(&vdev->enable_ul_delay, false);
+	}
+
+	qdf_spin_unlock(&vdev->ul_delay_lock);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+/*
+ * dp_mlo_latency_req() - Process MLO latency request
+ * @vdev: vdev id
+ * @interval: Reporting interval
+ * @enable: Enable/Disable report
+ *
+ * Return: None
+ */
+void dp_mlo_latency_req(struct dp_soc *soc, uint8_t vdev_id,
+			uint16_t interval, bool enable)
+{
+	struct dp_peer *peer;
+	struct dp_vdev *vdev = dp_vdev_get_ref_by_id(soc, vdev_id,
+						     DP_MOD_ID_HTT);
+
+	if (!vdev) {
+		dp_err("Unable find vdev for id: %d", vdev_id);
+		return;
+	}
+
+	peer = dp_peer_get_tgt_peer_by_vdev(soc, vdev, DP_MOD_ID_HTT);
+	if (!peer) {
+		dp_err("Unable find peer for vdev: %d", vdev_id);
+		dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_HTT);
+		return;
+	}
+
+	dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_HTT);
+
+	vdev = peer->vdev;
+
+	qdf_atomic_set(&vdev->latency_stats.enable_report, enable);
+	vdev->latency_stats.report_interval = interval;
+
+	dp_enable_ul_delay(vdev, UL_DELAY_CALC_ID_FW, enable);
+
+	dp_info("Vdev: %d interval: %d enable %d",
+		vdev->vdev_id, interval, enable);
+
+	dp_peer_unref_delete(peer, DP_MOD_ID_HTT);
+}
+
 QDF_STATUS dp_set_tsf_ul_delay_report(struct cdp_soc_t *soc_hdl,
 				      uint8_t vdev_id, bool enable)
 {
@@ -6625,20 +7192,398 @@ QDF_STATUS dp_set_tsf_ul_delay_report(struct cdp_soc_t *soc_hdl,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	qdf_atomic_set(&vdev->ul_delay_report, enable);
+	dp_info("vdev: %u enable: %u", vdev_id, enable);
+	dp_enable_ul_delay(vdev, UL_DELAY_CALC_ID_TSF, enable);
+
+	qdf_atomic_set(&vdev->tsf_ul_delay_report, enable);
 
 	dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
 
 	return QDF_STATUS_SUCCESS;
 }
 
-QDF_STATUS dp_get_uplink_delay(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
-			       uint32_t *val)
+#define DP_HOST_AC_BE	0    /* best effort */
+#define DP_HOST_AC_BK	1    /* background */
+#define DP_HOST_AC_VI	2    /* video */
+#define DP_HOST_AC_VO	3    /* voice */
+#define DP_TID_TO_AC(_tid) (\
+		(((_tid) == 0) || ((_tid) == 3)) ? DP_HOST_AC_BE : \
+		(((_tid) == 1) || ((_tid) == 2)) ? DP_HOST_AC_BK : \
+		(((_tid) == 4) || ((_tid) == 5)) ? DP_HOST_AC_VI : \
+		DP_HOST_AC_VO)
+
+static uint16_t latency_perc_bucket[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15,
+					 20, 25, 30, 35, 40, 45, 50, 60, 70, 80,
+					 90, 100, 250, 500};
+
+/**
+ * dp_tx_update_qos_latency_stats() - Update QoS latency stats bucket
+ * @vdev: vdev handle
+ * @ts: Tx completion status
+ * @ul_delay: Ul delay in ms
+ *
+ * Return None
+ */
+static void
+dp_tx_update_qos_latency_stats(struct dp_vdev *vdev,
+			       struct hal_tx_completion_status *ts,
+			       uint32_t ul_delay)
+{
+	uint8_t index;
+	uint8_t tid = ts->tid;
+
+	if (qdf_unlikely(tid >= CDP_MAX_DATA_TIDS))
+		tid = CDP_MAX_DATA_TIDS - 1;
+
+	if (qdf_atomic_read(&vdev->ul_delay_histogram)) {
+		for (index = 0; index < CDP_HIST_BUCKET_SIZE - 1; index++) {
+			if (ul_delay < cdp_latency_hist_bucket[index + 1])
+				break;
+		}
+		vdev->tx_latency_stats_hist[tid][index]++;
+	}
+
+	if (qdf_atomic_read(&vdev->ul_delay_percentile)) {
+		for (index = 0; index < PERC_BUCKET_SIZE - 1; index++) {
+			if (ul_delay < latency_perc_bucket[index + 1])
+				break;
+		}
+		vdev->tx_latency_stats_per[tid][index]++;
+	}
+}
+
+/**
+ * dp_calculate_percentile() -  Calculate percentile value
+ * @data: data to calculate percentile
+ * @bucket_values: Percentile bucket
+ * @bucket_size: Percentile  bucket size
+ * @percentile: percentile value to calculate
+ *
+ * Return: Calculated percentile value
+ */
+static uint16_t
+dp_calculate_percentile(uint64_t *data, uint16_t *bucket_values,
+			uint8_t bucket_size, uint8_t percentile)
+{
+	uint64_t total_packets = 0;
+	uint64_t cumulative_packets = 0;
+	uint16_t i;
+
+	for (i = 0; i < bucket_size; i++)
+		total_packets += data[i];
+
+	if (!total_packets)
+		return 0;
+
+	for (i = 0; i < bucket_size; i++) {
+		cumulative_packets += data[i];
+		if (cumulative_packets >= (total_packets * percentile) / 100)
+			return bucket_values[i];
+	}
+
+	return 0;
+}
+
+/**
+ * dp_qos_update_latency_percentile() - Update latency percentile
+ * @granularity: Report granularity
+ * @curr_report: Current measurement bucket
+ * @prev_report: Previous measurement bucket
+ * @dest: destination for percentile report
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+dp_qos_update_latency_percentile(enum cdp_report_granularity granularity,
+				 uint64_t curr_report[][PERC_BUCKET_SIZE],
+				 uint64_t **prev_report,
+				 uint32_t dest[][CDP_PERC_BUCKET_SIZE])
+{
+	uint8_t tid, index;
+	uint64_t buck[CDP_MAX_DATA_TIDS][PERC_BUCKET_SIZE] = {0};
+	uint64_t **curr_buc, **prev_buc;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+
+	switch (granularity) {
+	case CDP_REPORT_GRAN_TID:
+	for (tid = 0; tid < CDP_MAX_DATA_TIDS; tid++) {
+		for (index = 0; index < PERC_BUCKET_SIZE; index++) {
+			buck[tid][index] = curr_report[tid][index] -
+						prev_report[tid][index];
+			prev_report[tid][index] = curr_report[tid][index];
+		}
+		for (index = 0; index < MAX_PERC_LATENCY_IDX; index++)
+			dest[tid][index] =
+				dp_calculate_percentile(buck[tid],
+							latency_perc_bucket,
+							PERC_BUCKET_SIZE,
+							cdp_latency_perc_bucket[index]);
+	}
+		break;
+	case CDP_REPORT_GRAN_AC:
+		curr_buc = qdf_mem_malloc(sizeof(uint64_t) * CDP_MAX_DATA_AC);
+		if (!curr_buc) {
+			dp_err("Unable to allocate curr_buc for AC");
+			return QDF_STATUS_E_NOMEM;
+		}
+
+		prev_buc = qdf_mem_malloc(sizeof(uint64_t) * CDP_MAX_DATA_AC);
+		if (!prev_buc) {
+			dp_err("Unable to allocate prev_buc for AC");
+			qdf_mem_free(curr_buc);
+			return QDF_STATUS_E_NOMEM;
+		}
+
+		for (tid = 0; tid < CDP_MAX_DATA_AC; tid++) {
+			curr_buc[tid] =
+				qdf_mem_malloc(sizeof(uint64_t) *
+					       PERC_BUCKET_SIZE);
+			if (!curr_buc[tid]) {
+				dp_err("alloc failed curr_buc[%d] for AC", tid);
+				status =  QDF_STATUS_E_NOMEM;
+				goto ac_mem_free;
+			}
+			prev_buc[tid] =
+				qdf_mem_malloc(sizeof(uint64_t) *
+					       PERC_BUCKET_SIZE);
+			if (!prev_buc[tid]) {
+				dp_err("alloc failed prev_buc[%d] for AC", tid);
+				status =  QDF_STATUS_E_NOMEM;
+				goto ac_mem_free;
+			}
+
+			qdf_mem_zero(prev_buc[tid], sizeof(curr_buc[tid]));
+			qdf_mem_zero(prev_buc[tid], sizeof(prev_buc[tid]));
+		}
+
+		for (tid = 0; tid < CDP_MAX_DATA_TIDS; tid++) {
+			for (index = 0; index < PERC_BUCKET_SIZE; index++) {
+				curr_buc[DP_TID_TO_AC(tid)][index] +=
+					curr_report[tid][index];
+				prev_buc[DP_TID_TO_AC(tid)][index] +=
+					prev_report[tid][index];
+				prev_report[tid][index] =
+					curr_report[tid][index];
+			}
+		}
+		for (tid = 0; tid < CDP_MAX_DATA_AC; tid++) {
+			for (index = 0; index < PERC_BUCKET_SIZE; index++) {
+				buck[tid][index] =
+					curr_buc[tid][index] -
+					prev_buc[tid][index];
+			}
+		for (index = 0; index < MAX_PERC_LATENCY_IDX; index++)
+			dest[tid][index] =
+				dp_calculate_percentile(buck[tid],
+							latency_perc_bucket,
+							PERC_BUCKET_SIZE,
+							cdp_latency_perc_bucket[index]);
+		}
+ac_mem_free:
+		for (tid = 0; tid < CDP_MAX_DATA_AC; tid++) {
+			if (curr_buc[tid])
+				qdf_mem_free(curr_buc[tid]);
+			if (prev_buc[tid])
+				qdf_mem_free(prev_buc[tid]);
+		}
+		qdf_mem_free(curr_buc);
+		qdf_mem_free(prev_buc);
+		break;
+	case CDP_REPORT_GRAN_AGGR:
+		curr_buc =
+			(uint64_t **)qdf_mem_malloc(sizeof(uint64_t *) +
+						    sizeof(uint64_t) *
+						    PERC_BUCKET_SIZE);
+		if (!curr_buc) {
+			dp_err("Unable to allocate curr_buc for Aggr");
+			return QDF_STATUS_E_NOMEM;
+		}
+		prev_buc =
+			(uint64_t **)qdf_mem_malloc(sizeof(uint64_t *) +
+						    sizeof(uint64_t) *
+						    PERC_BUCKET_SIZE);
+		if (!prev_buc) {
+			dp_err("Unable to allocate prev_buc for Aggr");
+			qdf_mem_free(curr_buc);
+			return QDF_STATUS_E_NOMEM;
+		}
+
+		qdf_mem_zero(prev_buc, sizeof(curr_buc));
+		qdf_mem_zero(prev_buc, sizeof(prev_buc));
+		*curr_buc = (uint64_t *)(curr_buc + 1);
+		*prev_buc = (uint64_t *)(prev_buc + 1);
+		for (tid = 0; tid < CDP_MAX_DATA_TIDS; tid++) {
+			for (index = 0; index < PERC_BUCKET_SIZE; index++) {
+				(*curr_buc)[index] += curr_report[tid][index];
+				(*prev_buc)[index] += prev_report[tid][index];
+				prev_report[tid][index] =
+					curr_report[tid][index];
+			}
+		}
+		for (index = 0; index < PERC_BUCKET_SIZE; index++)
+			(*buck)[index] =
+				(*curr_buc)[index] - (*prev_buc)[index];
+		for (index = 0; index < MAX_PERC_LATENCY_IDX; index++)
+			(*dest)[index] =
+				dp_calculate_percentile((*buck),
+							latency_perc_bucket,
+							PERC_BUCKET_SIZE,
+							cdp_latency_perc_bucket[index]);
+		qdf_mem_free(curr_buc);
+		qdf_mem_free(prev_buc);
+		break;
+	default:
+		break;
+	}
+
+	return status;
+}
+
+/**
+ * dp_qos_update_latency_histogram() - Update Latency histogram
+ * @granularity: Report granularity
+ * @curr_report: Current measurement bucket
+ * @prev_report: Previous measurement becket
+ * @dest: Destination for histogram report
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+dp_qos_update_latency_histogram(enum cdp_report_granularity granularity,
+				uint64_t curr_report[][CDP_HIST_BUCKET_SIZE],
+				uint64_t **prev_report,
+				uint32_t dest[][CDP_HIST_BUCKET_SIZE])
+{
+	uint8_t tid, index;
+	uint64_t **curr_buc, **prev_buc;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+
+	switch (granularity) {
+	case CDP_REPORT_GRAN_TID:
+	for (tid = 0; tid < CDP_MAX_DATA_TIDS; tid++) {
+		for (index = 0; index < CDP_HIST_BUCKET_SIZE; index++) {
+			dest[tid][index] = curr_report[tid][index] -
+						prev_report[tid][index];
+			prev_report[tid][index] = curr_report[tid][index];
+		}
+	}
+		break;
+	case CDP_REPORT_GRAN_AC:
+		curr_buc = qdf_mem_malloc(sizeof(uint64_t) * CDP_MAX_DATA_AC);
+		if (!curr_buc) {
+			dp_err("Unable to allocate curr_buc for AC");
+			return QDF_STATUS_E_NOMEM;
+		}
+
+		prev_buc = qdf_mem_malloc(sizeof(uint64_t) * CDP_MAX_DATA_AC);
+		if (!prev_buc) {
+			dp_err("Unable to allocate prev_buc for AC");
+			qdf_mem_free(curr_buc);
+			return QDF_STATUS_E_NOMEM;
+		}
+
+		for (tid = 0; tid < CDP_MAX_DATA_AC; tid++) {
+			curr_buc[tid] = qdf_mem_malloc(sizeof(uint64_t) *
+						       CDP_HIST_BUCKET_SIZE);
+			if (!curr_buc[tid]) {
+				dp_err("alloc failed curr_buc[%d] for AC", tid);
+				status =  QDF_STATUS_E_NOMEM;
+				goto ac_mem_free;
+			}
+			prev_buc[tid] = qdf_mem_malloc(sizeof(uint64_t) *
+						       CDP_HIST_BUCKET_SIZE);
+			if (!prev_buc[tid]) {
+				dp_err("alloc failed prev_buc[%d] for AC", tid);
+				status =  QDF_STATUS_E_NOMEM;
+				goto ac_mem_free;
+			}
+			qdf_mem_zero(curr_buc[tid], sizeof(curr_buc[tid]));
+			qdf_mem_zero(prev_buc[tid], sizeof(prev_buc[tid]));
+		}
+
+		for (tid = 0; tid < CDP_MAX_DATA_TIDS; tid++) {
+			for (index = 0; index < CDP_HIST_BUCKET_SIZE; index++) {
+				curr_buc[DP_TID_TO_AC(tid)][index] +=
+					curr_report[tid][index];
+				prev_buc[DP_TID_TO_AC(tid)][index] +=
+					prev_report[tid][index];
+				prev_report[tid][index] =
+					curr_report[tid][index];
+			}
+		}
+		for (tid = 0; tid < CDP_MAX_DATA_AC; tid++) {
+			for (index = 0; index < CDP_HIST_BUCKET_SIZE; index++) {
+				dest[tid][index] = curr_buc[tid][index] -
+							prev_buc[tid][index];
+			}
+		}
+
+ac_mem_free:
+		for (tid = 0; tid < CDP_MAX_DATA_AC; tid++) {
+			if (curr_buc[tid])
+				qdf_mem_free(curr_buc[tid]);
+			if (prev_buc[tid])
+				qdf_mem_free(prev_buc[tid]);
+		}
+
+		qdf_mem_free(curr_buc);
+		qdf_mem_free(prev_buc);
+		break;
+	case CDP_REPORT_GRAN_AGGR:
+		curr_buc =
+			(uint64_t **)qdf_mem_malloc(sizeof(uint64_t *) +
+						    sizeof(uint64_t) *
+						    CDP_HIST_BUCKET_SIZE);
+		if (!curr_buc) {
+			dp_err("Unable to allocate curr_buc for Aggr");
+			return QDF_STATUS_E_NOMEM;
+		}
+		prev_buc =
+			(uint64_t **)qdf_mem_malloc(sizeof(uint64_t *) +
+						    sizeof(uint64_t) *
+						    CDP_HIST_BUCKET_SIZE);
+		if (!prev_buc) {
+			dp_err("Unable to allocate prev_buc for Aggr");
+			qdf_mem_free(curr_buc);
+			return QDF_STATUS_E_NOMEM;
+		}
+
+		qdf_mem_zero(curr_buc, sizeof(curr_buc));
+		qdf_mem_zero(prev_buc, sizeof(prev_buc));
+		*curr_buc = (uint64_t *)(curr_buc + 1);
+		*prev_buc = (uint64_t *)(prev_buc + 1);
+		for (tid = 0; tid < CDP_MAX_DATA_TIDS; tid++) {
+			for (index = 0; index < CDP_HIST_BUCKET_SIZE; index++) {
+				(*curr_buc)[index] += curr_report[tid][index];
+				(*prev_buc)[index] += prev_report[tid][index];
+				prev_report[tid][index] =
+					curr_report[tid][index];
+			}
+		}
+		for (index = 0; index < CDP_HIST_BUCKET_SIZE; index++)
+			(*dest)[index] =
+				(*curr_buc)[index] - (*prev_buc)[index];
+
+		qdf_mem_free(curr_buc);
+		qdf_mem_free(prev_buc);
+		break;
+	default:
+		break;
+	}
+
+	return status;
+}
+
+QDF_STATUS dp_qos_latency_get_stats(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
+				    struct cdp_qos_latency_stats_req *stats)
 {
 	struct dp_soc *soc = cdp_soc_t_to_dp_soc(soc_hdl);
 	struct dp_vdev *vdev;
-	uint32_t delay_accum;
-	uint32_t pkts_accum;
+	struct dp_qos_latency_report *report;
+	QDF_STATUS status;
+
+	if (!stats)
+		return QDF_STATUS_E_INVAL;
 
 	vdev = dp_vdev_get_ref_by_id(soc, vdev_id, DP_MOD_ID_CDP);
 	if (!vdev) {
@@ -6646,24 +7591,210 @@ QDF_STATUS dp_get_uplink_delay(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	if (!qdf_atomic_read(&vdev->ul_delay_report)) {
+	report = &vdev->qos_latency_report[stats->method];
+
+	if (!qdf_atomic_read(&report->enable)) {
+		dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
+		return QDF_STATUS_E_EMPTY;
+	}
+
+	switch (report->type) {
+	case REPORT_TYPE_HISTOGRAM:
+		status =
+			dp_qos_update_latency_histogram(stats->granularity,
+							vdev->tx_latency_stats_hist,
+							report->stats,
+							stats->tid_hist.stats);
+		break;
+
+	case REPORT_TYPE_PERCENTILE:
+		status =
+			dp_qos_update_latency_percentile(stats->granularity,
+							 vdev->tx_latency_stats_per,
+							 report->stats,
+							 stats->tid_perc.stats);
+		break;
+
+	default:
+		status = QDF_STATUS_E_NOSUPPORT;
+		break;
+	}
+
+	stats->type = report->type;
+	dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
+
+	return status;
+}
+
+QDF_STATUS dp_qos_latency_stats_request(struct cdp_soc_t *soc_hdl,
+					uint8_t vdev_id,
+					struct cdp_qos_latency_stats *req)
+{
+	struct dp_soc *soc = cdp_soc_t_to_dp_soc(soc_hdl);
+	struct dp_vdev *vdev;
+	struct dp_qos_latency_report *report;
+	uint8_t i, j;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+
+	if (!req)
+		return QDF_STATUS_E_INVAL;
+
+	vdev = dp_vdev_get_ref_by_id(soc, vdev_id, DP_MOD_ID_CDP);
+	if (!vdev) {
+		dp_err_rl("vdev %d does not exist", vdev_id);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (req->method >= SOLICITED_MAX || req->type >= REPORT_TYPE_MAX) {
+		dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	report = &vdev->qos_latency_report[req->method];
+
+	if (req->enable) {
+		if (qdf_atomic_read(&report->enable)) {
+			dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
+			return QDF_STATUS_E_ALREADY;
+		}
+
+		switch (req->type) {
+		case REPORT_TYPE_HISTOGRAM:
+			report->stats =
+				qdf_mem_malloc(sizeof(uint64_t) *
+					       CDP_MAX_DATA_TIDS);
+			if (!report->stats) {
+				dp_err("Hist stats allocation failed");
+				dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
+				return QDF_STATUS_E_NOMEM;
+			}
+
+			for (i = 0; i < CDP_MAX_DATA_TIDS; i++) {
+				report->stats[i] =
+					qdf_mem_malloc(sizeof(uint64_t) *
+						       CDP_HIST_BUCKET_SIZE);
+				if (!report->stats[i]) {
+					dp_err("Hist stats[%u] alloc fail", i);
+					status = QDF_STATUS_E_NOMEM;
+					goto end;
+				}
+				qdf_mem_zero(report->stats[i],
+					     sizeof(report->stats[i]));
+			}
+			if (qdf_atomic_read(&vdev->ul_delay_histogram)) {
+				for (i = 0; i < CDP_MAX_DATA_TIDS; i++)
+					for (j = 0; j < CDP_HIST_BUCKET_SIZE;
+							j++)
+						report->stats[i][j] =
+					vdev->tx_latency_stats_hist[i][j];
+			} else {
+				qdf_mem_zero(vdev->tx_latency_stats_hist,
+					     sizeof(vdev->tx_latency_stats_hist));
+				qdf_atomic_set(&vdev->ul_delay_histogram, true);
+			}
+			break;
+		case REPORT_TYPE_PERCENTILE:
+			report->stats =
+				qdf_mem_malloc(sizeof(uint64_t) *
+					       CDP_MAX_DATA_TIDS);
+			if (!report->stats) {
+				dp_err("Perc stats allocation failed");
+				dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
+				return QDF_STATUS_E_NOMEM;
+			}
+
+			for (i = 0; i < CDP_MAX_DATA_TIDS; i++) {
+				report->stats[i] =
+					qdf_mem_malloc(sizeof(uint64_t) *
+						       PERC_BUCKET_SIZE);
+				if (!report->stats[i]) {
+					dp_err("Perc stats[%u] alloc fail", i);
+					status = QDF_STATUS_E_NOMEM;
+					goto end;
+				}
+				qdf_mem_zero(report->stats[i],
+					     sizeof(report->stats[i]));
+			}
+			if (qdf_atomic_read(&vdev->ul_delay_percentile)) {
+				for (i = 0; i < CDP_MAX_DATA_TIDS; i++)
+					for (j = 0; j < PERC_BUCKET_SIZE; j++)
+						report->stats[i][j] =
+							vdev->tx_latency_stats_per[i][j];
+			} else {
+				qdf_mem_zero(vdev->tx_latency_stats_per,
+					     sizeof(vdev->tx_latency_stats_per));
+				qdf_atomic_set(&vdev->ul_delay_percentile,
+					       true);
+			}
+			break;
+		default:
+			dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
+			return QDF_STATUS_E_INVAL;
+		}
+		report->type = req->type;
+		qdf_atomic_set(&report->enable, req->enable);
+		dp_enable_ul_delay(vdev, UL_DELAY_CALC_ID_QOS, true);
+	} else {
+		bool disable = true;
+
+		qdf_atomic_set(&report->enable, req->enable);
+		if (!report->stats)
+			goto end;
+
+		for (i = 0; i < SOLICITED_MAX; i++) {
+			if (qdf_atomic_read(&vdev->qos_latency_report[i].enable)) {
+				disable = false;
+				break;
+			}
+		}
+		if (disable)
+			dp_enable_ul_delay(vdev, UL_DELAY_CALC_ID_QOS, false);
+
+		for (i = 0; i < CDP_MAX_DATA_TIDS; i++) {
+			if (!report->stats[i])
+				break;
+
+			qdf_mem_free(report->stats[i]);
+		}
+
+		qdf_mem_free(report->stats);
+		report->stats = NULL;
+	}
+end:
+	if (QDF_STATUS_E_NOMEM == status) {
+		if (report->stats) {
+			for (j = 0; j < i; j++) {
+				if (report->stats[j])
+					qdf_mem_free(report->stats[j]);
+			}
+			qdf_mem_free(report->stats);
+		}
+	}
+
+	dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
+
+	return status;
+}
+
+QDF_STATUS dp_get_uplink_delay(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
+			       uint32_t *val)
+{
+	struct dp_soc *soc = cdp_soc_t_to_dp_soc(soc_hdl);
+	struct dp_vdev *vdev;
+
+	vdev = dp_vdev_get_ref_by_id(soc, vdev_id, DP_MOD_ID_CDP);
+	if (!vdev) {
+		dp_err_rl("vdev %d does not exist", vdev_id);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (!qdf_atomic_read(&vdev->tsf_ul_delay_report)) {
 		dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	/* Average uplink delay based on current accumulated values */
-	delay_accum = qdf_atomic_read(&vdev->ul_delay_accum);
-	pkts_accum = qdf_atomic_read(&vdev->ul_pkts_accum);
-
-	*val = delay_accum / pkts_accum;
-	dp_debug("uplink_delay %u delay_accum %u pkts_accum %u", *val,
-		 delay_accum, pkts_accum);
-
+	dp_tx_average_ul_delay(vdev, true, val);
 	dp_tx_print_ul_delay_hist(vdev);
-
-	/* Reset accumulated values to 0 */
-	qdf_atomic_set(&vdev->ul_delay_accum, 0);
-	qdf_atomic_set(&vdev->ul_pkts_accum, 0);
 
 	dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_CDP);
 
@@ -6686,7 +7817,7 @@ static void dp_tx_update_uplink_delay(struct dp_soc *soc, struct dp_vdev *vdev,
 		return;
 	}
 
-	if (!qdf_atomic_read(&vdev->ul_delay_report))
+	if (!qdf_atomic_read(&vdev->enable_ul_delay))
 		return;
 
 	if (QDF_IS_STATUS_ERROR(dp_tx_compute_hw_delay_us(ts,
@@ -6700,6 +7831,7 @@ static void dp_tx_update_uplink_delay(struct dp_soc *soc, struct dp_vdev *vdev,
 	qdf_atomic_inc(&vdev->ul_pkts_accum);
 	*curr_ul_delay = ul_delay;
 
+	dp_tx_update_qos_latency_stats(vdev, ts, ul_delay);
 	/* Update delay to histogram */
 	dp_tx_update_delay_hist(vdev, ul_delay);
 }
@@ -6727,10 +7859,10 @@ static void dp_tx_update_uplink_jitter(struct dp_soc *soc,
 		return;
 	}
 
-	if (!qdf_atomic_read(&vdev->ul_delay_report))
+	if (!qdf_atomic_read(&vdev->enable_ul_delay))
 		return;
 
-	hist_stats = &vdev->stats.tx.hwtx_jitter_tsf;
+	hist_stats = &vdev->stats.tx.hwtx_ul_jitter;
 	if (curr_ul_delay > prev_delay)
 		ul_jitter = curr_ul_delay - prev_delay;
 	else
@@ -7249,7 +8381,7 @@ void dp_tx_desc_check_corruption(struct dp_tx_desc_s *tx_desc)
 static inline void
 dp_tx_comp_reset_stale_entry_detection(struct dp_soc *soc, uint32_t ring_num)
 {
-	soc->stale_entry[ring_num].detected = 0;
+	soc->tx_comp_stale_entry[ring_num].detected = 0;
 }
 
 /**
@@ -7274,18 +8406,18 @@ dp_tx_comp_stale_entry_handle(struct dp_soc *soc, uint32_t ring_num,
 		return QDF_STATUS_E_INVAL;
 	}
 
-	if (soc->stale_entry[ring_num].detected) {
+	if (soc->tx_comp_stale_entry[ring_num].detected) {
 		/* stale entry process continuation */
 		delta_us = curr_timestamp -
-				soc->stale_entry[ring_num].start_time;
+				soc->tx_comp_stale_entry[ring_num].start_time;
 		if (delta_us > DP_STALE_TX_COMP_WAIT_TIMEOUT_US) {
-			dp_err("Stale tx comp desc, waited %d us", delta_us);
+			dp_err("Stale tx comp desc, waited %llu us", delta_us);
 			return QDF_STATUS_E_FAILURE;
 		}
 	} else {
 		/* This is the start of stale entry detection */
-		soc->stale_entry[ring_num].detected = 1;
-		soc->stale_entry[ring_num].start_time = curr_timestamp;
+		soc->tx_comp_stale_entry[ring_num].detected = 1;
+		soc->tx_comp_stale_entry[ring_num].start_time = curr_timestamp;
 	}
 
 	return QDF_STATUS_SUCCESS;
@@ -7332,6 +8464,7 @@ uint32_t dp_tx_comp_handler(struct dp_intr *int_ctx, struct dp_soc *soc,
 	QDF_STATUS status;
 	uint16_t comp_index = 0;
 	struct dp_tx_desc_pool_s *tx_desc_pool = NULL;
+	uint8_t tx_status;
 
 	DP_HIST_INIT();
 
@@ -7440,18 +8573,20 @@ more_data:
 			dp_err("unable to retrieve tx_desc!");
 			hal_dump_comp_desc(tx_comp_hal_desc);
 			DP_STATS_INC(soc, tx.invalid_tx_comp_desc, 1);
-			QDF_BUG(0);
+			qdf_assert_perf(0);
 			continue;
 		}
 
 		dp_tx_comp_reset_stale_entry_detection(soc, ring_id);
 		tx_desc->buffer_src = buffer_src;
-
+		tx_status =
+			hal_tx_comp_get_tx_status(tx_comp_hal_desc);
 		/*
 		 * If the release source is FW, process the HTT status
 		 */
 		if (qdf_unlikely(buffer_src ==
-					HAL_TX_COMP_RELEASE_SOURCE_FW)) {
+					HAL_TX_COMP_RELEASE_SOURCE_FW) ||
+			dp_tx_fw_release_reason(tx_status)) {
 			uint8_t htt_tx_status[HAL_TX_COMP_HTT_STATUS_LEN];
 
 			hal_tx_comp_get_htt_desc(tx_comp_hal_desc,
@@ -7461,20 +8596,19 @@ more_data:
 						      tx_desc_pool, tx_desc,
 						      buffer_src,
 						      comp_index, 1);
+
+			if (qdf_unlikely(!tx_desc->pdev))
+				dp_tx_dump_tx_desc(tx_desc);
+
 			soc->arch_ops.dp_tx_process_htt_completion(
 							soc,
 							tx_desc,
 							htt_tx_status,
 							ring_id);
-			if (qdf_unlikely(!tx_desc->pdev)) {
-				dp_tx_dump_tx_desc(tx_desc);
-			}
 		} else {
-			tx_desc->tx_status =
-				hal_tx_comp_get_tx_status(tx_comp_hal_desc);
+			tx_desc->tx_status = tx_status;
 			dp_update_tqm_rsn_cnt(soc, ring_id, tx_desc->tx_status,
 					      buffer_src);
-
 			if (tx_desc->flags & DP_TX_DESC_FLAG_FASTPATH_SIMPLE ||
 			    tx_desc->flags & DP_TX_DESC_FLAG_PPEDS)
 				goto add_to_pool2;
@@ -7498,13 +8632,15 @@ more_data:
 						   tx_desc->id);
 				DP_STATS_INC(soc, tx.tx_comp_exception, 1);
 				dp_tx_desc_check_corruption(tx_desc);
+				qdf_assert_perf(0);
 				continue;
 			}
 
 			if (qdf_unlikely(!tx_desc->pdev)) {
-				dp_tx_comp_warn("The pdev is NULL in TX desc, ignored.");
+				dp_tx_comp_info_rl("The pdev is NULL in TX desc, ignored.");
 				dp_tx_dump_tx_desc(tx_desc);
 				DP_STATS_INC(soc, tx.tx_comp_exception, 1);
+				qdf_assert_perf(0);
 				continue;
 			}
 
@@ -7512,6 +8648,7 @@ more_data:
 				dp_tx_comp_info_rl("pdev in down state %d",
 						   tx_desc->id);
 				tx_desc->flags |= DP_TX_DESC_FLAG_TX_COMP_ERR;
+				DP_STATS_INC(soc, tx.tx_desc_pdev_down, 1);
 				dp_tx_comp_free_buf(soc, tx_desc, false);
 				dp_tx_desc_release(soc, tx_desc,
 						   tx_desc->pool_id);
@@ -7520,10 +8657,22 @@ more_data:
 
 			if (!(tx_desc->flags & DP_TX_DESC_FLAG_ALLOCATED) ||
 				!(tx_desc->flags & DP_TX_DESC_FLAG_QUEUED_TX)) {
-				dp_tx_comp_alert("Txdesc invalid, flgs = %x,id = %d",
+				dp_tx_comp_info_rl("Txdesc invalid, flgs = %x,id = %d",
 						 tx_desc->flags, tx_desc->id);
+				DP_STATS_INC(soc, tx.tx_desc_unused, 1);
 				qdf_assert_always(0);
 			}
+
+			if (qdf_unlikely(tx_desc->flags &
+			    DP_TX_DESC_FLAG_REAPED)) {
+				dp_tx_comp_info_rl("Txdesc duplicate entry, flags = %x,id = %d",
+						 tx_desc->flags, tx_desc->id);
+				DP_STATS_INC(soc, tx.tx_desc_duplicate, 1);
+				qdf_assert_always(0);
+				goto next_desc;
+			}
+
+			tx_desc->flags |= DP_TX_DESC_FLAG_REAPED;
 
 			/* Collect hw completion contents */
 			hal_tx_comp_desc_sync_wrapper(tx_comp_hal_desc,
@@ -8487,14 +9636,14 @@ QDF_STATUS dp_tso_soc_detach(struct cdp_soc_t *txrx_soc)
 
 #ifdef CONFIG_DP_PKT_ADD_TIMESTAMP
 void dp_pkt_add_timestamp(struct dp_vdev *vdev,
-			  enum qdf_pkt_timestamp_index index, uint64_t time,
+			  enum qdf_pkt_timestamp_index index, uint64_t qtime,
 			  qdf_nbuf_t nbuf)
 {
 	if (qdf_unlikely(qdf_is_dp_pkt_timestamp_enabled())) {
 		uint64_t tsf_time;
 
 		if (vdev->get_tsf_time) {
-			vdev->get_tsf_time(vdev->osif_vdev, time, &tsf_time);
+			vdev->get_tsf_time(vdev->osif_vdev, qtime, &tsf_time);
 			qdf_add_dp_pkt_timestamp(nbuf, index, tsf_time);
 		}
 	}
@@ -8503,7 +9652,7 @@ void dp_pkt_add_timestamp(struct dp_vdev *vdev,
 void dp_pkt_get_timestamp(uint64_t *time)
 {
 	if (qdf_unlikely(qdf_is_dp_pkt_timestamp_enabled()))
-		*time = qdf_get_log_timestamp();
+		*time = qdf_get_log_timestamp_usecs();
 }
 #endif
 

@@ -36,14 +36,17 @@
 #include "gnss_prj.h"
 #include "gnss_utils.h"
 
-#define WAKE_TIME   (HZ/2) /* 500 msec */
+#define WAKE_TIME   (HZ+HZ/10) /* 1100 msec */
 
 static inline void iodev_lock_wlock(struct io_device *iod)
 {
-	if (iod->waketime > 0 && !gnssif_wake_lock_active(iod->ws)) {
+	if (iod->waketime <= 0)
+		return;
+
+	if (!gnssif_wake_lock_active(iod->ws))
 		gnssif_wake_unlock(iod->ws);
-		gnssif_wake_lock_timeout(iod->ws, iod->waketime);
-	}
+
+	gnssif_wake_lock_timeout(iod->ws, iod->waketime);
 }
 
 static inline int queue_skb_to_iod(struct sk_buff *skb, struct io_device *iod)

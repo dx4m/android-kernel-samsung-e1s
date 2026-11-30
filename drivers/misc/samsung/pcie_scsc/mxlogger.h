@@ -256,10 +256,12 @@ struct mxlogger {
 	struct mxlogger_channel		chan[MXLOGGER_CHANNELS];
 	struct mutex			lock;
 	struct mutex			chan_lock;
-	u8				observers;
+	u8				bt_observers;
+	u8				wlan_observers;
 #if IS_ENABLED(CONFIG_BT_FWSNOOP_LOGGING)
 	/* Number of observers with different classes in each bit region. */
-	uint8_t			registered_class;
+	uint8_t			bt_registered_class;
+	uint8_t			wlan_registered_class;
 #endif
 };
 #else
@@ -298,15 +300,15 @@ void mxlogger_mark_channel_as_crashed(struct mxlogger *mxlogger, enum scsc_mif_a
 #else
 int mxlogger_start(struct mxlogger *mxlogger);
 #endif
-int mxlogger_register_observer(struct mxlogger *mxlogger, char *name);
-int mxlogger_unregister_observer(struct mxlogger *mxlogger, char *name);
-int mxlogger_register_global_observer(char *name);
-int mxlogger_unregister_global_observer(char *name);
+int mxlogger_register_observer(struct mxlogger *mxlogger, char *name, int subsystem);
+int mxlogger_unregister_observer(struct mxlogger *mxlogger, char *name, int subsystem);
+int mxlogger_register_global_observer(char *name, int subsystem);
+int mxlogger_unregister_global_observer(char *name, int subsystem);
 #if IS_ENABLED(CONFIG_BT_FWSNOOP_LOGGING)
-int mxlogger_register_observer_class(struct mxlogger *mxlogger, char *name, uint8_t class);
-int mxlogger_unregister_observer_class(struct mxlogger *mxlogger, char *name, uint8_t class);
-int mxlogger_register_global_observer_class(char *name, uint8_t class);
-int mxlogger_unregister_global_observer_class(char *name, uint8_t class);
+int mxlogger_register_observer_class(struct mxlogger *mxlogger, char *name, uint8_t class, int subsystem);
+int mxlogger_unregister_observer_class(struct mxlogger *mxlogger, char *name, uint8_t class, int subsystem);
+int mxlogger_register_global_observer_class(char *name, uint8_t class, int subsystem);
+int mxlogger_unregister_global_observer_class(char *name, uint8_t class, int subsystem);
 #endif
 bool mxlogger_set_enabled_status(bool enable);
 size_t mxlogger_dump_fw_buf(struct mxlogger *mxlogger, enum scsc_log_chunk_type fw_buffer, void *buf, size_t size,

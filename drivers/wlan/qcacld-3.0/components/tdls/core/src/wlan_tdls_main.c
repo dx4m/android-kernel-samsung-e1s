@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -35,7 +35,7 @@
 #include "wlan_tdls_ucfg_api.h"
 #include "wlan_cm_roam_api.h"
 #include "wlan_cfg80211_tdls.h"
-#include "wlan_nan_api_i.h"
+#include "wlan_nan_api.h"
 #include "wlan_mlme_vdev_mgr_interface.h"
 
 /* Global tdls soc pvt object
@@ -211,6 +211,8 @@ static QDF_STATUS tdls_vdev_init(struct tdls_vdev_priv_obj *vdev_obj)
 	qdf_mc_timer_init(&vdev_obj->peer_discovery_timer, QDF_TIMER_TYPE_SW,
 			  tdls_discovery_timeout_peer_cb, vdev_obj->vdev);
 
+	vdev_obj->rx_mgmt = NULL;
+
 	return QDF_STATUS_SUCCESS;
 }
 
@@ -221,6 +223,9 @@ static void tdls_vdev_deinit(struct tdls_vdev_priv_obj *vdev_obj)
 
 	qdf_mc_timer_destroy(&vdev_obj->peer_update_timer);
 	qdf_mc_timer_destroy(&vdev_obj->peer_discovery_timer);
+
+	qdf_mem_free(vdev_obj->rx_mgmt);
+	vdev_obj->rx_mgmt = NULL;
 
 	tdls_peer_idle_timers_destroy(vdev_obj);
 	tdls_free_peer_list(vdev_obj);
@@ -882,12 +887,13 @@ uint32_t tdls_get_6g_pwr_for_power_type(struct wlan_objmgr_vdev *vdev,
 	num_chan = wlan_reg_get_band_channel_list_for_pwrmode(pdev,
 							      band_mask,
 							      chan,
-							      REG_CLI_DEF_VLP,
+							      pwr_typ,
 							      false);
 
 	for (chn_idx = 0; chn_idx < num_chan; chn_idx++) {
 		if (chan[chn_idx].center_freq == freq) {
-			tdls_debug("VLP power for channel %d is %d",
+			tdls_debug("power for power type %d channel %d is %d",
+				   pwr_typ,
 				   chan[chn_idx].center_freq,
 				   chan[chn_idx].tx_power);
 			tx_power = chan[chn_idx].tx_power;
@@ -936,6 +942,191 @@ uint32_t tdls_get_6g_pwr_for_power_type(struct wlan_objmgr_vdev *vdev,
 }
 #endif
 
+#ifdef WLAN_FEATURE_11BE
+/**
+ * tdls_check_support_upto_11be() - Check TDLS enable support if upto 11be
+ * If configured upto 11be, check current phy mode is big than EHT320 or not
+ * @tdls_support_enable: vdev object
+ * @bss_chan: pointer to bss channel
+ *
+ * Return: true if tdls support
+ */
+static bool
+tdls_check_support_upto_11be(uint8_t tdls_support_enable,
+			     struct wlan_channel *bss_chan)
+{
+	if (TDLS_IS_ENABLE_UPTO_11BE(tdls_support_enable) &&
+	    bss_chan && (bss_chan->ch_phymode > WLAN_PHYMODE_11BEA_EHT320))
+		return false;
+	else
+		return true;
+}
+#else
+static bool
+tdls_check_support_upto_11be(uint8_t tdls_support_enable,
+			     struct wlan_channel *bss_chan)
+{
+	return true;
+}
+#endif
+
+#ifdef WLAN_FEATURE_11BE_MLO
+struct wlan_objmgr_vdev *wlan_tdls_get_mlo_vdev(struct wlan_objmgr_vdev *vdev,
+						uint8_t index,
+						wlan_objmgr_ref_dbgid dbg_id)
+{
+	struct wlan_mlo_dev_context *mlo_dev_ctx;
+	struct wlan_objmgr_vdev *mlo_vdev;
+
+	if (!vdev)
+		return NULL;
+
+	mlo_dev_ctx = vdev->mlo_dev_ctx;
+	if (!mlo_dev_ctx)
+		return NULL;
+
+	mlo_vdev = mlo_dev_ctx->wlan_vdev_list[index];
+	if (mlo_vdev &&
+	    wlan_objmgr_vdev_try_get_ref(mlo_vdev, dbg_id) ==
+							QDF_STATUS_SUCCESS)
+		return mlo_vdev;
+
+	return NULL;
+}
+
+void wlan_tdls_release_mlo_vdev(struct wlan_objmgr_vdev *vdev,
+				wlan_objmgr_ref_dbgid dbg_id)
+{
+	if (!vdev)
+		return;
+
+	wlan_objmgr_vdev_release_ref(vdev, dbg_id);
+}
+
+/**
+ * tdls_is_6g_freq_allowed_in_ml_vdev() - Check whether 6g freq is
+ * present or not in ml vdev. If it is present, check whether it is
+ * allowed or not
+ * @vdev: pointer to vdev
+ *
+ * Return: True/False
+ */
+static bool tdls_is_6g_freq_allowed_in_ml_vdev(struct wlan_objmgr_vdev *vdev)
+{
+	struct wlan_mlo_dev_context *ml_dev_ctx;
+	struct wlan_objmgr_vdev *vdev_iter;
+	struct wlan_objmgr_pdev *pdev;
+	QDF_STATUS status;
+	qdf_freq_t ch_freq;
+	uint8_t i, vdev_id;
+
+	pdev = wlan_vdev_get_pdev(vdev);
+	if (!pdev)
+		return false;
+
+	ml_dev_ctx = vdev->mlo_dev_ctx;
+	if (!ml_dev_ctx)
+		return false;
+
+	for (i =  0; i < WLAN_UMAC_MLO_MAX_VDEVS; i++) {
+		if (!ml_dev_ctx->wlan_vdev_list[i])
+			continue;
+
+		vdev_iter = ml_dev_ctx->wlan_vdev_list[i];
+		status = wlan_objmgr_vdev_try_get_ref(vdev_iter,
+						      WLAN_TDLS_NB_ID);
+		if (QDF_IS_STATUS_ERROR(status))
+			continue;
+
+		ch_freq = wlan_get_operation_chan_freq(vdev_iter);
+		vdev_id =  wlan_vdev_get_id(vdev_iter);
+		wlan_objmgr_vdev_release_ref(vdev_iter, WLAN_TDLS_NB_ID);
+		if (wlan_reg_is_6ghz_chan_freq(ch_freq) &&
+		    !tdls_is_6g_freq_allowed(pdev, ch_freq)) {
+			tdls_err("vdev:%d 6g freq:%d not allowed for tdls",
+				 vdev_id, ch_freq);
+			return false;
+		}
+	}
+	return true;
+}
+
+#else
+struct wlan_objmgr_vdev *wlan_tdls_get_mlo_vdev(struct wlan_objmgr_vdev *vdev,
+						uint8_t index,
+						wlan_objmgr_ref_dbgid dbg_id)
+{
+	return NULL;
+}
+
+void wlan_tdls_release_mlo_vdev(struct wlan_objmgr_vdev *vdev,
+				wlan_objmgr_ref_dbgid dbg_id)
+{
+}
+
+static bool tdls_is_6g_freq_allowed_in_ml_vdev(struct wlan_objmgr_vdev *vdev)
+{
+	return false;
+}
+#endif
+
+/**
+ * tdls_check_6g_freq_allowed() - tdls check whether 6G freq allowed
+ * or not.
+ * @pdev: pointer to pdev
+ * @vdev: pointer to vdev
+ * @ch_freq: channel frequency
+ *
+ * Return: True/False
+ */
+static bool tdls_check_6g_freq_allowed(struct wlan_objmgr_pdev *pdev,
+				       struct wlan_objmgr_vdev *vdev,
+				       qdf_freq_t ch_freq)
+{
+	if (!wlan_vdev_mlme_is_mlo_vdev(vdev)) {
+		if (wlan_reg_is_6ghz_chan_freq(ch_freq) &&
+		    !tdls_is_6g_freq_allowed(pdev, ch_freq)) {
+			tdls_debug("6GHz freq:%d not allowed for TDLS",
+				   ch_freq);
+			return false;
+		}
+	} else {
+		if (!tdls_is_6g_freq_allowed_in_ml_vdev(vdev))
+			return false;
+	}
+
+	return true;
+}
+
+/**
+ * tdls_check_support_bit() - Check TDLS enable support bits
+ * @vdev: vdev object
+ * @tdls_soc_obj: tdls psoc object
+ *
+ * Return: true if support enabled
+ */
+static bool
+tdls_check_support_bit(struct wlan_objmgr_vdev *vdev,
+		       struct tdls_soc_priv_obj *tdls_soc_obj)
+{
+	struct wlan_channel *bss_chan;
+	uint8_t support_enable;
+
+	support_enable = tdls_soc_obj->tdls_configs.tdls_support_enable;
+	if (TDLS_IS_ENABLE_FULL(support_enable))
+		return true;
+
+	bss_chan = wlan_vdev_mlme_get_bss_chan(vdev);
+	if (TDLS_IS_ENABLE_UPTO_11AX(support_enable) &&
+	    bss_chan && (bss_chan->ch_phymode > WLAN_PHYMODE_11AXA_HE80_80))
+		return false;
+
+	if (!tdls_check_support_upto_11be(support_enable, bss_chan))
+		return false;
+
+	return true;
+}
+
 bool tdls_check_is_user_tdls_enable(struct tdls_soc_priv_obj *tdls_soc_obj)
 {
 	return tdls_soc_obj->is_user_tdls_enable;
@@ -962,6 +1153,12 @@ bool tdls_check_is_tdls_allowed(struct wlan_objmgr_vdev *vdev)
 	status = tdls_get_vdev_objects(vdev, &tdls_vdev_obj, &tdls_soc_obj);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		tdls_err("Failed to get TDLS objects");
+		goto exit;
+	}
+
+	if (!tdls_check_support_bit(vdev, tdls_soc_obj)) {
+		tdls_debug("tdls not enabled %d",
+			   tdls_soc_obj->tdls_configs.tdls_support_enable);
 		goto exit;
 	}
 
@@ -1009,10 +1206,9 @@ bool tdls_check_is_tdls_allowed(struct wlan_objmgr_vdev *vdev)
 	}
 
 	ch_freq = wlan_get_operation_chan_freq(vdev);
-	if (wlan_reg_is_6ghz_chan_freq(ch_freq) &&
-	    !tdls_is_6g_freq_allowed(pdev, ch_freq)) {
-		tdls_debug("6GHz freq:%d not allowed for TDLS", ch_freq);
+	if (!tdls_check_6g_freq_allowed(pdev, vdev, ch_freq)) {
 		state = false;
+		goto exit;
 	}
 
 exit:
@@ -1039,8 +1235,9 @@ bool tdls_is_concurrency_allowed(struct wlan_objmgr_psoc *psoc)
 	    WLAN_TDLS_MAX_CONCURRENT_VDEV_SUPPORTED)
 		return false;
 
-	if (policy_mgr_mode_specific_connection_count(psoc, PM_STA_MODE,
-						      NULL) > 1) {
+	/* TDLS should be disabled for STA + STA concurrency */
+	if (policy_mgr_mode_specific_connection_count_with_mlo(
+						psoc, PM_STA_MODE) > 1) {
 		tdls_debug("More than one STA exist. Don't allow TDLS");
 		return false;
 	}
@@ -1057,6 +1254,12 @@ bool tdls_is_concurrency_allowed(struct wlan_objmgr_psoc *psoc)
 	    !policy_mgr_mode_specific_connection_count(psoc, PM_STA_MODE,
 						       NULL))
 		return false;
+
+	/* Disable the TDLS in case XPAN is present */
+	if (policy_mgr_get_ll_lt_sap_freq(psoc)) {
+		tdls_debug("XPAN is present, Don't allow TDLS");
+		return false;
+	}
 
 	return true;
 }
@@ -1110,6 +1313,9 @@ void tdls_set_ct_mode(struct wlan_objmgr_psoc *psoc,
 	}
 
 	qdf_atomic_set(&tdls_soc_obj->timer_cnt, 0);
+	qdf_mem_free(tdls_vdev_obj->rx_mgmt);
+	tdls_vdev_obj->rx_mgmt = NULL;
+
 	tdls_feature_flags = tdls_soc_obj->tdls_configs.tdls_feature_flags;
 	if (TDLS_SUPPORT_DISABLED == tdls_soc_obj->tdls_current_mode ||
 	    TDLS_SUPPORT_SUSPENDED == tdls_soc_obj->tdls_current_mode ||
@@ -1295,51 +1501,6 @@ release_ref:
 	return QDF_STATUS_SUCCESS;
 }
 
-#ifdef WLAN_FEATURE_11BE_MLO
-struct wlan_objmgr_vdev *wlan_tdls_get_mlo_vdev(struct wlan_objmgr_vdev *vdev,
-						uint8_t index,
-						wlan_objmgr_ref_dbgid dbg_id)
-{
-	struct wlan_mlo_dev_context *mlo_dev_ctx;
-	struct wlan_objmgr_vdev *mlo_vdev;
-
-	if (!vdev)
-		return NULL;
-
-	mlo_dev_ctx = vdev->mlo_dev_ctx;
-	if (!mlo_dev_ctx)
-		return NULL;
-
-	mlo_vdev = mlo_dev_ctx->wlan_vdev_list[index];
-	if (mlo_vdev &&
-	    wlan_objmgr_vdev_try_get_ref(mlo_vdev, dbg_id) ==
-							QDF_STATUS_SUCCESS)
-		return mlo_vdev;
-
-	return NULL;
-}
-
-void wlan_tdls_release_mlo_vdev(struct wlan_objmgr_vdev *vdev,
-				wlan_objmgr_ref_dbgid dbg_id)
-{
-	if (!vdev)
-		return;
-
-	wlan_objmgr_vdev_release_ref(vdev, dbg_id);
-}
-#else
-struct wlan_objmgr_vdev *wlan_tdls_get_mlo_vdev(struct wlan_objmgr_vdev *vdev,
-						uint8_t index,
-						wlan_objmgr_ref_dbgid dbg_id)
-{
-	return NULL;
-}
-
-void wlan_tdls_release_mlo_vdev(struct wlan_objmgr_vdev *vdev,
-				wlan_objmgr_ref_dbgid dbg_id)
-{
-}
-#endif
 /**
  * tdls_get_vdev() - Get tdls specific vdev object manager
  * @psoc: wlan psoc object manager
@@ -1452,7 +1613,8 @@ void tdls_send_update_to_fw(struct tdls_vdev_priv_obj *tdls_vdev_obj,
 
 	tdls_feature_flags = tdls_soc_obj->tdls_configs.tdls_feature_flags;
 	if (!TDLS_IS_ENABLED(tdls_feature_flags)) {
-		tdls_debug("TDLS mode is not enabled");
+		tdls_notice_rl("vdev:%d TDLS mode is not enabled",
+			       wlan_vdev_get_id(tdls_vdev_obj->vdev));
 		return;
 	}
 
@@ -1475,8 +1637,8 @@ void tdls_send_update_to_fw(struct tdls_vdev_priv_obj *tdls_vdev_obj,
 
 	if (!wlan_cm_is_vdev_connected(tdls_vdev_obj->vdev) &&
 	    sta_connect_event && current_mode != TDLS_SUPPORT_DISABLED) {
-		tdls_debug("Vdev:%d is not connected. Don't enable TDLS",
-			   wlan_vdev_get_id(tdls_vdev_obj->vdev));
+		tdls_notice_rl("Vdev:%d is not connected. Don't enable TDLS",
+			       wlan_vdev_get_id(tdls_vdev_obj->vdev));
 		return;
 	}
 
@@ -1627,7 +1789,11 @@ tdls_process_sta_connect(struct tdls_sta_notify_params *notify)
 	if (!tdls_check_is_tdls_allowed(notify->vdev))
 		return QDF_STATUS_E_NOSUPPORT;
 
-	tdls_process_enable_for_vdev(notify->vdev);
+	if (wlan_cm_is_link_switch_connection(notify->vdev) &&
+	    wlan_vdev_mlme_is_mlo_vdev(notify->vdev))
+		tdls_process_enable_disable_for_ml_vdev(notify->vdev, true);
+	else
+		tdls_process_enable_for_vdev(notify->vdev);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -1706,11 +1872,6 @@ tdls_process_sta_disconnect(struct tdls_sta_notify_params *notify)
 			       false, false, notify->session_id);
 
 	tdls_timers_stop(tdls_vdev_obj);
-
-	/*
-	 * Release TDLS wakelock during disconnection if its not already
-	 * released
-	 */
 	tdls_allow_suspend(tdls_soc_obj);
 
 	/*
@@ -1785,12 +1946,20 @@ QDF_STATUS tdls_notify_sta_disconnect(struct tdls_sta_notify_params *notify)
 
 static void tdls_process_reset_adapter(struct wlan_objmgr_vdev *vdev)
 {
+	struct tdls_soc_priv_obj *tdls_soc;
 	struct tdls_vdev_priv_obj *tdls_vdev;
 
 	tdls_vdev = wlan_vdev_get_tdls_vdev_obj(vdev);
 	if (!tdls_vdev)
 		return;
+
 	tdls_timers_stop(tdls_vdev);
+
+	tdls_soc = wlan_vdev_get_tdls_soc_obj(vdev);
+	if (!tdls_soc)
+		return;
+
+	tdls_allow_suspend(tdls_soc);
 }
 
 void tdls_notify_reset_adapter(struct wlan_objmgr_vdev *vdev)
@@ -2026,7 +2195,7 @@ static void tdls_set_current_mode(struct tdls_soc_priv_obj *tdls_soc,
 	if (!tdls_soc)
 		return;
 
-	tdls_debug("mode %d", (int)tdls_mode);
+	tdls_debug("mode %d source %d", (int)tdls_mode, source);
 
 	if (update_last)
 		tdls_soc->tdls_last_mode = tdls_mode;
@@ -2180,7 +2349,6 @@ void tdls_scan_complete_event_handler(struct wlan_objmgr_vdev *vdev,
 			struct scan_event *event,
 			void *arg)
 {
-	enum QDF_OPMODE device_mode;
 	struct tdls_soc_priv_obj *tdls_soc;
 
 	if (!vdev || !event || !arg)
@@ -2188,8 +2356,6 @@ void tdls_scan_complete_event_handler(struct wlan_objmgr_vdev *vdev,
 
 	if (SCAN_EVENT_TYPE_COMPLETED != event->type)
 		return;
-
-	device_mode = wlan_vdev_mlme_get_opmode(vdev);
 
 	tdls_soc = (struct tdls_soc_priv_obj *) arg;
 	tdls_post_scan_done_msg(tdls_soc);

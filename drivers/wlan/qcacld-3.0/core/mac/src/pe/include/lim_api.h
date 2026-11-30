@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -87,6 +87,23 @@ enum sr_status_of_roamed_ap {
 	SR_THRESHOLD_NOT_IN_RANGE,
 };
 #endif
+
+/**
+ * lim_remove_invalid_partner_links() - remove invalid partner links
+ * @session_entry: pe session
+ *
+ * Return: void
+ */
+void lim_remove_invalid_partner_links(struct pe_session *session_entry);
+
+/**
+ * lim_clear_ml_partner_info() - clear partner link info
+ * @session_entry: pe session
+ * @idx: index of partner link info to be cleared
+ *
+ * Return: void
+ */
+void lim_clear_ml_partner_info(struct pe_session *session_entry, int8_t idx);
 
 /**
  * lim_post_msg_api() - post normal priority PE message
@@ -546,7 +563,7 @@ QDF_STATUS lim_handle_frame_genby_mbssid(uint8_t *frame, uint32_t frame_len,
 void lim_process_sme_addts_rsp_timeout(struct mac_context *mac, uint32_t param);
 QDF_STATUS lim_update_ext_cap_ie(struct mac_context *mac_ctx, uint8_t *ie_data,
 				 uint8_t *local_ie_buf, uint16_t *local_ie_len,
-				 struct pe_session *session);
+				 uint8_t vdev_id);
 
 /**
  * lim_handle_sap_beacon(): Handle the beacon received from scan module for SAP
@@ -640,6 +657,20 @@ void lim_set_twt_ext_capabilities(struct mac_context *mac_ctx,
  */
 void lim_get_basic_rates(tSirMacRateSet *b_rates, uint32_t chan_freq);
 
+/**
+ * lim_disable_ht_he_dynamic_smps() - disable dynamic SMPS for STA/P2P client
+ *@session: pe session
+ *@chan_freq: channel frequency
+ *
+ * When connecting with a 2.4 GHz only STA or a P2P client, disable STA HT and
+ * HE dynamic SMPS capabilities.
+ *
+ * Return: None
+ */
+void
+lim_disable_ht_he_dynamic_smps(struct pe_session *session,
+			       qdf_freq_t chan_freq);
+
 #define FW_CTS2SELF_PROFILE 34
 
 /**
@@ -678,22 +709,28 @@ lim_fill_pe_session(struct mac_context *mac_ctx,
 		    enum wlan_status_code *req_fail_status_code);
 
 /**
- * lim_update_omn_ie_ch_width() - update omn_ie_ch_width in struct
- * assoc_channel_info while processing bcn/probe resp/assoc resp/re-assoc resp
- * @vdev: VDEV object manager
- * @ch_width: ch_width present in OMN IE
+ * lim_is_he_dynamic_smps_enabled() - Check if Dynamic SMPS enabled in HE caps
+ * @session: PE session
  *
- * Return: none
+ * Return: True if Dynamic SMPS is enabled, False otherwise
  */
-void lim_update_omn_ie_ch_width(struct wlan_objmgr_vdev *vdev,
-				enum phy_ch_width ch_width);
+#ifdef WLAN_FEATURE_11AX
+bool lim_is_he_dynamic_smps_enabled(struct pe_session *session);
+#else
+static inline
+bool lim_is_he_dynamic_smps_enabled(struct pe_session *session)
+{
+	return false;
+}
+#endif
 
 #ifdef WLAN_FEATURE_11BE_MLO
 /*
  * lim_add_bcn_probe() - Add the probe resp to scan DB
- * @vdev: VDEV object manager
+ * @pdev: PDEV object manager
  * @bcn_probe: Pointer to bcn/probe
  * @len: Length of frame.
+ * @is_gen_entry: is locally generated scan entry
  * @freq: Freq on frame.
  * @rssi: RSSI of the frame.
  * @snr: SNR of frame
@@ -705,9 +742,9 @@ void lim_update_omn_ie_ch_width(struct wlan_objmgr_vdev *vdev,
  * Return: QDF_STATUS
  */
 QDF_STATUS
-lim_add_bcn_probe(struct wlan_objmgr_vdev *vdev, uint8_t *bcn_probe,
-		  uint32_t len, qdf_freq_t freq, int32_t rssi,
-		  uint8_t snr, uint32_t tsf_delta);
+lim_add_bcn_probe(struct wlan_objmgr_pdev *pdev, uint8_t *bcn_probe,
+		  uint32_t len, bool is_gen_entry, qdf_freq_t freq,
+		  int32_t rssi, uint8_t snr, uint32_t tsf_delta);
 
 /**
  * lim_update_mlo_mgr_info() - API to update mlo_mgr link info
@@ -759,25 +796,22 @@ QDF_STATUS lim_check_for_ml_probe_req(struct pe_session *session);
  * lim_process_cu_for_probe_rsp() - process critical update for probe response
  * @mac_ctx: Pointer to mac context
  * @session: pe session
- * @probe_rsp: ptr to probe response
- * @probe_rsp_len: length of probe response
+ * @rx_packet_info: Received Rx packet
  *
  * This api will generate link specific probe response and invoke function
  * to process critical update IEs
  *
  * Return: qdf status
  */
-QDF_STATUS
-lim_process_cu_for_probe_rsp(struct mac_context *mac_ctx,
-			     struct pe_session *session,
-			     uint8_t *probe_rsp,
-			     uint32_t probe_rsp_len);
+QDF_STATUS lim_process_cu_for_probe_rsp(struct mac_context *mac_ctx,
+					struct pe_session *session,
+					uint8_t *rx_packet_info);
 
 #else
 static inline QDF_STATUS
-lim_add_bcn_probe(struct wlan_objmgr_vdev *vdev, uint8_t *bcn_probe,
-		  uint32_t len, qdf_freq_t freq, int32_t rssi,
-		  uint8_t snr, uint32_t tsf_delta)
+lim_add_bcn_probe(struct wlan_objmgr_pdev *pdev, uint8_t *bcn_probe,
+		  uint32_t len, bool is_gen_entry, qdf_freq_t freq,
+		  int32_t rssi, uint8_t snr, uint32_t tsf_delta)
 {
 	return QDF_STATUS_E_NOSUPPORT;
 }
@@ -811,8 +845,7 @@ lim_check_for_ml_probe_req(struct pe_session *session)
 static inline QDF_STATUS
 lim_process_cu_for_probe_rsp(struct mac_context *mac_ctx,
 			     struct pe_session *session,
-			     uint8_t *probe_rsp,
-			     uint32_t probe_rsp_len)
+			     uint8_t *rx_packet_info)
 {
 	return QDF_STATUS_SUCCESS;
 }
@@ -1096,16 +1129,51 @@ void lim_passthrough_init_session(struct mac_context *mac_ptr,
  */
 void lim_passthrough_deinit_session(struct mac_context *mac_ptr,
 				    struct sir_delete_session *msg);
+/**
+ * lim_passthrough_peer_setup() - peer setup/update for passthrough mode
+ * @mac: pointer to global MAC context
+ * @msg: pointer to peer setup message (create_only=1 for NEW, 0 for UPDATE)
+ *
+ * Handles both NEW (create DPH entry, WMI_PEER_CREATE) and UPDATE (update
+ * caps in DPH entry, WMI_PEER_ASSOC) actions from set_station_info.
+ *
+ * Return: None
+ */
+void lim_passthrough_peer_setup(struct mac_context *mac,
+				struct sir_passthru_peer_setup_msg *msg);
+
+/**
+ * lim_passthru_peer_del() - delete a passthru peer by MAC address
+ * @mac: pointer to global MAC context
+ * @msg: pointer to peer deletion message
+ *
+ * Looks up the DPH entry by MAC address and calls lim_del_sta() to post
+ * WMA_DELETE_STA_REQ, then removes the DPH entry and releases the AID.
+ *
+ * Return: None
+ */
+void lim_passthru_peer_del(struct mac_context *mac,
+			   struct sir_passthru_peer_del_msg *msg);
 #else
 static inline
 void lim_passthrough_init_session(struct mac_context *mac_ptr,
 				  struct sir_create_session *msg)
 {
 }
-
 static inline
 void lim_passthrough_deinit_session(struct mac_context *mac_ptr,
 				    struct sir_delete_session *msg)
+{
+}
+static inline
+void lim_passthrough_peer_setup(struct mac_context *mac,
+				struct sir_passthru_peer_setup_msg *msg)
+{
+}
+
+static inline
+void lim_passthru_peer_del(struct mac_context *mac,
+			   struct sir_passthru_peer_del_msg *msg)
 {
 }
 #endif

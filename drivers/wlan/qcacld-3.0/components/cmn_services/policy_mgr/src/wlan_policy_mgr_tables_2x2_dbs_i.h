@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -41,7 +41,7 @@ pm_second_connection_pcl_dbs_2x2_table = {
 	[PM_NAN_DISC_MODE] = {PM_NONE, PM_NONE, PM_NONE},
 	[PM_NDI_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_LL_LT_SAP_MODE] = {PM_5G, PM_5G, PM_5G},
-	[PM_PASSTHRU_MODE] = {PM_5G, PM_5G, PM_5G} },
+	[PM_PASSTHRU_MODE] = {PM_NONE, PM_NONE, PM_NONE} },
 
 	[PM_STA_24_2x2] = {
 	[PM_STA_MODE] = {PM_5G_SCC_CH, PM_5G_SCC_CH, PM_5G_SCC_CH},
@@ -51,7 +51,7 @@ pm_second_connection_pcl_dbs_2x2_table = {
 	[PM_NAN_DISC_MODE] = {PM_NONE, PM_NONE, PM_NONE},
 	[PM_NDI_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_LL_LT_SAP_MODE] = {PM_5G, PM_5G, PM_5G},
-	[PM_PASSTHRU_MODE] = {PM_5G, PM_5G, PM_5G} },
+	[PM_PASSTHRU_MODE] = {PM_NONE, PM_NONE, PM_NONE} },
 
 	[PM_STA_5_1x1] = {
 	[PM_STA_MODE] = {PM_24G_SCC_CH_SBS_CH,
@@ -66,7 +66,7 @@ pm_second_connection_pcl_dbs_2x2_table = {
 	[PM_NDI_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_LL_LT_SAP_MODE] = {PM_SBS_CH_MCC_CH, PM_SBS_CH_MCC_CH,
 			       PM_SBS_CH_MCC_CH},
-	[PM_PASSTHRU_MODE] = {PM_24G, PM_24G, PM_24G} },
+	[PM_PASSTHRU_MODE] = {PM_NONE, PM_NONE, PM_NONE} },
 
 	[PM_STA_5_2x2] = {
 	[PM_STA_MODE] = {PM_24G_SCC_CH_SBS_CH,
@@ -81,7 +81,7 @@ pm_second_connection_pcl_dbs_2x2_table = {
 	[PM_NDI_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_LL_LT_SAP_MODE] = {PM_SBS_CH_MCC_CH, PM_SBS_CH_MCC_CH,
 			       PM_SBS_CH_MCC_CH},
-	[PM_PASSTHRU_MODE] = {PM_24G, PM_24G, PM_24G} },
+	[PM_PASSTHRU_MODE] = {PM_NONE, PM_NONE, PM_NONE} },
 
 	[PM_P2P_CLI_24_1x1] = {
 	[PM_STA_MODE] = {PM_5G_SCC_CH, PM_5G_SCC_CH, PM_5G_SCC_CH},
@@ -282,7 +282,7 @@ pm_second_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_PASSTHRU_24_1x1_2x2] = {
-	[PM_STA_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = {PM_5G_SCC_CH, PM_5G_SCC_CH, PM_5G_SCC_CH},
 	[PM_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_P2P_CLIENT_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 				PM_MAX_PCL_TYPE},
@@ -296,7 +296,7 @@ pm_second_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_PASSTHRU_5_1x1_2x2] = {
-	[PM_STA_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = {PM_24G_SCC_CH, PM_24G_SCC_CH, PM_24G_SCC_CH},
 	[PM_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_P2P_CLIENT_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 				PM_MAX_PCL_TYPE},
@@ -319,8 +319,7 @@ static pm_dbs_pcl_third_connection_table_type
 pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_STA_SAP_SCC_24_1x1] = {
 	[PM_STA_MODE] = {PM_5G_SCC_CH, PM_5G_SCC_CH, PM_5G_SCC_CH},
-	[PM_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_SAP_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_P2P_CLIENT_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_P2P_GO_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_NAN_DISC_MODE] = {PM_NONE, PM_NONE, PM_NONE},
@@ -331,8 +330,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 
 	[PM_STA_SAP_SCC_24_2x2] = {
 	[PM_STA_MODE] = {PM_5G_SCC_CH, PM_5G_SCC_CH, PM_5G_SCC_CH},
-	[PM_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_SAP_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_P2P_CLIENT_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_P2P_GO_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_NAN_DISC_MODE] = {PM_NONE, PM_NONE, PM_NONE},
@@ -343,8 +341,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 
 	[PM_STA_SAP_MCC_24_1x1] = {
 	[PM_STA_MODE] = {PM_5G, PM_5G, PM_5G},
-	[PM_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_SAP_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_P2P_CLIENT_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_P2P_GO_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_NAN_DISC_MODE] = {PM_NONE, PM_NONE, PM_NONE},
@@ -355,8 +352,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 
 	[PM_STA_SAP_MCC_24_2x2] = {
 	[PM_STA_MODE] = {PM_5G, PM_5G, PM_5G},
-	[PM_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_SAP_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_P2P_CLIENT_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_P2P_GO_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_NAN_DISC_MODE] = {PM_NONE, PM_NONE, PM_NONE},
@@ -368,8 +364,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_STA_SAP_SCC_5_1x1] = {
 	[PM_STA_MODE] = {PM_24G_SCC_CH_SBS_CH_5G, PM_24G_SCC_CH,
 		PM_24G_SCC_CH_SBS_CH},
-	[PM_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_SAP_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_P2P_CLIENT_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_P2P_GO_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_NAN_DISC_MODE] = {PM_NONE, PM_NONE, PM_NONE},
@@ -382,8 +377,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_STA_SAP_SCC_5_2x2] = {
 	[PM_STA_MODE] = {PM_24G_SCC_CH_SBS_CH_5G, PM_24G_SCC_CH,
 		PM_24G_SCC_CH_SBS_CH},
-	[PM_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_SAP_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_P2P_CLIENT_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_P2P_GO_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_NAN_DISC_MODE] = {PM_NONE, PM_NONE, PM_NONE},
@@ -395,8 +389,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 
 	[PM_STA_SAP_MCC_5_1x1] = {
 	[PM_STA_MODE] = {PM_24G_SBS_CH_MCC_CH, PM_24G, PM_24G_MCC_CH},
-	[PM_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_SAP_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_P2P_CLIENT_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_P2P_GO_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_NAN_DISC_MODE] = {PM_NONE, PM_NONE, PM_NONE},
@@ -408,8 +401,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 
 	[PM_STA_SAP_MCC_5_2x2] = {
 	[PM_STA_MODE] = {PM_24G_SBS_CH_MCC_CH, PM_24G, PM_24G_MCC_CH},
-	[PM_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_SAP_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_P2P_CLIENT_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_P2P_GO_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_NAN_DISC_MODE] = {PM_NONE, PM_NONE, PM_NONE},
@@ -421,8 +413,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 
 	[PM_STA_SAP_MCC_24_5_1x1] = {
 	[PM_STA_MODE] = {PM_5G, PM_5G, PM_5G},
-	[PM_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_SAP_MODE] = {PM_SCC_ON_5_SCC_ON_24_5G_24G, PM_SCC_ON_5_SCC_ON_24_5G_24G, PM_SCC_ON_5_SCC_ON_24_5G_24G},
 	[PM_P2P_CLIENT_MODE] = {
 		PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_P2P_GO_MODE] = {
@@ -436,8 +427,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 
 	[PM_STA_SAP_MCC_24_5_2x2] = {
 	[PM_STA_MODE] = {PM_5G, PM_5G, PM_5G},
-	[PM_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_SAP_MODE] = {PM_SCC_ON_5_SCC_ON_24_5G_24G, PM_SCC_ON_5_SCC_ON_24_5G_24G, PM_SCC_ON_5_SCC_ON_24_5G_24G},
 	[PM_P2P_CLIENT_MODE] = {
 		PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_P2P_GO_MODE] = {
@@ -452,8 +442,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_STA_SAP_DBS_1x1] = {
 	[PM_STA_MODE] = { PM_SCC_ON_5_SCC_ON_24_5G, PM_SCC_ON_5_SCC_ON_24,
 		PM_SCC_ON_5_SCC_ON_24},
-	[PM_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_SAP_MODE] = {PM_SCC_STA_ON_24_OR_5, PM_SCC_STA_ON_24_OR_5,
+			PM_SCC_STA_ON_24_OR_5},
 	[PM_P2P_CLIENT_MODE] = { PM_SCC_ON_5_SCC_ON_24, PM_SCC_ON_5_SCC_ON_24,
 		PM_SCC_ON_5_SCC_ON_24},
 	[PM_P2P_GO_MODE] = { PM_SCC_ON_5_SCC_ON_24, PM_SCC_ON_5_SCC_ON_24,
@@ -468,8 +458,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_STA_SAP_DBS_2x2] = {
 	[PM_STA_MODE] = { PM_SCC_ON_5_SCC_ON_24_5G, PM_SCC_ON_5_SCC_ON_24,
 		PM_SCC_ON_5_SCC_ON_24},
-	[PM_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_SAP_MODE] = {PM_SCC_STA_ON_24_OR_5, PM_SCC_STA_ON_24_OR_5,
+			PM_SCC_STA_ON_24_OR_5},
 	[PM_P2P_CLIENT_MODE] = { PM_SCC_ON_5_SCC_ON_24, PM_SCC_ON_5_SCC_ON_24,
 		PM_SCC_ON_5_SCC_ON_24},
 	[PM_P2P_GO_MODE] = { PM_SCC_ON_5_SCC_ON_24, PM_SCC_ON_5_SCC_ON_24,
@@ -484,8 +474,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_STA_SAP_SBS_5_1x1] = {
 	[PM_STA_MODE] = {
 		PM_SBS_CH_5G, PM_SBS_CH, PM_SBS_CH},
-	[PM_SAP_MODE] = {
-		PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
+	[PM_SAP_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_P2P_CLIENT_MODE] = {PM_SBS_CH_5G, PM_SBS_CH, PM_SBS_CH},
 	[PM_P2P_GO_MODE] = {
 		PM_SBS_CH_5G, PM_SBS_CH, PM_SBS_CH},
@@ -496,8 +485,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_SAP_SAP_SCC_24_1x1] = {
-	[PM_STA_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_SAP_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_P2P_CLIENT_MODE] = {
 		PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
@@ -510,8 +498,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_SAP_SAP_SCC_24_2x2] = {
-	[PM_STA_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_SAP_MODE] = {PM_5G_SCC_CH, PM_5G_SCC_CH, PM_5G_SCC_CH},
 	[PM_P2P_CLIENT_MODE] = {
 		PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
@@ -524,8 +511,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_SAP_SAP_MCC_24_1x1] = {
-	[PM_STA_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_SAP_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_P2P_CLIENT_MODE] = {
 		PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
@@ -539,8 +525,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_SAP_SAP_MCC_24_2x2] = {
-	[PM_STA_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_SAP_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_P2P_CLIENT_MODE] = {
 		PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
@@ -554,8 +539,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_SAP_SAP_SCC_5_1x1] = {
-	[PM_STA_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_SAP_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_P2P_CLIENT_MODE] = {
 		PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
@@ -567,8 +551,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_SAP_SAP_SCC_5_2x2] = {
-	[PM_STA_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_SAP_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_P2P_CLIENT_MODE] = {
 		PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
@@ -580,8 +563,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_SAP_SAP_MCC_5_1x1] = {
-	[PM_STA_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = {PM_24G_SBS_CH_MCC_CH, PM_24G, PM_24G_MCC_CH},
 	[PM_SAP_MODE] = {PM_24G_SBS_CH_MCC_CH, PM_24G, PM_24G_MCC_CH},
 	[PM_P2P_CLIENT_MODE] = {
 		PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
@@ -595,8 +577,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_SAP_SAP_MCC_5_2x2] = {
-	[PM_STA_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = {PM_24G_SBS_CH_MCC_CH, PM_24G, PM_24G_MCC_CH},
 	[PM_SAP_MODE] = {PM_24G_SBS_CH_MCC_CH, PM_24G, PM_24G_MCC_CH},
 	[PM_P2P_CLIENT_MODE] = {
 		PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
@@ -610,8 +591,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_SAP_SAP_MCC_24_5_1x1] = {
-	[PM_STA_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_SAP_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_P2P_CLIENT_MODE] = {
 		PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
@@ -626,8 +606,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_SAP_SAP_MCC_24_5_2x2] = {
-	[PM_STA_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			 PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_SAP_MODE] = {PM_5G, PM_5G, PM_5G},
 	[PM_P2P_CLIENT_MODE] = {
 		PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
@@ -642,8 +621,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_SAP_SAP_DBS_1x1] = {
-	[PM_STA_MODE] = { PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-		PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = { PM_SCC_ON_5_SCC_ON_24_5G, PM_SCC_ON_5_SCC_ON_24,
+			PM_SCC_ON_5_SCC_ON_24},
 	[PM_SAP_MODE] = { PM_SCC_ON_5_SCC_ON_24, PM_SCC_ON_5_SCC_ON_24,
 		PM_SCC_ON_5_SCC_ON_24},
 	[PM_P2P_CLIENT_MODE] = {PM_SCC_ON_5_SCC_ON_24, PM_SCC_ON_5_SCC_ON_24,
@@ -657,8 +636,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_SAP_SAP_DBS_2x2] = {
-	[PM_STA_MODE] = { PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-		PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = { PM_SCC_ON_5_SCC_ON_24_5G, PM_SCC_ON_5_SCC_ON_24,
+			PM_SCC_ON_5_SCC_ON_24},
 	[PM_SAP_MODE] = { PM_SCC_ON_5_SCC_ON_24, PM_SCC_ON_5_SCC_ON_24,
 		PM_SCC_ON_5_SCC_ON_24},
 	[PM_P2P_CLIENT_MODE] = { PM_SCC_ON_5_SCC_ON_24, PM_SCC_ON_5_SCC_ON_24,
@@ -672,8 +651,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_SAP_SAP_SBS_5_1x1] = {
-	[PM_STA_MODE] = {
-		PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = { PM_SBS_CH_5G, PM_SBS_CH, PM_SBS_CH},
 	[PM_SAP_MODE] = {
 		PM_SBS_CH_5G, PM_SBS_CH, PM_SBS_CH},
 	[PM_P2P_CLIENT_MODE] = {
@@ -2287,8 +2265,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_NDI_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_LL_LT_SAP_MODE] = {PM_SBS_CH_MCC_CH, PM_SBS_CH_MCC_CH,
 			       PM_SBS_CH_MCC_CH},
-	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			      PM_MAX_PCL_TYPE} },
+	[PM_PASSTHRU_MODE] = {PM_NONE, PM_NONE, PM_NONE} },
 
 	[PM_STA_STA_DBS_2x2] = {
 	[PM_STA_MODE] = {PM_SCC_ON_5_SCC_ON_24_5G, PM_SCC_ON_5_SCC_ON_24,
@@ -2303,8 +2280,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_NDI_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_LL_LT_SAP_MODE] = {PM_SBS_CH_MCC_CH, PM_SBS_CH_MCC_CH,
 			       PM_SBS_CH_MCC_CH},
-	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			      PM_MAX_PCL_TYPE} },
+	[PM_PASSTHRU_MODE] = {PM_NONE, PM_NONE, PM_NONE} },
 
 	[PM_STA_STA_SBS_5_1x1] = {
 	[PM_STA_MODE] = {
@@ -2318,8 +2294,7 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_NAN_DISC_MODE] = {PM_NONE, PM_NONE, PM_NONE},
 	[PM_NDI_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_LL_LT_SAP_MODE] = {PM_5G, PM_5G, PM_5G},
-	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
-			      PM_MAX_PCL_TYPE} },
+	[PM_PASSTHRU_MODE] = {PM_NONE, PM_NONE, PM_NONE} },
 
 	[PM_STA_NAN_DISC_SCC_24_1x1] = {
 	[PM_STA_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
@@ -2497,6 +2472,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			    PM_SBS_5G_MCC_24G},
 	[PM_LL_LT_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			       PM_MAX_PCL_TYPE},
+	[PM_NAN_DISC_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
+			      PM_MAX_PCL_TYPE},
 	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			      PM_MAX_PCL_TYPE} },
 
@@ -2507,6 +2484,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_P2P_GO_MODE] = {PM_SBS_CH_2G, PM_SBS_CH_2G, PM_SBS_CH_2G},
 	[PM_LL_LT_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			       PM_MAX_PCL_TYPE},
+	[PM_NAN_DISC_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
+			      PM_MAX_PCL_TYPE},
 	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			      PM_MAX_PCL_TYPE} },
 
@@ -2517,6 +2496,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_P2P_GO_MODE] = {PM_5G_24G, PM_5G_24G, PM_5G_24G},
 	[PM_LL_LT_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			       PM_MAX_PCL_TYPE},
+	[PM_NAN_DISC_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
+			      PM_MAX_PCL_TYPE},
 	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			      PM_MAX_PCL_TYPE} },
 
@@ -2528,6 +2509,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_P2P_GO_MODE] = {PM_5G_24G, PM_5G_24G, PM_5G_24G},
 	[PM_LL_LT_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			       PM_MAX_PCL_TYPE},
+	[PM_NAN_DISC_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
+			      PM_MAX_PCL_TYPE},
 	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			      PM_MAX_PCL_TYPE} },
 
@@ -2543,6 +2526,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			    PM_MCC_CH_SCC_ON_24G},
 	[PM_LL_LT_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			       PM_MAX_PCL_TYPE},
+	[PM_NAN_DISC_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
+			      PM_MAX_PCL_TYPE},
 	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			      PM_MAX_PCL_TYPE} },
 
@@ -2555,6 +2540,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			    PM_SCC_ON_5G_LOW_MCC_ON_5G_HIGH},
 	[PM_LL_LT_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			       PM_MAX_PCL_TYPE},
+	[PM_NAN_DISC_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
+			      PM_MAX_PCL_TYPE},
 	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			      PM_MAX_PCL_TYPE} },
 
@@ -2568,6 +2555,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			    PM_SCC_ON_5G_HIGH_MCC_ON_5G_LOW},
 	[PM_LL_LT_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			       PM_MAX_PCL_TYPE},
+	[PM_NAN_DISC_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
+			      PM_MAX_PCL_TYPE},
 	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			      PM_MAX_PCL_TYPE} },
 
@@ -2581,6 +2570,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			    PM_SBS_5G_MCC_24G},
 	[PM_LL_LT_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			       PM_MAX_PCL_TYPE},
+	[PM_NAN_DISC_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
+			      PM_MAX_PCL_TYPE},
 	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			      PM_MAX_PCL_TYPE} },
 
@@ -2591,6 +2582,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_P2P_GO_MODE] = {PM_SBS_CH_2G, PM_SBS_CH_2G, PM_SBS_CH_2G},
 	[PM_LL_LT_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			       PM_MAX_PCL_TYPE},
+	[PM_NAN_DISC_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
+			      PM_MAX_PCL_TYPE},
 	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			      PM_MAX_PCL_TYPE} },
 
@@ -2601,6 +2594,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_P2P_GO_MODE] = {PM_5G_24G, PM_5G_24G, PM_5G_24G},
 	[PM_LL_LT_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			       PM_MAX_PCL_TYPE},
+	[PM_NAN_DISC_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
+			      PM_MAX_PCL_TYPE},
 	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			      PM_MAX_PCL_TYPE} },
 
@@ -2612,6 +2607,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_P2P_GO_MODE] = {PM_5G_24G, PM_5G_24G, PM_5G_24G},
 	[PM_LL_LT_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			       PM_MAX_PCL_TYPE},
+	[PM_NAN_DISC_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
+			      PM_MAX_PCL_TYPE},
 	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			      PM_MAX_PCL_TYPE} },
 
@@ -2625,6 +2622,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 			    PM_SBS_5G_MCC_24G},
 	[PM_LL_LT_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			       PM_MAX_PCL_TYPE},
+	[PM_NAN_DISC_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
+			      PM_MAX_PCL_TYPE},
 	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			      PM_MAX_PCL_TYPE} },
 
@@ -2635,6 +2634,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_P2P_GO_MODE] = {PM_SBS_CH_2G, PM_SBS_CH_2G, PM_SBS_CH_2G},
 	[PM_LL_LT_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			       PM_MAX_PCL_TYPE},
+	[PM_NAN_DISC_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
+			      PM_MAX_PCL_TYPE},
 	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			      PM_MAX_PCL_TYPE} },
 
@@ -2645,6 +2646,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_P2P_GO_MODE] = {PM_5G_24G, PM_5G_24G, PM_5G_24G},
 	[PM_LL_LT_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			       PM_MAX_PCL_TYPE},
+	[PM_NAN_DISC_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
+			      PM_MAX_PCL_TYPE},
 	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			      PM_MAX_PCL_TYPE} },
 
@@ -2656,6 +2659,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_P2P_GO_MODE] = {PM_5G_24G, PM_5G_24G, PM_5G_24G},
 	[PM_LL_LT_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			       PM_MAX_PCL_TYPE},
+	[PM_NAN_DISC_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
+			      PM_MAX_PCL_TYPE},
 	[PM_PASSTHRU_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 			      PM_MAX_PCL_TYPE} },
 };
@@ -2678,7 +2683,7 @@ pm_second_connection_pcl_dbs_2x2_table = {
 	[PM_NAN_DISC_MODE] = {PM_NONE, PM_NONE, PM_NONE},
 	[PM_NDI_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_LL_LT_SAP_MODE] = {PM_5G, PM_5G, PM_5G},
-	[PM_PASSTHRU_MODE] = {PM_5G, PM_5G, PM_5G} },
+	[PM_PASSTHRU_MODE] = {PM_NONE, PM_NONE, PM_NONE} },
 
 	[PM_STA_24_2x2] = {
 	[PM_STA_MODE] = {PM_5G_SCC_CH, PM_5G_SCC_CH, PM_5G_SCC_CH},
@@ -2688,7 +2693,7 @@ pm_second_connection_pcl_dbs_2x2_table = {
 	[PM_NAN_DISC_MODE] = {PM_NONE, PM_NONE, PM_NONE},
 	[PM_NDI_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_LL_LT_SAP_MODE] = {PM_5G, PM_5G, PM_5G},
-	[PM_PASSTHRU_MODE] = {PM_5G, PM_5G, PM_5G} },
+	[PM_PASSTHRU_MODE] = {PM_NONE, PM_NONE, PM_NONE} },
 
 	[PM_STA_5_1x1] = {
 	[PM_STA_MODE] = {PM_24G_SCC_CH_SBS_CH,
@@ -2703,7 +2708,7 @@ pm_second_connection_pcl_dbs_2x2_table = {
 	[PM_NDI_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_LL_LT_SAP_MODE] = {PM_SBS_CH_MCC_CH, PM_SBS_CH_MCC_CH,
 			       PM_SBS_CH_MCC_CH},
-	[PM_PASSTHRU_MODE] = {PM_24G, PM_24G, PM_24G} },
+	[PM_PASSTHRU_MODE] = {PM_NONE, PM_NONE, PM_NONE} },
 
 	[PM_STA_5_2x2] = {
 	[PM_STA_MODE] = {PM_24G_SCC_CH_SBS_CH,
@@ -2718,7 +2723,7 @@ pm_second_connection_pcl_dbs_2x2_table = {
 	[PM_NDI_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_LL_LT_SAP_MODE] = {PM_SBS_CH_MCC_CH, PM_SBS_CH_MCC_CH,
 			       PM_SBS_CH_MCC_CH},
-	[PM_PASSTHRU_MODE] = {PM_24G, PM_24G, PM_24G} },
+	[PM_PASSTHRU_MODE] = {PM_NONE, PM_NONE, PM_NONE} },
 
 	[PM_P2P_CLI_24_1x1] = {
 	[PM_STA_MODE] = {PM_5G_SCC_CH, PM_5G_SCC_CH, PM_5G_SCC_CH},
@@ -2919,7 +2924,7 @@ pm_second_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_PASSTHRU_24_1x1_2x2] = {
-	[PM_STA_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = {PM_5G_SCC_CH, PM_5G_SCC_CH, PM_5G_SCC_CH},
 	[PM_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_P2P_CLIENT_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 				PM_MAX_PCL_TYPE},
@@ -2933,7 +2938,7 @@ pm_second_connection_pcl_dbs_2x2_table = {
 			      PM_MAX_PCL_TYPE} },
 
 	[PM_PASSTHRU_5_1x1_2x2] = {
-	[PM_STA_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
+	[PM_STA_MODE] = {PM_24G_SCC_CH, PM_24G_SCC_CH, PM_24G_SCC_CH},
 	[PM_SAP_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE},
 	[PM_P2P_CLIENT_MODE] = {PM_MAX_PCL_TYPE, PM_MAX_PCL_TYPE,
 				PM_MAX_PCL_TYPE},
@@ -3014,7 +3019,8 @@ pm_third_connection_pcl_dbs_2x2_table = {
 	[PM_STA_SAP_SCC_5_2x2] = {
 	[PM_STA_MODE] = {PM_24G_SCC_CH_SBS_CH_5G, PM_24G_SCC_CH,
 		PM_24G_SCC_CH_SBS_CH},
-	[PM_SAP_MODE] = {PM_24G, PM_24G, PM_24G},
+	[PM_SAP_MODE] = {PM_24G_SCC_CH_SBS_CH_5G, PM_24G_SCC_CH_SBS_CH_5G,
+		PM_24G_SCC_CH_SBS_CH_5G},
 	[PM_P2P_CLIENT_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_P2P_GO_MODE] = {PM_24G, PM_24G, PM_24G},
 	[PM_NAN_DISC_MODE] = {PM_NONE, PM_NONE, PM_NONE},
@@ -5504,9 +5510,7 @@ fourth_connection_pcl_dbs_sbs_table
 	[PM_P2P_GO_MODE] = {PM_SCC_ON_5G_LOW_5G_LOW_PLUS_SHARED_2G,
 			    PM_SCC_ON_5G_LOW_5G_LOW_PLUS_SHARED_2G,
 			    PM_SCC_ON_5G_LOW_5G_LOW_PLUS_SHARED_2G},
-	[PM_SAP_MODE] = {PM_SCC_ON_5G_LOW_5G_LOW_PLUS_SHARED_2G,
-			 PM_SCC_ON_5G_LOW_5G_LOW_PLUS_SHARED_2G,
-			 PM_SCC_ON_5G_LOW_5G_LOW_PLUS_SHARED_2G},
+	[PM_SAP_MODE] = { PM_SCC_CH, PM_SCC_CH, PM_SCC_CH},
 	[PM_NAN_DISC_MODE] = { PM_NONE, PM_NONE, PM_NONE } },
 	[PM_MCC_SCC_5G_LOW_PLUS_5_HIGH_SBS] = {
 	[PM_STA_MODE] = {PM_SCC_ON_5G_HIGH_5G_HIGH_PLUS_SHARED_2G,
@@ -5515,9 +5519,7 @@ fourth_connection_pcl_dbs_sbs_table
 	[PM_P2P_GO_MODE] = {PM_SCC_ON_5G_HIGH_5G_HIGH_SCC_ON_5G_LOW_PLUS_SHARED_2G,
 			    PM_SCC_ON_5G_HIGH_5G_HIGH_SCC_ON_5G_LOW_PLUS_SHARED_2G,
 			    PM_SCC_ON_5G_HIGH_5G_HIGH_SCC_ON_5G_LOW_PLUS_SHARED_2G},
-	[PM_SAP_MODE] = {PM_SCC_ON_5G_HIGH_5G_HIGH_SCC_ON_5G_LOW_PLUS_SHARED_2G,
-			 PM_SCC_ON_5G_HIGH_5G_HIGH_SCC_ON_5G_LOW_PLUS_SHARED_2G,
-			 PM_SCC_ON_5G_HIGH_5G_HIGH_SCC_ON_5G_LOW_PLUS_SHARED_2G},
+	[PM_SAP_MODE] = { PM_SCC_CH, PM_SCC_CH, PM_SCC_CH},
 	[PM_NAN_DISC_MODE] = { PM_NONE, PM_NONE, PM_NONE } },
 	[PM_24_5_PLUS_5_LOW_N_HIGH_SHARE_SBS] = {
 	[PM_STA_MODE] = {PM_SCC_ON_5_CH_5G, PM_SCC_ON_5_CH_5G,
@@ -5563,8 +5565,8 @@ fourth_connection_pcl_dbs_sbs_table
 			     PM_SCC_ON_5_5G_SCC_ON_24G,
 			     PM_SCC_ON_5_5G_SCC_ON_24G},
 	[PM_NAN_DISC_MODE] = {PM_NONE, PM_NONE, PM_NONE},
-	[PM_SAP_MODE] = { PM_SCC_ON_5_SCC_ON_24, PM_SCC_ON_5_SCC_ON_24,
-			 PM_SCC_ON_5_SCC_ON_24},
+	[PM_SAP_MODE] = { PM_SCC_ON_5_SCC_ON_24_5G, PM_SCC_ON_5_SCC_ON_24_5G,
+			 PM_SCC_ON_5_SCC_ON_24_5G},
 	[PM_NAN_DISC_MODE] = { PM_NONE, PM_NONE, PM_NONE } },
 	[PM_5_SCC_MCC_PLUS_24_DBS] = {
 	[PM_STA_MODE] = { PM_SBS_CH_2G, PM_SBS_CH_2G,
@@ -5572,8 +5574,8 @@ fourth_connection_pcl_dbs_sbs_table
 	[PM_P2P_GO_MODE] = { PM_SBS_CH_24G_SCC_CH, PM_SBS_CH_24G_SCC_CH,
 			     PM_SBS_CH_24G_SCC_CH },
 	[PM_NAN_DISC_MODE] = {PM_NONE, PM_NONE, PM_NONE},
-	[PM_SAP_MODE] = { PM_SCC_ON_24_SCC_ON_5, PM_SCC_ON_24_SCC_ON_5,
-			  PM_SCC_ON_24_SCC_ON_5 },
+	[PM_SAP_MODE] = { PM_SCC_ON_24_SCC_ON_5_24G, PM_SCC_ON_24_SCC_ON_5_24G,
+			  PM_SCC_ON_24_SCC_ON_5_24G },
 	[PM_NAN_DISC_MODE] = { PM_NONE, PM_NONE, PM_NONE } },
 	[PM_MCC_SCC_5G_HIGH_PLUS_5_LOW_SBS] = {
 	[PM_STA_MODE] = {PM_SCC_ON_5G_LOW_5G_LOW_PLUS_SHARED_2G,
@@ -5630,6 +5632,13 @@ const enum policy_mgr_pcl_type
 fourth_connection_pcl_dbs_sbs_table
 	[PM_MAX_THREE_CONNECTION_MODE][PM_MAX_NUM_OF_MODE]
 	[PM_MAX_CONC_PRIORITY_MODE] = {
+
+	[PM_STA_SAP_SCC_24_SAP_5_DBS] = {
+	[PM_STA_MODE] = { PM_5G, PM_5G, PM_5G } },
+
+	[PM_STA_SAP_SCC_5_SAP_24_DBS] = {
+	[PM_STA_MODE] = { PM_24G, PM_24G, PM_24G } },
+
 	[PM_NAN_DISC_NDI_24_STA_5_DBS] = {
 	[PM_NDI_MODE] = { PM_NONE, PM_NONE, PM_NONE },
 	[PM_SAP_MODE] = { PM_SCC_ON_5_5G_24G, PM_SCC_ON_5_5G_24G,
@@ -5914,7 +5923,24 @@ fifth_connection_pcl_dbs_sbs_table
 const enum policy_mgr_pcl_type
 fifth_connection_pcl_dbs_sbs_table
 	[PM_MAX_FOUR_CONNECTION_MODE][PM_MAX_NUM_OF_MODE]
-	[PM_MAX_CONC_PRIORITY_MODE] = {};
+	[PM_MAX_CONC_PRIORITY_MODE] = {
+	[PM_SAP_SAP_24G_SAP_SAP_5G_DBS] = {
+	[PM_SAP_MODE] = {PM_SCC_CH, PM_SCC_CH, PM_SCC_CH} },
+	[PM_SAP_SAP_SAP_24G_SAP_5G_DBS] = {
+	[PM_SAP_MODE] = {PM_SCC_ON_5_CH_5G, PM_SCC_ON_5_CH_5G,
+			 PM_SCC_ON_5_CH_5G} },
+	[PM_SAP_SAP_SAP_5G_SAP_24G_DBS] = {
+	[PM_SAP_MODE] = {PM_SCC_ON_24_CH_24G, PM_SCC_ON_24_CH_24G,
+			 PM_SCC_ON_24_CH_24G} },
+	[PM_SAP_SAP_5G_SAP_SAP_5G_SBS] = {
+	[PM_SAP_MODE] = {PM_SCC_CH, PM_SCC_CH, PM_SCC_CH} },
+	[PM_SAP_SAP_SAP_5G_LOW_SAP_5G_HIGH_SBS] = {
+	[PM_SAP_MODE] = {PM_SCC_ON_5G_HIGH, PM_SCC_ON_5G_HIGH,
+			 PM_SCC_ON_5G_HIGH} },
+	[PM_SAP_SAP_SAP_5G_HIGH_SAP_5G_LOW_SBS] = {
+	[PM_SAP_MODE] = {PM_SCC_ON_5G_LOW, PM_SCC_ON_5G_LOW,
+			 PM_SCC_ON_5G_LOW} },
+};
 #else
 /*
  * fifth_connection_pcl_dbs_sbs_table - table which provides PCL for
@@ -5947,6 +5973,61 @@ fifth_connection_pcl_dbs_sbs_table
 #endif
 #endif
 
+#ifdef FEATURE_SIXTH_CONNECTION
+#if defined(AUTO_PLATFORM)
+/*
+ * sixth_connection_pcl_dbs_sbs_table - table which provides PCL for
+ * the 6th connection, when we have 5 connections already in
+ * the system (with DBS & SBS supported by HW), this table is for mobile
+ * products If you want to support any 6 port other than the below in MCL add
+ * below as other concurrencies supported by auto may not be PORed for mobile
+ * products and vice-versa.
+ */
+const enum policy_mgr_pcl_type
+sixth_connection_pcl_dbs_sbs_table
+	[PM_MAX_FIVE_CONNECTION_MODE][PM_MAX_NUM_OF_MODE]
+	[PM_MAX_CONC_PRIORITY_MODE] = {};
+#elif defined(MDM_PLATFORM)
+/*
+ * sixth_connection_pcl_dbs_sbs_table - table which provides PCL for
+ * the 6th connection, when we have 5 connections already in
+ * the system (with DBS & SBS supported by HW), this table is for mobile
+ * products If you want to support any 6 port other than the below in MCL add
+ * below as other concurrencies supported by auto may not be PORed for mobile
+ * products and vice-versa.
+ */
+const enum policy_mgr_pcl_type
+sixth_connection_pcl_dbs_sbs_table
+	[PM_MAX_FIVE_CONNECTION_MODE][PM_MAX_NUM_OF_MODE]
+	[PM_MAX_CONC_PRIORITY_MODE] = {
+	[PM_SAP_SAP_SAP_24G_SAP_SAP_5G_DBS] = {
+	[PM_SAP_MODE] = {PM_SCC_ON_5_CH_5G, PM_SCC_ON_5_CH_5G,
+			 PM_SCC_ON_5_CH_5G} },
+	[PM_SAP_SAP_SAP_5G_SAP_SAP_24G_DBS] = {
+	[PM_SAP_MODE] = {PM_SCC_ON_24_CH_24G, PM_SCC_ON_24_CH_24G,
+			 PM_SCC_ON_24_CH_24G} },
+	[PM_SAP_SAP_SAP_5G_LOW_SAP_SAP_5G_HIGH_SBS] = {
+	[PM_SAP_MODE] = {PM_SCC_ON_5G_HIGH, PM_SCC_ON_5G_HIGH,
+			 PM_SCC_ON_5G_HIGH} },
+	[PM_SAP_SAP_SAP_5G_HIGH_SAP_SAP_5G_LOW_SBS] = {
+	[PM_SAP_MODE] = {PM_SCC_ON_5G_LOW, PM_SCC_ON_5G_LOW,
+			 PM_SCC_ON_5G_LOW} },
+};
+#else
+/*
+ * sixth_connection_pcl_dbs_sbs_table - table which provides PCL for
+ * the 6th connection, when we have 5 connections already in
+ * the system (with DBS & SBS supported by HW), this table is for mobile
+ * products If you want to support any 6 port other than the below in MCL add
+ * below as other concurrencies supported by auto may not be PORed for mobile
+ * products and vice-versa.
+ */
+const enum policy_mgr_pcl_type
+sixth_connection_pcl_dbs_sbs_table
+	[PM_MAX_FIVE_CONNECTION_MODE][PM_MAX_NUM_OF_MODE]
+	[PM_MAX_CONC_PRIORITY_MODE] = {};
+#endif
+#endif
 /*
  * next_action_two_connection_table - table which provides next
  * action while a new connection is coming up, with one

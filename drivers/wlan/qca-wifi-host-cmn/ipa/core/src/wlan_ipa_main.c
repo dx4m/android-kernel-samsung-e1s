@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -243,7 +243,8 @@ void ipa_uc_stat(struct wlan_objmgr_pdev *pdev)
 
 #ifdef IPA_OPT_WIFI_DP_CTRL
 void ipa_set_opt_dp_ctrl_flt(struct wlan_objmgr_pdev *pdev,
-			     struct ipa_wdi_opt_dpath_flt_add_cb_params *flt)
+			     struct ipa_wdi_opt_dpath_flt_add_cb_params *flt,
+			     uint8_t opr)
 {
 	struct wlan_ipa_priv *ipa_obj;
 	struct wlan_objmgr_psoc *psoc = wlan_pdev_get_psoc(pdev);
@@ -262,11 +263,25 @@ void ipa_set_opt_dp_ctrl_flt(struct wlan_objmgr_pdev *pdev,
 		return;
 	}
 
-	wlan_ipa_wdi_opt_dpath_ctrl_flt_add_cb(ipa_obj, flt);
+	switch (opr) {
+	case IPA_OPT_DP_RESV:
+		wlan_ipa_wdi_opt_dpath_flt_rsrv_cb(ipa_obj, NULL);
+		break;
+	case IPA_OPT_DP_ADD:
+		wlan_ipa_wdi_opt_dpath_flt_add_cb(ipa_obj, flt);
+		break;
+	case IPA_OPT_DP_CTRL_ADD:
+		wlan_ipa_wdi_opt_dpath_ctrl_flt_add_cb(ipa_obj, flt);
+		break;
+	default:
+		ipa_err("invalid operation %d", opr);
+		break;
+	}
 }
 
 void ipa_set_opt_dp_ctrl_flt_rm(struct wlan_objmgr_pdev *pdev,
-				struct ipa_wdi_opt_dpath_flt_rem_cb_params *flt)
+				struct ipa_wdi_opt_dpath_flt_rem_cb_params *flt,
+				uint8_t opr)
 {
 	struct wlan_ipa_priv *ipa_obj;
 	struct wlan_objmgr_psoc *psoc = wlan_pdev_get_psoc(pdev);
@@ -285,16 +300,32 @@ void ipa_set_opt_dp_ctrl_flt_rm(struct wlan_objmgr_pdev *pdev,
 		return;
 	}
 
-	wlan_ipa_wdi_opt_dpath_ctrl_flt_rem_cb_wrapper(ipa_obj, flt);
+	switch (opr) {
+	case IPA_OPT_DP_RELEASE:
+		wlan_ipa_wdi_opt_dpath_flt_rsrv_rel_cb_wrapper(ipa_obj);
+		break;
+	case IPA_OPT_DP_REM:
+		wlan_ipa_wdi_opt_dpath_flt_rem_cb(ipa_obj, flt);
+		break;
+	case IPA_OPT_DP_CTRL_REM:
+		wlan_ipa_wdi_opt_dpath_ctrl_flt_rem_cb_wrapper(ipa_obj,
+							       flt);
+		break;
+	default:
+		ipa_err("invalid operation %d", opr);
+		break;
+	}
 }
 #else
 void ipa_set_opt_dp_ctrl_flt(struct wlan_objmgr_pdev *pdev,
-			     struct ipa_wdi_opt_dpath_flt_add_cb_params *flt)
+			     struct ipa_wdi_opt_dpath_flt_add_cb_params *flt,
+			     uint8_t opr)
 {
 }
 
 void ipa_set_opt_dp_ctrl_flt_rm(struct wlan_objmgr_pdev *pdev,
-				struct ipa_wdi_opt_dpath_flt_rem_cb_params *flt)
+				struct ipa_wdi_opt_dpath_flt_rem_cb_params *flt,
+				uint8_t opr)
 {
 }
 #endif
@@ -783,10 +814,9 @@ int ipa_uc_smmu_map(bool map, uint32_t num_buf, qdf_mem_info_t *buf_arr)
 	return wlan_ipa_uc_smmu_map(map, num_buf, buf_arr);
 }
 
-bool ipa_is_fw_wdi_activated(struct wlan_objmgr_pdev *pdev)
+bool ipa_is_fw_wdi_activated(struct wlan_objmgr_psoc *psoc)
 {
 	struct wlan_ipa_priv *ipa_obj;
-	struct wlan_objmgr_psoc *psoc = wlan_pdev_get_psoc(pdev);
 
 	if (!ipa_config_is_enabled()) {
 		ipa_debug_rl("ipa is disabled");
@@ -1261,3 +1291,28 @@ void wlan_psoc_ipa_evt_wq_detach(struct wlan_objmgr_psoc *psoc)
 
 qdf_export_symbol(wlan_psoc_ipa_evt_wq_detach);
 #endif
+
+#ifdef WLAN_FEATURE_MULTI_LINK_SAP
+void
+ipa_reg_is_mlo_vdev_cb(struct wlan_objmgr_pdev *pdev, wlan_ipa_is_mlo_vdev cb)
+{
+	struct wlan_objmgr_psoc *psoc = wlan_pdev_get_psoc(pdev);
+	struct wlan_ipa_priv *ipa_obj;
+
+	if (!ipa_config_is_enabled()) {
+		ipa_debug("ipa is disabled");
+		return;
+	}
+
+	if (!ipa_cb_is_ready())
+		return;
+
+	ipa_obj = ipa_psoc_get_priv_obj(psoc);
+	if (!ipa_obj) {
+		ipa_err("IPA object is NULL");
+		return;
+	}
+
+	wlan_ipa_reg_is_mlo_vdev_cb(ipa_obj, cb);
+}
+#endif /* WLAN_FEATURE_MULTI_LINK_SAP */

@@ -79,7 +79,6 @@ int stui_get_mode(void)
 	spin_lock_irqsave(&tui_lock, fls);
 	ret_mode = tui_mode;
 	spin_unlock_irqrestore(&tui_lock, fls);
-	log_debug("tui_mode=%#X\n", ret_mode);
 	return ret_mode;
 }
 EXPORT_SYMBOL(stui_get_mode);

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -199,6 +199,22 @@ enum wlan_ipa_ctrl_flt_del_src {
 };
 
 /**
+ * enum wlan_ipa_opt_dp_flt_rel_src: OPT_DP filter rel request src
+ * @WLAN_IPA_OPT_DP_FLT_REL_SRC_IPA: filter rel requested by IPA
+ * @WLAN_IPA_OPT_DP_FLT_REL_SRC_DISCONNECT: filter rel requested as part of
+ * disconnect
+ * @WLAN_IPA_OPT_DP_FLT_REL_SRC_SSR: filter rel requested by SSR context
+ * @WLAN_IPA_OPT_DP_FLT_REL_SRC_SHUTDOWN: filter rel requested by shutdown
+ * context
+ */
+enum wlan_ipa_opt_dp_flt_rel_src {
+	WLAN_IPA_OPT_DP_FLT_REL_SRC_IPA = 1,
+	WLAN_IPA_OPT_DP_FLT_REL_SRC_DISCONNECT = 2,
+	WLAN_IPA_OPT_DP_FLT_REL_SRC_SSR = 3,
+	WLAN_IPA_OPT_DP_FLT_REL_SRC_SHUTDOWN = 4
+};
+
+/**
  * enum wlan_ipa_wdi_opt_dpath_resp_code: flt deletion return code
  * in opt_dp_ctrl
  * @WLAN_IPA_WDI_OPT_DPATH_RESP_SUCCESS: flt del success
@@ -239,6 +255,22 @@ enum wlan_ipa_opt_dp_flt_release_state {
 	WLAN_IPA_OPT_DP_FLT_REL_INIT = 1,
 	WLAN_IPA_OPT_DP_FLT_REL_INPROGRESS = 2,
 	WLAN_IPA_OPT_DP_FLT_REL_DONE = 3
+};
+
+/**
+ * enum wlan_ipa_init_state: ipa init state
+ * @WLAN_IPA_STATE_DEINIT: ipa deinit inprogress
+ * @WLAN_IPA_STATE_INIT: ipa init inprogress
+ * @WLAN_IPA_STATE_SETUP_DONE: ipa pipe setup done
+ * @WLAN_IPA_STATE_PIPE_CONNECTION_DONE: ipa pipe connection done
+ * @WLAN_IPA_STATE_PIPE_ENABLED: ipa pipe enabled
+ */
+enum wlan_ipa_init_state {
+	WLAN_IPA_STATE_DEINIT = 0,
+	WLAN_IPA_STATE_INIT = 1,
+	WLAN_IPA_STATE_SETUP_DONE = 2,
+	WLAN_IPA_STATE_PIPE_CONNECTION_DONE = 3,
+	WLAN_IPA_STATE_PIPE_ENABLED = 4
 };
 
 /**
@@ -432,6 +464,9 @@ struct wlan_ipa_priv;
  * @bssid: BSSID. valid only for sta iface ctx
  * @is_authenticated: is peer authenticated
  * @alt_pipe: Indicate whether the interface uses alternate TX pipe
+ * @is_ml_sap: Boolean value to indicate if iface is a multi-link SAP interface
+ * @ml_sap_ifname: If a multi-link SAP interface, stores the ifname requested by
+ * IPA driver.
  */
 struct wlan_ipa_iface_context {
 	struct wlan_ipa_priv *ipa_ctx;
@@ -453,6 +488,13 @@ struct wlan_ipa_iface_context {
 	uint8_t is_authenticated;
 #ifdef IPA_WDI3_TX_TWO_PIPES
 	bool alt_pipe;
+#endif
+#ifdef WLAN_FEATURE_MULTI_LINK_SAP
+	bool is_ml_sap;
+	/* In case of multi-link SAP interface, ifname is requested to
+	 * be the in the format of "basename_vdevid" by IPA driver.
+	 */
+	char ml_sap_ifname[IPA_RESOURCE_NAME_MAX];
 #endif
 };
 
@@ -505,11 +547,13 @@ struct wlan_ipa_stats {
  * @is_reserved: STA reserved flag
  * @is_authenticated: is peer authenticated
  * @mac_addr: Station mac address
+ * @session_id: vdev id of which STA is connected to
  */
 struct ipa_uc_stas_map {
 	bool is_reserved;
 	struct qdf_mac_addr mac_addr;
 	uint8_t is_authenticated;
+	uint8_t session_id;
 };
 
 /**
@@ -753,6 +797,7 @@ struct wlan_ipa_tx_desc {
 typedef QDF_STATUS (*wlan_ipa_softap_xmit)(qdf_nbuf_t nbuf, qdf_netdev_t dev);
 typedef void (*wlan_ipa_send_to_nw)(qdf_nbuf_t nbuf, qdf_netdev_t dev);
 typedef bool (*wlan_ipa_driver_unloading)(void);
+typedef bool (*wlan_ipa_is_mlo_vdev)(uint8_t vdev_id);
 
 /**
  * typedef wlan_ipa_rps_enable - Enable/disable RPS for adapter using vdev id
@@ -965,6 +1010,9 @@ struct wlan_ipa_priv {
 	bool opt_dp_ctrl_flt_cleaned;
 	qdf_event_t ipa_ctrl_flt_rm_shutdown_evt;
 	bool ipa_opt_dp_ctrl_debug;
+	uint8_t ipa_init_state;
+	uint8_t release_req_cnt;
+	uint8_t flt_rel_src;
 #ifdef IPA_OPT_WIFI_DP
 	struct wifi_dp_flt_setup dp_cce_super_rule_flt_param;
 	struct wifi_dp_tx_flt_setup dp_tx_super_rule_flt_param;
@@ -977,6 +1025,11 @@ struct wlan_ipa_priv {
 #endif
 #if defined(QCA_IPA_LL_TX_FLOW_CONTROL)
 	struct wlan_ipa_evt_wq *ipa_evt_wq;
+#endif
+	bool ipa_tx_pending;
+#ifdef WLAN_FEATURE_MULTI_LINK_SAP
+	/* callback to get if vdev is mlo vdev by vdev id */
+	wlan_ipa_is_mlo_vdev is_mlo_vdev;
 #endif
 };
 

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -240,7 +240,8 @@ enum wlan_epcs_frame {
  * options using bitmap based on following ENUM (Name of ENUM to be added)
  * @Min: 0x0
  * @Max: 0xFFFFFFFF
- * @Default: 0x20008 - To allow MLO WPA2-PMF cap APs and WPA3-SAE w/o H2E cap
+ * @Default: 0x3000f - To allow APs of MLO/non-MLO WPA2 PMF/non-PMF cap,
+ * MLO/non-MLO WPA3-SAE w/o H2E cap
  *
  * This INI is used to control the driver candidate selection and EHT
  * connection choice based on OEM configuration. The bitmap follows the
@@ -250,7 +251,7 @@ enum wlan_epcs_frame {
 		"oem_eht_mlo_crypto_bitmap", \
 		0x0, \
 		0xFFFFFFFF, \
-		0x20008, \
+		0x3000f, \
 		CFG_VALUE_OR_DEFAULT, \
 		"OEM control to allow/disallow crypto to EHT configuration")
 
@@ -423,26 +424,6 @@ enum wlan_epcs_frame {
 
 #ifdef WLAN_FEATURE_11BE_MLO
 /*
- * emlsr_mode_enable - Enable eMLSR mode support
- * @Min: 0
- * @Max: 1
- * @Default: 0
- *
- * This cfg is used to enable eMLSR mode
- * If 0 - MLMR mode (Default mode)
- * If 1 - eMLSR mode
- *
- * Related: None
- *
- * Supported Feature: STA
- */
-#define CFG_EMLSR_MODE_ENABLE CFG_BOOL( \
-		"emlsr_mode_enable", \
-		0, \
-		"eMLSR mode enable flag")
-#define CFG_EMLSR_MODE_ENABLED	CFG(CFG_EMLSR_MODE_ENABLE)
-
-/*
  * sap_emlsr_mode_enable - Enable sap eMLSR mode support
  * @Min: 0
  * @Max: 1
@@ -463,7 +444,6 @@ enum wlan_epcs_frame {
 #define CFG_SAP_EMLSR_MODE_ENABLED	CFG(CFG_SAP_EMLSR_MODE_ENABLE)
 
 #else
-#define CFG_EMLSR_MODE_ENABLED
 #define CFG_SAP_EMLSR_MODE_ENABLED
 #endif
 
@@ -1306,8 +1286,29 @@ enum wlan_epcs_frame {
 					"T2LM negotiation supported value")
 
 #define CFG_T2LM_NEGOTIATION_SUPPORTED CFG(CFG_T2LM_NEGOTIATION_SUPPORT)
+
+/*
+ * link_recfg_support - Enable Link Reconfig support
+ * @Min: 0
+ * @Max: 1
+ * @Default: 0
+ *
+ * This cfg is used to enable Link Reconfiguration support
+ *
+ *
+ * Supported Feature: STA
+ *
+ */
+#define CFG_LINK_RECFG_SUPPORT CFG_INI_BOOL( \
+		"link_recfg_support", \
+		0, \
+		"Enable/Disable Link Reconfiguration support")
+
+#define CFG_LINK_RECFG_SUPPORTED CFG(CFG_LINK_RECFG_SUPPORT)
+
 #else
 #define CFG_T2LM_NEGOTIATION_SUPPORTED
+#define CFG_LINK_RECFG_SUPPORTED
 #endif
 
 /*
@@ -1316,7 +1317,7 @@ enum wlan_epcs_frame {
  * enable_reduce_pwr_scan - Enable/Disable reduced power scan mode
  * @Min: 0 Disable
  * @Max: 1 Enable
- * @Default: 0
+ * @Default: 1
  *
  * Related: None
  *
@@ -1369,10 +1370,10 @@ enum wlan_epcs_frame {
 	CFG(CFG_TX_RETRY_MULTIPLIER) \
 	CFG(CFG_MGMT_FRAME_HW_TX_RETRY_COUNT) \
 	CFG_6GHZ_STD_CONN_POLICY \
-	CFG_EMLSR_MODE_ENABLED \
 	CFG_SAP_EMLSR_MODE_ENABLED \
 	CFG_SR_ENABLE_MODES_ALL \
 	CFG_T2LM_NEGOTIATION_SUPPORTED \
+	CFG_LINK_RECFG_SUPPORTED \
 	CFG_RELAXED_LPI_CONN_POLICY \
 	CFG(CFG_REDUCE_PWR_SCAN_MODE)
 #endif /* __CFG_MLME_GENERIC_H */

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -1030,7 +1030,9 @@ struct oem_channel_info {
 enum sir_sme_phy_mode {
 	SIR_SME_PHY_MODE_LEGACY = 0,
 	SIR_SME_PHY_MODE_HT = 1,
-	SIR_SME_PHY_MODE_VHT = 2
+	SIR_SME_PHY_MODE_VHT = 2,
+	SIR_SME_PHY_MODE_HE = 3,
+	SIR_SME_PHY_MODE_EHT = 4,
 };
 
 /* / Definition for Association indication from peer */
@@ -1098,6 +1100,8 @@ struct assoc_ind {
 	bool need_assoc_rsp_tx_cb;
 	tSirMacAddr peer_mld_addr;
 	bool is_fils_connection;
+	uint8_t vht_mcs_10_11_supp;
+	uint16_t he_mcs_12_13_map;
 };
 
 /**
@@ -1767,9 +1771,10 @@ struct sir_host_offload_req {
 };
 
 /* Packet Types. */
-#define SIR_KEEP_ALIVE_NULL_PKT              1
-#define SIR_KEEP_ALIVE_UNSOLICIT_ARP_RSP     2
-#define SIR_KEEP_ALIVE_MGMT_FRAME            5
+#define SIR_KEEP_ALIVE_NULL_PKT			1
+#define SIR_KEEP_ALIVE_UNSOLICIT_ARP_RSP	2
+#define SIR_KEEP_ALIVE_GRAT_ARP			4
+#define SIR_KEEP_ALIVE_MGMT_FRAME		5
 
 /* Keep Alive request. */
 struct keep_alive_req {
@@ -2250,6 +2255,7 @@ typedef enum tUpdateIEsType {
 	eUPDATE_IE_PROBE_RESP,
 	eUPDATE_IE_ASSOC_RESP,
 	eUPDATE_IE_EDCA_PARAMS,
+	eUPDATE_IE_EDCA_ALL_PROFILE,
 
 	/* Add type above this line */
 	/* this is used to reset all buffer */
@@ -2944,6 +2950,16 @@ struct wifi_interface_info {
 	/* country string for this association */
 	uint8_t countryStr[REG_ALPHA2_LEN + 1];
 	uint8_t time_slice_duty_cycle;
+	/* link stats valid*/
+	bool link_stats_valid;
+	/* TX success counter */
+	uint32_t link_tx_success;
+	/* TX retries counter */
+	uint32_t link_tx_retries;
+	/* TX failed counter */
+	uint32_t link_tx_failed;
+	/* Overall TX drop counter */
+	uint32_t tx_dropped;
 };
 
 /**
@@ -4378,22 +4394,24 @@ struct wow_enable_params {
 #define HE_LTF_1X	0
 #define HE_LTF_2X	1
 #define HE_LTF_4X	2
-
 #define HE_LTF_ALL	0x7
-#define HE_SGI_MASK	0xFF00
 
 #define AUTO_RATE_GI_400NS	8
 #define AUTO_RATE_GI_800NS	9
 #define AUTO_RATE_GI_1600NS	10
 #define AUTO_RATE_GI_3200NS	11
 
-#define AUTO_RATE_LDPC_DIS_BIT	16
+#define HE_LTF_INDEX	0
+#define HE_LTF_NUM_BITS	3
 
-#define SET_AUTO_RATE_SGI_VAL(set_val, bit_mask) \
-	(set_val = (set_val & HE_LTF_ALL) | bit_mask)
+#define HE_SGI_INDEX	8
+#define HE_SGI_NUM_BITS	8
 
-#define SET_AUTO_RATE_HE_LTF_VAL(set_val, bit_mask) \
-	(set_val = (set_val & HE_SGI_MASK) | bit_mask)
+#define AUTO_RATE_LDPC_DIS_BIT		16
+#define AUTO_RATE_LDPC_DIS_NUM_BITS	1
+
+#define AUTO_RATE_STBC_DIS_BIT		17
+#define AUTO_RATE_STBC_DIS_NUM_BITS	1
 
 #define MSCS_OUI_TYPE "\x58"
 #define MSCS_OUI_SIZE 1
@@ -4441,18 +4459,20 @@ struct ppet_hdr {
  * | 15-14 | 13-12 | 11-10 | 9-8 | 7-6 | 5-4 | 3-2 | 1-0 |
  * +-----------------------------------------------------+
  */
+#define HE_MCS_ALL_DISABLED                   0xFFFF
 #define HE_MCS_NSS_SHIFT(nss)                 (((nss) - 1) << 1)
-#define HE_MCS_MSK_4_NSS(nss)                 (3 << HE_MCS_NSS_SHIFT(nss))
-#define HE_MCS_INV_MSK_4_NSS(nss)             (~HE_MCS_MSK_4_NSS(nss))
-#define HE_GET_MCS_4_NSS(mcs_set, nss)             \
+#define HE_MCS_BITS_PER_NSS                   0x2
+#define HE_MCS_MSK_FOR_NSS(nss)               (3 << HE_MCS_NSS_SHIFT(nss))
+#define HE_MCS_INV_MSK_FOR_NSS(nss)             (~HE_MCS_MSK_FOR_NSS(nss))
+#define HE_DISABLE_MCS_OVER_NSS(_nss) \
+	(HE_MCS_ALL_DISABLED ^ (BIT((_nss) * HE_MCS_BITS_PER_NSS) - 1))
+#define HE_GET_MCS_FOR_NSS(mcs_set, nss)             \
 	(((mcs_set) >> HE_MCS_NSS_SHIFT(nss)) & 3)
-#define HE_SET_MCS_4_NSS(mcs_set, mcs, nss)        \
-	(((mcs_set) & HE_MCS_INV_MSK_4_NSS(nss)) | \
+#define HE_SET_MCS_FOR_NSS(mcs_set, mcs, nss)        \
+	(((mcs_set) & HE_MCS_INV_MSK_FOR_NSS(nss)) | \
 	((mcs) << HE_MCS_NSS_SHIFT(nss)))
 #define HE_MCS_IS_NSS_ENABLED(mcs_set, nss)        \
-	((HE_MCS_MSK_4_NSS(nss) & (mcs_set)) != HE_MCS_MSK_4_NSS(nss))
-
-#define HE_MCS_ALL_DISABLED                   0xFFFF
+	((HE_MCS_MSK_FOR_NSS(nss) & (mcs_set)) != HE_MCS_MSK_FOR_NSS(nss))
 
 #define HE_MCS_0_7     0x0
 #define HE_MCS_0_9     0x1
@@ -4497,22 +4517,69 @@ struct ppet_hdr {
 
 /* following takes MCS as 16 bits */
 #define HE_INTERSECT_MCS(mcs_1, mcs_2)                             ( \
-	HE_INTERSECT_MCS_PER_NSS(HE_GET_MCS_4_NSS(mcs_1, 1),         \
-		HE_GET_MCS_4_NSS(mcs_2, 1)) << HE_MCS_NSS_SHIFT(1) | \
-	HE_INTERSECT_MCS_PER_NSS(HE_GET_MCS_4_NSS(mcs_1, 2),         \
-		HE_GET_MCS_4_NSS(mcs_2, 2)) << HE_MCS_NSS_SHIFT(2) | \
-	HE_INTERSECT_MCS_PER_NSS(HE_GET_MCS_4_NSS(mcs_1, 3),         \
-		HE_GET_MCS_4_NSS(mcs_2, 3)) << HE_MCS_NSS_SHIFT(3) | \
-	HE_INTERSECT_MCS_PER_NSS(HE_GET_MCS_4_NSS(mcs_1, 4),         \
-		HE_GET_MCS_4_NSS(mcs_2, 4)) << HE_MCS_NSS_SHIFT(4) | \
-	HE_INTERSECT_MCS_PER_NSS(HE_GET_MCS_4_NSS(mcs_1, 5),         \
-		HE_GET_MCS_4_NSS(mcs_2, 5)) << HE_MCS_NSS_SHIFT(5) | \
-	HE_INTERSECT_MCS_PER_NSS(HE_GET_MCS_4_NSS(mcs_1, 6),         \
-		HE_GET_MCS_4_NSS(mcs_2, 6)) << HE_MCS_NSS_SHIFT(6) | \
-	HE_INTERSECT_MCS_PER_NSS(HE_GET_MCS_4_NSS(mcs_1, 7),         \
-		HE_GET_MCS_4_NSS(mcs_2, 7)) << HE_MCS_NSS_SHIFT(7) | \
-	HE_INTERSECT_MCS_PER_NSS(HE_GET_MCS_4_NSS(mcs_1, 8),         \
-		HE_GET_MCS_4_NSS(mcs_2, 8)) << HE_MCS_NSS_SHIFT(8))
+	HE_INTERSECT_MCS_PER_NSS(HE_GET_MCS_FOR_NSS(mcs_1, 1),         \
+		HE_GET_MCS_FOR_NSS(mcs_2, 1)) << HE_MCS_NSS_SHIFT(1) | \
+	HE_INTERSECT_MCS_PER_NSS(HE_GET_MCS_FOR_NSS(mcs_1, 2),         \
+		HE_GET_MCS_FOR_NSS(mcs_2, 2)) << HE_MCS_NSS_SHIFT(2) | \
+	HE_INTERSECT_MCS_PER_NSS(HE_GET_MCS_FOR_NSS(mcs_1, 3),         \
+		HE_GET_MCS_FOR_NSS(mcs_2, 3)) << HE_MCS_NSS_SHIFT(3) | \
+	HE_INTERSECT_MCS_PER_NSS(HE_GET_MCS_FOR_NSS(mcs_1, 4),         \
+		HE_GET_MCS_FOR_NSS(mcs_2, 4)) << HE_MCS_NSS_SHIFT(4) | \
+	HE_INTERSECT_MCS_PER_NSS(HE_GET_MCS_FOR_NSS(mcs_1, 5),         \
+		HE_GET_MCS_FOR_NSS(mcs_2, 5)) << HE_MCS_NSS_SHIFT(5) | \
+	HE_INTERSECT_MCS_PER_NSS(HE_GET_MCS_FOR_NSS(mcs_1, 6),         \
+		HE_GET_MCS_FOR_NSS(mcs_2, 6)) << HE_MCS_NSS_SHIFT(6) | \
+	HE_INTERSECT_MCS_PER_NSS(HE_GET_MCS_FOR_NSS(mcs_1, 7),         \
+		HE_GET_MCS_FOR_NSS(mcs_2, 7)) << HE_MCS_NSS_SHIFT(7) | \
+	HE_INTERSECT_MCS_PER_NSS(HE_GET_MCS_FOR_NSS(mcs_1, 8),         \
+		HE_GET_MCS_FOR_NSS(mcs_2, 8)) << HE_MCS_NSS_SHIFT(8))
+
+/*
+ * Following formuala has been arrived at using karnaugh map and unit tested
+ * with sample code. Take MCS for each NSS as 2 bit value first and solve for
+ * 2 bit intersection of NSS. Use following table/Matrix as guide for solving
+ * K-Maps
+ * m1m0\n1n0
+ * MCS 1\MCS 2    00         01         10         11
+ *    00          00         01         10         00
+ *    01          01         01         10         01
+ *    10          10         10         10         10
+ *    11          00         01         10         11
+ * if output MCS is o1o0, then as per K-map reduction:
+ * o0 = m0.n0 | (~m1).m0.(~n1) | (~m1).(~n1).n0
+ * 01 = m1.(~m0) | n1.(~n0) | m1.n1
+ *
+ * Please note: Calculating MCS intersection is 80211 protocol specific and
+ * should be implemented in PE. WMA can use this macro rather than calling any
+ * lim API to do the intersection.
+ */
+#define HE_INTERSECT_MCS_BITS_PER_NSS_MAX_ENAB(m1, m0, n1, n0)     \
+	(((m0 & n0) | ((~m1) & m0 & (~n1)) | ((~m1) & (~n1) & n0)) | \
+	 ((m1 & (~m0)) | (n1 & (~n0)) | (m1 & n1)) << 1)
+
+/* following takes MCS as 2 bits */
+#define HE_INTERSECT_MCS_PER_NSS_MAX_ENAB(mcs_1, mcs_2)                  \
+	HE_INTERSECT_MCS_BITS_PER_NSS_MAX_ENAB((mcs_1 >> 1), (mcs_1 & 1),\
+				      (mcs_2 >> 1), (mcs_2 & 1))
+
+/* following takes MCS as 16 bits */
+#define HE_INTERSECT_MCS_MAX_ENAB(mcs_1, mcs_2)                      ( \
+	HE_INTERSECT_MCS_PER_NSS_MAX_ENAB(HE_GET_MCS_FOR_NSS(mcs_1, 1),  \
+		HE_GET_MCS_FOR_NSS(mcs_2, 1)) << HE_MCS_NSS_SHIFT(1) |   \
+	HE_INTERSECT_MCS_PER_NSS_MAX_ENAB(HE_GET_MCS_FOR_NSS(mcs_1, 2),  \
+		HE_GET_MCS_FOR_NSS(mcs_2, 2)) << HE_MCS_NSS_SHIFT(2) |   \
+	HE_INTERSECT_MCS_PER_NSS_MAX_ENAB(HE_GET_MCS_FOR_NSS(mcs_1, 3),  \
+		HE_GET_MCS_FOR_NSS(mcs_2, 3)) << HE_MCS_NSS_SHIFT(3) |   \
+	HE_INTERSECT_MCS_PER_NSS_MAX_ENAB(HE_GET_MCS_FOR_NSS(mcs_1, 4),  \
+		HE_GET_MCS_FOR_NSS(mcs_2, 4)) << HE_MCS_NSS_SHIFT(4) |   \
+	HE_INTERSECT_MCS_PER_NSS_MAX_ENAB(HE_GET_MCS_FOR_NSS(mcs_1, 5),  \
+		HE_GET_MCS_FOR_NSS(mcs_2, 5)) << HE_MCS_NSS_SHIFT(5) |   \
+	HE_INTERSECT_MCS_PER_NSS_MAX_ENAB(HE_GET_MCS_FOR_NSS(mcs_1, 6),  \
+		HE_GET_MCS_FOR_NSS(mcs_2, 6)) << HE_MCS_NSS_SHIFT(6) |   \
+	HE_INTERSECT_MCS_PER_NSS_MAX_ENAB(HE_GET_MCS_FOR_NSS(mcs_1, 7),  \
+		HE_GET_MCS_FOR_NSS(mcs_2, 7)) << HE_MCS_NSS_SHIFT(7) |   \
+	HE_INTERSECT_MCS_PER_NSS_MAX_ENAB(HE_GET_MCS_FOR_NSS(mcs_1, 8),  \
+		HE_GET_MCS_FOR_NSS(mcs_2, 8)) << HE_MCS_NSS_SHIFT(8))
 
 /**
  * struct he_capability - to store 11ax HE capabilities
@@ -4527,6 +4594,8 @@ struct he_capability {
 	uint32_t mcs;
 	struct wlan_psoc_host_ppe_threshold ppet;
 };
+#else
+#define HE_MCS_IS_NSS_ENABLED(mcs_set, nss) (false)
 #endif
 
 #define HE_GET_NSS(mcs, nss)                                         \
@@ -4931,6 +5000,7 @@ struct channel_change_req {
  * @cac_duration_ms: cac duration in ms
  * @dfs_regdomain: dfs regdomain
  * @rnrie: rnr ie
+ * @curr_conn_count: current policy mgr conn count
  */
 struct start_bss_config {
 	uint8_t vdev_id;
@@ -4961,6 +5031,114 @@ struct start_bss_config {
 	uint32_t cac_duration_ms;
 	uint32_t dfs_regdomain;
 	struct ssirrnrie rnrie;
+	uint8_t curr_conn_count;
 };
 
+/**
+ * struct wlan_passthru_htcap - HT Capabilities element body (IEEE 802.11n)
+ * @cap_info:      HT capability info (2 bytes)
+ * @ampdu_params:  A-MPDU parameters (1 byte)
+ * @mcs_set:       Supported MCS set (16 bytes)
+ * @ext_cap:       Extended HT capability info (2 bytes)
+ * @txbf_cap:      Transmit beamforming capabilities (4 bytes)
+ * @antenna:       Antenna selection capabilities (1 byte)
+ *
+ * Byte-identical to struct ieee80211_ht_cap (26 bytes packed).
+ * HDD fills this via qdf_mem_copy from sta_info.ht_capa in peer_assoc().
+ */
+struct wlan_passthru_htcap {
+	uint16_t cap_info;
+	uint8_t  ampdu_params;
+	uint8_t  mcs_set[16];
+	uint16_t ext_cap;
+	uint32_t txbf_cap;
+	uint8_t  antenna;
+} qdf_packed;
+
+/**
+ * struct wlan_passthru_vhtcap - VHT Capabilities element body (IEEE 802.11ac)
+ * @cap_info:      VHT capability info (4 bytes)
+ * @rx_mcs_map:    RX MCS map (2 bytes)
+ * @rx_highest:    Max RX data rate (2 bytes)
+ * @tx_mcs_map:    TX MCS map (2 bytes)
+ * @tx_highest:    Max TX data rate (2 bytes)
+ *
+ * Byte-identical to struct ieee80211_vht_cap (12 bytes packed).
+ * HDD fills this via qdf_mem_copy from sta_info.vht_capa in peer_assoc().
+ */
+struct wlan_passthru_vhtcap {
+	uint32_t cap_info;
+	uint16_t rx_mcs_map;
+	uint16_t rx_highest;
+	uint16_t tx_mcs_map;
+	uint16_t tx_highest;
+} qdf_packed;
+
+/**
+ * struct wlan_passthru_hecap - HE Capabilities element body (IEEE 802.11ax)
+ * @mac_cap_info: MAC capability info (6 bytes)
+ * @phycap_info:  PHY capability info (11 bytes)
+ *
+ * Byte-identical to struct ieee80211_he_cap_elem (17 bytes packed).
+ * Contains MAC/PHY capability fields but no MCS/NSS maps.
+ */
+struct wlan_passthru_hecap {
+	uint8_t mac_cap_info[6];
+	uint8_t phycap_info[11];
+} qdf_packed;
+
+/**
+ * struct sir_passthru_peer_setup_msg - msg for passthru peer setup/update
+ * @message_type: WNI_SME_PASSTHRU_PEER_SETUP
+ * @vdev_id: vdev id of the passthru interface
+ * @peer_mac_addr: peer MAC address
+ * @peer_aid: AID provided by WONDER in set_station_info NEW; used as the
+ *            DPH and WMI peer_associd for this peer (NEW only)
+ * @ch_width: channel width (derived from peer caps in HDD for UPDATE;
+ *            from tx_rate_cfg for NEW)
+ * @dot11mode: 802.11 mode (derived from peer capability_mask in HDD for
+ *             UPDATE; from tx_rate_cfg for NEW)
+ * @gi_val: guard interval value from tx_rate_cfg
+ * @nss: number of spatial streams from tx_rate_cfg
+ * @max_mcs: max MCS index
+ * @create_only: 1 = NEW (WMI_PEER_CREATE only); 0 = UPDATE (WMI_PEER_ASSOC)
+ * @htcap_present: 1 if peer_ht_cap is valid (UPDATE only)
+ * @peer_ht_cap: peer HT caps; byte-copy of sta_info.ht_capa in HDD
+ * @vhtcap_present: 1 if peer_vht_cap is valid (UPDATE only)
+ * @peer_vht_cap: peer VHT caps; byte-copy of sta_info.vht_capa in HDD
+ * @hecap_present: 1 if peer_he_cap is valid (UPDATE only)
+ * @peer_he_cap: peer HE MAC/PHY caps; byte-copy of sta_info.he_capa in HDD.
+ *               MCS/NSS maps are absent (ieee80211_he_cap_elem carries none);
+ *               LIM uses self caps for MCS maps, peer caps for MAC/PHY
+ */
+struct sir_passthru_peer_setup_msg {
+	uint16_t                    message_type;
+	uint16_t                    vdev_id;
+	uint16_t                    peer_aid;
+	struct qdf_mac_addr         peer_mac_addr;
+	enum phy_ch_width           ch_width;
+	uint32_t                    dot11mode;
+	uint8_t                     gi_val;
+	uint8_t                     nss;
+	uint8_t                     max_mcs;
+	uint8_t                     create_only;
+	uint8_t                     htcap_present;
+	struct wlan_passthru_htcap  peer_ht_cap;
+	uint8_t                     vhtcap_present;
+	struct wlan_passthru_vhtcap peer_vht_cap;
+	uint8_t                     hecap_present;
+	struct wlan_passthru_hecap  peer_he_cap;
+};
+
+/**
+ * struct sir_passthru_peer_del_msg - msg for passthru peer deletion
+ * @message_type: WNI_SME_PASSTHRU_PEER_DEL
+ * @vdev_id: vdev id of the passthru interface
+ * @peer_mac_addr: MAC address of the peer to delete
+ */
+struct sir_passthru_peer_del_msg {
+	uint16_t            message_type;
+	uint16_t            vdev_id;
+	struct qdf_mac_addr peer_mac_addr;
+};
 #endif /* __SIR_API_H */

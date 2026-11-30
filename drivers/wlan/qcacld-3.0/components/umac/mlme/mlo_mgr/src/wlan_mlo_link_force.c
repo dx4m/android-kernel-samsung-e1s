@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -29,6 +29,7 @@
 #include "target_if.h"
 #include "wlan_nan_api.h"
 #include "wlan_nan_api_i.h"
+#include "wlan_mlo_link_recfg.h"
 
 /* Exclude AP removed link */
 #define NLINK_EXCLUDE_REMOVED_LINK      0x01
@@ -65,6 +66,11 @@ static uint32_t
 ml_nlink_set_emlsr_mode_disable_req(struct wlan_objmgr_psoc *psoc,
 				    struct wlan_objmgr_vdev *vdev,
 				    enum ml_emlsr_disable_request req_source);
+
+static void
+ml_nlink_handle_mcc_links(struct wlan_objmgr_psoc *psoc,
+			  struct wlan_objmgr_vdev *vdev,
+			  struct ml_link_force_state *force_cmd);
 
 enum home_channel_map_id {
 	HC_NONE,
@@ -761,13 +767,18 @@ populate_disallow_modes(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_INVAL;
 	}
 
-	if (initial_connected)
-		goto no_legacy_intf;
 
 	legacy_num = policy_mgr_get_legacy_conn_info(
 					psoc, legacy_vdev_lst,
 					legacy_freq_lst, mode_lst,
 					QDF_ARRAY_SIZE(legacy_vdev_lst));
+
+	if (initial_connected) {
+		if (!policy_mgr_is_hw_dbs_capable(psoc) && legacy_num)
+			disallow_mode_bitmap = EMLSR_5GL_5GH;
+
+		goto no_legacy_intf;
+	}
 
 	/* Make sure NAN 5H freq is filled, so that it shall disallow MLMR and
 	 * eMLSR if needed
@@ -806,6 +817,11 @@ populate_disallow_modes(struct wlan_objmgr_psoc *psoc,
 	default:
 		mlo_debug("mode type %d", mode_lst[0]);
 		break;
+	}
+
+	if (!policy_mgr_is_hw_dbs_capable(psoc)) {
+		disallow_mode_bitmap = EMLSR_5GL_5GH;
+		goto no_legacy_intf;
 	}
 
 	ml_hc_id = get_hc_id(psoc, ml_num_link, ml_freq_lst);
@@ -940,6 +956,8 @@ ml_nlink_update_disallow_modes(struct wlan_objmgr_psoc *psoc,
 					dual_freq_lst, dual_linkid_lst,
 					force_active_bitmap);
 
+			tmp_num_of_modes =
+				QDF_MIN(tmp_num_of_modes, MAX_DISALLOW_MODE);
 			/* Combine the 3 disallowed mode bitmaps into one for 3-link */
 			for (k = 0; k < tmp_num_of_modes; k++) {
 				if (num_of_modes < MAX_DISALLOW_MODE) {
@@ -1116,6 +1134,9 @@ ml_nlink_init_disallow_modes(struct wlan_objmgr_psoc *psoc,
 		return;
 
 	if (mlo_mgr_is_link_switch_in_progress(vdev))
+		return;
+
+	if (mlo_is_link_recfg_in_progress(vdev))
 		return;
 
 	ml_nlink_get_link_info(psoc, vdev, NLINK_EXCLUDE_STANDBY_LINK,
@@ -1758,6 +1779,50 @@ ml_nlink_get_dynamic_inactive_links(struct wlan_objmgr_psoc *psoc,
 	mlo_dev_lock_release(mlo_dev_ctx);
 }
 
+void
+ml_nlink_update_force_state_on_link_delete(
+			struct wlan_objmgr_vdev *vdev,
+			uint8_t delete_link_id)
+{
+	struct wlan_mlo_dev_context *mlo_dev_ctx;
+	struct ml_link_force_state *force_state;
+	struct set_link_req *req;
+	uint32_t delete_link_bitmap;
+	uint8_t source;
+
+	mlo_dev_ctx = wlan_vdev_get_mlo_dev_ctx(vdev);
+	if (!mlo_dev_ctx || !mlo_dev_ctx->sta_ctx) {
+		mlo_err("mlo_ctx or sta_ctx null");
+		return;
+	}
+	if (delete_link_id == WLAN_INVALID_LINK_ID) {
+		mlo_err("invalid link id");
+		return;
+	}
+	mlo_dev_lock_acquire(mlo_dev_ctx);
+	force_state = &mlo_dev_ctx->sta_ctx->link_force_ctx.force_state;
+	delete_link_bitmap = 1 << delete_link_id;
+	ml_nlink_dump_force_state(force_state, "cur, del bitmap 0x%x",
+				  delete_link_bitmap);
+
+	force_state->curr_active_bitmap &= ~delete_link_bitmap;
+	force_state->curr_dynamic_inactive_bitmap &= ~delete_link_bitmap;
+	force_state->curr_inactive_bitmap &= ~delete_link_bitmap;
+	force_state->force_active_bitmap &= ~delete_link_bitmap;
+	force_state->force_inactive_bitmap &= ~delete_link_bitmap;
+	ml_nlink_dump_force_state(force_state, "updated");
+
+	for (source = 0; source < SET_LINK_SOURCE_MAX; source++) {
+		req = &mlo_dev_ctx->sta_ctx->link_force_ctx.reqs[source];
+		req->force_active_bitmap &= ~delete_link_bitmap;
+		req->force_inactive_bitmap &= ~delete_link_bitmap;
+		mlo_debug("source %d act 0x%x inact 0x%x",
+			  source, req->force_active_bitmap,
+			  req->force_inactive_bitmap);
+	}
+	mlo_dev_lock_release(mlo_dev_ctx);
+}
+
 /**
  * ml_nlink_get_affect_ml_sta() - Get ML STA whose link can be
  * force inactive
@@ -2365,20 +2430,20 @@ sta_p2p_force_inactive_table_lowshare_rd = {
 			[HC_5GH] =    {HC_5GH, HC_2G_5GL} },
 	[HC_2G_5GL_5GL] = {[HC_NONE] =   {0, 0},
 			[HC_2G]  =    {HC_2G, 0},
-			[HC_5GL] =    {HC_5GL_5GL, 0},
+			[HC_5GL] =    {HC_5GL_5GL, HC_5GL_5GL},
 			[HC_5GH] =    {0, HC_2G_5GL_5GL} },
 	[HC_2G_5GH_5GH] = {[HC_NONE] =   {0, 0},
 			[HC_2G]  =    {HC_2G, 0},
 			[HC_5GL] =    {HC_2G, 0},
-			[HC_5GH] =    {HC_5GH_5GH, 0} },
+			[HC_5GH] =    {HC_5GH_5GH, HC_5GH_5GH} },
 	[HC_5GL_5GL_5GH] = {[HC_NONE] =   {0, 0},
 			[HC_2G]  =    {0, 0},
-			[HC_5GL] =    {HC_5GL_5GL, 0},
+			[HC_5GL] =    {HC_5GL_5GL, HC_5GL_5GL},
 			[HC_5GH] =    {HC_5GH, HC_5GL_5GL} },
 	[HC_5GL_5GH_5GH] = {[HC_NONE] =   {0, 0},
 			[HC_2G]  =    {0, 0},
 			[HC_5GL] =    {HC_5GL, 0},
-			[HC_5GH] =    {HC_5GH_5GH, 0} },
+			[HC_5GH] =    {HC_5GH_5GH, HC_5GH_5GH} },
 	[HC_5GL_5GL_5GL] = {[HC_NONE] =   {0, 0},
 			[HC_2G]  =    {0, 0},
 			[HC_5GL] =    {HC_5GL_5GL_5GL, HC_5GL_5GL_5GL},
@@ -2414,16 +2479,16 @@ sta_p2p_force_inactive_table_dbs_rd = {
 			[HC_5GH] =    {HC_5GH_5GH, HC_5GH_5GH} },
 	[HC_2G_5GL_5GH] = {[HC_NONE] =   {0, 0},
 			[HC_2G]  =    {HC_2G, 0},
-			[HC_5GL] =    {HC_5GL_5GH, 0},
-			[HC_5GH] =    {HC_5GL_5GH, 0} },
+			[HC_5GL] =    {HC_5GL_5GH, HC_5GL_5GH},
+			[HC_5GH] =    {HC_5GL_5GH, HC_5GL_5GH} },
 	[HC_2G_5GL_5GL] = {[HC_NONE] =   {0, 0},
 			[HC_2G]  =    {HC_2G, 0},
-			[HC_5GL] =    {HC_5GL_5GL, 0},
-			[HC_5GH] =    {HC_5GL_5GL, 0} },
+			[HC_5GL] =    {HC_5GL_5GL, HC_5GL_5GL},
+			[HC_5GH] =    {HC_5GL_5GL, HC_5GL_5GL} },
 	[HC_2G_5GH_5GH] = {[HC_NONE] =   {0, 0},
 			[HC_2G]  =    {HC_2G, 0},
-			[HC_5GL] =    {HC_5GH_5GH, 0},
-			[HC_5GH] =    {HC_5GH_5GH, 0} },
+			[HC_5GL] =    {HC_5GH_5GH, HC_5GH_5GH},
+			[HC_5GH] =    {HC_5GH_5GH, HC_5GH_5GH} },
 	[HC_5GL_5GL_5GH] = {[HC_NONE] =   {0, 0},
 			[HC_2G]  =    {0, 0},
 			[HC_5GL] =    {HC_5GL_5GL_5GH, HC_5GL_5GL_5GH},
@@ -2577,6 +2642,46 @@ ml_nlink_handle_removal_links(struct wlan_objmgr_psoc *psoc,
 }
 
 static void
+ml_nlink_handle_mcc_link_emlsr_with_freq(
+				  struct wlan_objmgr_psoc *psoc,
+				  struct wlan_objmgr_vdev *vdev,
+				  qdf_freq_t *ml_freq_lst,
+				  uint8_t *ml_vdev_lst,
+				  uint8_t *ml_linkid_lst,
+				  uint8_t ml_num_link,
+				  qdf_freq_t legacy_freq,
+				  struct ml_link_force_state *force_cmd)
+{
+	qdf_freq_t ml_mcc_freq_lst[MAX_DISALLOW_MODE_LINK_NUM];
+	uint32_t ml_mcc_linkid_bitmap = 0;
+	uint8_t mcc_num = 0;
+	uint8_t i;
+
+	if (!policy_mgr_is_ml_sta_links_in_mcc(psoc, ml_freq_lst,
+					       ml_vdev_lst,
+					       ml_linkid_lst,
+					       ml_num_link,
+					       &ml_mcc_linkid_bitmap))
+		return;
+
+	qdf_mem_zero(ml_mcc_freq_lst, sizeof(ml_mcc_freq_lst));
+	for (i = 0; i < ml_num_link; i++) {
+		if (ml_mcc_linkid_bitmap & (1 << ml_linkid_lst[i]))
+			ml_mcc_freq_lst[mcc_num++] = ml_freq_lst[i];
+
+		if (mcc_num >= QDF_ARRAY_SIZE(ml_mcc_freq_lst))
+			break;
+	}
+
+	if (ml_nlink_is_support_emlsr_with_freq(
+			psoc, ml_mcc_freq_lst,
+			legacy_freq))
+		return;
+
+	ml_nlink_handle_mcc_links(psoc, vdev, force_cmd);
+}
+
+static void
 ml_nlink_handle_comm_intf_emlsr(struct wlan_objmgr_psoc *psoc,
 				struct wlan_objmgr_vdev *vdev,
 				struct ml_link_force_state *force_cmd,
@@ -2627,13 +2732,13 @@ ml_nlink_handle_comm_intf_emlsr(struct wlan_objmgr_psoc *psoc,
 			  pm_mode);
 		return;
 	}
-	if (!force_link_required &&
-	    policy_mgr_is_ml_sta_links_in_mcc(psoc, ml_freq_lst,
-					      ml_vdev_lst,
-					      ml_linkid_lst,
-					      ml_num_link,
-					      NULL))
-		force_link_required = true;
+
+	if (!force_link_required)
+		ml_nlink_handle_mcc_link_emlsr_with_freq(
+			psoc, vdev, ml_freq_lst,
+			ml_vdev_lst, ml_linkid_lst,
+			ml_num_link, legacy_freq, force_cmd);
+
 	if (!force_link_required)
 		return;
 
@@ -2762,11 +2867,12 @@ ml_nlink_handle_mcc_links(struct wlan_objmgr_psoc *psoc,
 	if (ml_num_link < 2)
 		return;
 
-	policy_mgr_is_ml_sta_links_in_mcc(psoc, ml_freq_lst,
-					  ml_vdev_lst,
-					  ml_linkid_lst,
-					  ml_num_link,
-					  &affected_link_bitmap);
+	if (!policy_mgr_is_ml_sta_links_in_mcc(psoc, ml_freq_lst,
+					       ml_vdev_lst,
+					       ml_linkid_lst,
+					       ml_num_link,
+					       &affected_link_bitmap))
+		return;
 	if (affected_link_bitmap) {
 		force_cmd->force_inactive_num =
 			convert_link_bitmap_to_link_ids(
@@ -2781,6 +2887,98 @@ ml_nlink_handle_mcc_links(struct wlan_objmgr_psoc *psoc,
 	}
 	if (force_inactive_link_bitmap || affected_link_bitmap)
 		ml_nlink_dump_force_state(force_cmd, "");
+}
+
+static void
+ml_nlink_handle_comm_intf_non_dbs(struct wlan_objmgr_psoc *psoc,
+				  struct wlan_objmgr_vdev *vdev,
+				  struct ml_link_force_state *force_cmd,
+				  uint8_t legacy_vdev_id,
+				  qdf_freq_t legacy_freq,
+				  enum policy_mgr_con_mode pm_mode)
+{
+	struct wlan_objmgr_vdev *link_vdev;
+	uint32_t force_inactive_link_bitmap = 0;
+	uint32_t scc_link_bitmap = 0;
+	uint8_t ml_num_link = 0;
+	uint32_t ml_link_bitmap = 0;
+	uint8_t ml_vdev_lst[WLAN_MAX_ML_BSS_LINKS];
+	qdf_freq_t ml_freq_lst[WLAN_MAX_ML_BSS_LINKS];
+	uint8_t ml_linkid_lst[WLAN_MAX_ML_BSS_LINKS];
+	struct ml_link_info ml_link_info[WLAN_MAX_ML_BSS_LINKS];
+	uint8_t i;
+	bool force_link_required = false;
+	uint32_t mcc_to_scc_switch;
+
+	ml_nlink_get_link_info(psoc, vdev, NLINK_EXCLUDE_REMOVED_LINK,
+			       QDF_ARRAY_SIZE(ml_linkid_lst),
+			       ml_link_info, ml_freq_lst, ml_vdev_lst,
+			       ml_linkid_lst, &ml_num_link,
+			       &ml_link_bitmap);
+	if (ml_num_link < 2)
+		return;
+
+	switch (pm_mode) {
+	case PM_P2P_CLIENT_MODE:
+	case PM_P2P_GO_MODE:
+	case PM_STA_MODE:
+		goto force_inactive_num;
+	case PM_SAP_MODE:
+		mcc_to_scc_switch = policy_mgr_get_mcc_to_scc_switch_mode(psoc);
+
+		if (mcc_to_scc_switch !=
+			QDF_MCC_TO_SCC_WITH_SAME_LOWER_BAND_MCC_WITH_HIGHER_BAND)
+			force_link_required = true;
+		break;
+	default:
+		/* unexpected legacy connection mode */
+		mlo_debug("unexpected legacy intf mode %d",
+			  pm_mode);
+		return;
+	}
+
+	for (i = 0; i < ml_num_link; i++) {
+		if (ml_freq_lst[i] == legacy_freq)
+			scc_link_bitmap = 1 << ml_linkid_lst[i];
+		else
+			force_inactive_link_bitmap |= 1 << ml_linkid_lst[i];
+	}
+
+	/*
+	 * Enable only the assoc link if no active link is left
+	 */
+	if (!(ml_link_bitmap & ~force_inactive_link_bitmap)) {
+		force_inactive_link_bitmap = 0;
+
+		for (i = 0; i < ml_num_link; i++) {
+			link_vdev = wlan_objmgr_get_vdev_by_id_from_psoc(
+							psoc, ml_vdev_lst[i],
+							WLAN_MLO_MGR_ID);
+			if (!link_vdev) {
+				force_inactive_link_bitmap |=
+						1 << ml_linkid_lst[i];
+				continue;
+			}
+
+			if (!wlan_vdev_mlme_is_mlo_link_vdev(link_vdev)) {
+				wlan_objmgr_vdev_release_ref(link_vdev,
+							     WLAN_MLO_MGR_ID);
+				continue;
+			}
+
+			wlan_objmgr_vdev_release_ref(link_vdev,
+						     WLAN_MLO_MGR_ID);
+			force_inactive_link_bitmap |= 1 << ml_linkid_lst[i];
+		}
+	}
+
+	if (force_inactive_link_bitmap && force_link_required)
+		force_cmd->force_inactive_bitmap = force_inactive_link_bitmap;
+
+	return;
+
+force_inactive_num:
+	ml_nlink_handle_mcc_links(psoc, vdev, force_cmd);
 }
 
 /**
@@ -2969,7 +3167,6 @@ ml_nlink_handle_legacy_sap_intf(struct wlan_objmgr_psoc *psoc,
 	/*
 	 * Force inctive 2GHz link if SAP + ML-sta is causing MCC
 	 */
-
 	for (i = 0; i < ml_num_link; i++) {
 		/*
 		 * check if NAN is present and causing mcc with SAP
@@ -3200,6 +3397,156 @@ ml_nlink_handle_legacy_nan_intf(struct wlan_objmgr_psoc *psoc,
 			mlo_get_num_5gh_links(ml_freq_lst, ml_num_link) - 1;
 }
 
+static bool policy_mgr_is_dual_sap_mcc_with_ml_sta(
+		qdf_freq_t sap_freq_list[MAX_NUMBER_OF_CONC_CONNECTIONS],
+		qdf_freq_t sta_freq_list[MAX_NUMBER_OF_CONC_CONNECTIONS])
+{
+	uint8_t i, j;
+
+	/* for dual SAP mcc all four frequency should be diff*/
+	for (i = 0; i < MAX_NUMBER_OF_CONC_CONNECTIONS; i++) {
+		for (j = 0; j < MAX_NUMBER_OF_CONC_CONNECTIONS; j++) {
+			if (sap_freq_list[i] &&
+			    sap_freq_list[i] == sta_freq_list[j]) {
+				return false;
+			}
+		}
+	}
+
+	return true;
+}
+
+static bool ml_nlink_is_dual_sap_mcc(struct wlan_objmgr_psoc *psoc,
+				     struct wlan_objmgr_vdev *vdev)
+{
+	uint8_t num_ml_sta = 0, num_non_ml_sta = 0;
+	uint8_t num_ml_sap = 0, num_non_ml_sap = 0;
+	uint8_t ml_sta_idx[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	uint8_t non_ml_sta_idx[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	qdf_freq_t sta_freq_list[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	uint8_t sta_vdev_id_list[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	uint8_t ml_sap_idx[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	uint8_t non_ml_sap_idx[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	qdf_freq_t sap_freq_list[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	uint8_t sap_vdev_id_list[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	bool dual_sap_mcc = false;
+
+	policy_mgr_get_ml_and_non_ml_mode_count(psoc, &num_ml_sta, ml_sta_idx,
+						&num_non_ml_sta, non_ml_sta_idx,
+						sta_freq_list, sta_vdev_id_list,
+						PM_STA_MODE);
+
+	policy_mgr_get_ml_and_non_ml_mode_count(psoc, &num_ml_sap, ml_sap_idx,
+						&num_non_ml_sap, non_ml_sap_idx,
+						sap_freq_list, sap_vdev_id_list,
+						PM_SAP_MODE);
+	/* num ML STA less than 2 or num SAP/ ML SAP less than 2
+	 */
+	if (num_ml_sta < 2 || (num_non_ml_sap + num_ml_sap) < 2)
+		return false;
+
+	dual_sap_mcc = policy_mgr_is_dual_sap_mcc_with_ml_sta(sta_freq_list,
+							      sap_freq_list);
+
+	if (dual_sap_mcc)
+		return true;
+
+	return false;
+}
+
+static bool
+ml_nlink_handle_dual_sap_intf(struct wlan_objmgr_psoc *psoc,
+			      struct ml_link_force_state *force_cmd,
+			      struct wlan_objmgr_vdev *vdev)
+{
+	uint8_t ml_num_link = 0;
+	uint32_t ml_link_bitmap = 0;
+	uint8_t ml_vdev_lst[MAX_NUMBER_OF_CONC_CONNECTIONS];
+	qdf_freq_t ml_freq_lst[MAX_NUMBER_OF_CONC_CONNECTIONS];
+	uint8_t ml_linkid_lst[MAX_NUMBER_OF_CONC_CONNECTIONS];
+	struct ml_link_info ml_link_info[MAX_NUMBER_OF_CONC_CONNECTIONS];
+	uint8_t ml_sap_idx[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	uint8_t non_ml_sap_idx[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	qdf_freq_t sap_freq_list[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	uint8_t sap_vdev_id_list[MAX_NUMBER_OF_CONC_CONNECTIONS] = {0};
+	uint8_t num_ml_sap = 0, num_non_ml_sap = 0;
+	uint8_t i;
+	bool is_5ghz_only_sap = false;
+	uint32_t affected_link_bitmap = 0;
+	uint8_t count = 0;
+
+	if (!policy_mgr_is_dual_sap_active(psoc))
+		return false;
+
+	ml_nlink_get_link_info(psoc, vdev, NLINK_EXCLUDE_REMOVED_LINK,
+			       QDF_ARRAY_SIZE(ml_linkid_lst),
+			       ml_link_info, ml_freq_lst, ml_vdev_lst,
+			       ml_linkid_lst, &ml_num_link,
+			       &ml_link_bitmap);
+	/* No need to send FORCE INACTIVE/INACTIVE_NUM in case of one link */
+	if (ml_num_link < 2)
+		return false;
+
+	policy_mgr_get_ml_and_non_ml_mode_count(
+				psoc, &num_ml_sap, ml_sap_idx,
+				&num_non_ml_sap, non_ml_sap_idx,
+				sap_freq_list, sap_vdev_id_list,
+				PM_SAP_MODE);
+	for (i = 0; i < num_ml_sap + num_non_ml_sap; i++) {
+		/* if none of the frequency is 6 GHz and it not 6 GHz capable
+		 * its a 5 GHz only SAP
+		 */
+		if (sap_freq_list[i] &&
+		    WLAN_REG_IS_5GHZ_CH_FREQ(sap_freq_list[i]) &&
+		    !policy_mgr_get_ap_6ghz_capable(
+			    psoc,
+			    sap_vdev_id_list[i],
+			    NULL))
+			is_5ghz_only_sap = true;
+	}
+
+	/*
+	 * Check if the 5 GHz only SAP is present
+	 * In case of 5 GHz only SAP disable 6 GHz ML STA
+	 */
+	for (i = 0; i < ml_num_link; i++) {
+		if (wlan_reg_is_6ghz_chan_freq(ml_freq_lst[i]) &&
+		    is_5ghz_only_sap) {
+			force_cmd->force_inactive_bitmap |=
+						1 << ml_linkid_lst[i];
+			count++;
+		}
+	}
+
+	/* No need to set force inactive further as it has reached max limit */
+	if ((ml_num_link - count) < 2)
+		return true;
+
+	/* force inactive one of the link if dual sap mcc is present*/
+	if (ml_nlink_is_dual_sap_mcc(psoc, vdev))
+		for (i = 0; i < ml_num_link; i++)
+			affected_link_bitmap |= 1 << ml_linkid_lst[i];
+
+	if (affected_link_bitmap) {
+		force_cmd->force_inactive_num =
+			convert_link_bitmap_to_link_ids(
+				affected_link_bitmap, 0, NULL);
+		if (force_cmd->force_inactive_num > 1) {
+			force_cmd->force_inactive_num--;
+			force_cmd->force_inactive_num_bitmap =
+					affected_link_bitmap;
+		} else {
+			force_cmd->force_inactive_num = 0;
+		}
+	}
+
+	/* No need check force inactive further as num link is set */
+	if (force_cmd->force_inactive_num != 0)
+		return true;
+
+	return false;
+}
+
 static void
 ml_nlink_handle_legacy_intf_3_ports(struct wlan_objmgr_psoc *psoc,
 				    struct wlan_objmgr_vdev *vdev,
@@ -3266,6 +3613,9 @@ ml_nlink_handle_legacy_intf_3_ports(struct wlan_objmgr_psoc *psoc,
 		disallow_mcc = true;
 		break;
 	case PM_SAP_MODE:
+		if (ml_nlink_handle_dual_sap_intf(psoc, force_cmd, vdev))
+			return;
+		fallthrough;
 	case PM_NAN_DISC_MODE:
 		ml_nlink_handle_legacy_nan_intf(psoc, force_cmd, vdev);
 		break;
@@ -3785,9 +4135,14 @@ ml_nlink_handle_legacy_intf_emlsr(struct wlan_objmgr_psoc *psoc,
 		case PM_P2P_GO_MODE:
 		case PM_STA_MODE:
 		case PM_SAP_MODE:
-			ml_nlink_handle_comm_intf_emlsr(
-				psoc, vdev, force_cmd, vdev_lst[0],
-				freq_lst[0], mode_lst[0]);
+			if (policy_mgr_is_hw_dbs_capable(psoc))
+				ml_nlink_handle_comm_intf_emlsr(
+					psoc, vdev, force_cmd, vdev_lst[0],
+					freq_lst[0], mode_lst[0]);
+			else
+				ml_nlink_handle_comm_intf_non_dbs(
+					psoc, vdev, force_cmd, vdev_lst[0],
+					freq_lst[0], mode_lst[0]);
 			break;
 		default:
 			/* unexpected legacy connection mode */
@@ -3798,6 +4153,9 @@ ml_nlink_handle_legacy_intf_emlsr(struct wlan_objmgr_psoc *psoc,
 		ml_nlink_dump_force_state(force_cmd, "");
 		return;
 	}
+
+	if (!policy_mgr_is_hw_dbs_capable(psoc))
+		return;
 
 	/* handle 3 port case with 2 ml sta links.
 	 */
@@ -4569,7 +4927,6 @@ ml_nlink_update_no_force_for_all(struct wlan_objmgr_psoc *psoc,
 		    status == QDF_STATUS_E_PENDING)
 			status = policy_mgr_wait_for_set_link_update(psoc);
 	}
-
 end:
 	return status;
 }
@@ -4737,7 +5094,8 @@ ml_nlink_update_non_force_disallow_bitmap(
 	    evt == ml_nlink_ap_csa_end_evt ||
 	    evt == ml_nlink_connect_pre_start_evt ||
 	    evt == ml_nlink_connect_failed_evt ||
-	    evt == ml_nlink_nan_pre_enable_evt)
+	    evt == ml_nlink_nan_pre_enable_evt ||
+	    evt == ml_nlink_acs_start_evt)
 		link_control_flags |= link_ctrl_f_dont_reschedule_workqueue;
 
 	/* Send "no force update" to clear any MLMR EMLSR restriction
@@ -4780,6 +5138,13 @@ ml_nlink_all_links_ready_for_state_change(struct wlan_objmgr_psoc *psoc,
 			  wlan_vdev_get_id(vdev));
 		return false;
 	}
+
+	if (mlo_is_link_recfg_in_progress(vdev)) {
+		mlo_debug("mlo vdev %d link recfg in progress!",
+			  wlan_vdev_get_id(vdev));
+		return false;
+	}
+
 	if (policy_mgr_is_set_link_in_progress(psoc)) {
 		mlo_debug("mlo vdev %d not ready due to set link in progress",
 			  wlan_vdev_get_id(vdev));
@@ -4825,7 +5190,8 @@ ml_nlink_update_force_command_target(struct wlan_objmgr_psoc *psoc,
 	if (evt == ml_nlink_ap_start_evt ||
 	    evt == ml_nlink_ap_csa_start_evt ||
 	    evt == ml_nlink_nan_pre_enable_evt ||
-	    evt == ml_nlink_connect_pre_start_evt)
+	    evt == ml_nlink_connect_pre_start_evt ||
+	    evt == ml_nlink_acs_start_evt)
 		link_control_flags |= link_ctrl_f_sync_set_link;
 	else
 		link_control_flags |= link_ctrl_f_post_re_evaluate;
@@ -4837,7 +5203,8 @@ ml_nlink_update_force_command_target(struct wlan_objmgr_psoc *psoc,
 	    evt == ml_nlink_ap_csa_end_evt ||
 	    evt == ml_nlink_connect_pre_start_evt ||
 	    evt == ml_nlink_connect_failed_evt ||
-	    evt == ml_nlink_nan_pre_enable_evt)
+	    evt == ml_nlink_nan_pre_enable_evt ||
+	    evt == ml_nlink_acs_start_evt)
 		link_control_flags |= link_ctrl_f_dont_reschedule_workqueue;
 
 	status = ml_nlink_update_no_force_for_all(psoc, vdev,
@@ -5160,8 +5527,13 @@ static QDF_STATUS ml_nlink_state_change(struct wlan_objmgr_psoc *psoc,
 			status = ml_nlink_state_change_emlsr_no_conc(
 					psoc, reason, evt, data);
 	} else {
-		status = ml_nlink_state_change_mlmr(psoc, reason,
-						    evt, data);
+		if (policy_mgr_is_hw_dbs_capable(psoc)) {
+			status = ml_nlink_state_change_mlmr(psoc, reason,
+							    evt, data);
+		} else {
+			status = ml_nlink_state_change_emlsr(
+					psoc, reason, evt, data);
+		}
 	}
 
 	return status;
@@ -5290,6 +5662,7 @@ ml_nlink_emlsr_downgrade_handler(struct wlan_objmgr_psoc *psoc,
 			}
 		}
 	}
+
 	/* small optimization, if 5G links num is less then 2, eMLSR is
 	 * not available, no need to send command.
 	 */
@@ -5307,6 +5680,8 @@ ml_nlink_emlsr_downgrade_handler(struct wlan_objmgr_psoc *psoc,
 			force_inactive_bitmap = 0;
 	} else if (evt == ml_nlink_ap_start_evt) {
 		disable_request = ML_EMLSR_DOWNGRADE_BY_AP_START;
+	} else if (evt == ml_nlink_acs_start_evt) {
+		disable_request = ML_EMLSR_DOWNGRADE_BY_ACS_START;
 	} else if (evt == ml_nlink_connect_pre_start_evt) {
 		disable_request = ML_EMLSR_DOWNGRADE_BY_STA_START;
 	} else {
@@ -5315,7 +5690,13 @@ ml_nlink_emlsr_downgrade_handler(struct wlan_objmgr_psoc *psoc,
 	}
 
 	/* Check if any set link is already in progress and thus wait */
-	policy_mgr_wait_for_set_link_update(psoc);
+	status = policy_mgr_wait_for_set_link_update(psoc);
+	if (QDF_IS_STATUS_ERROR(status) &&
+	    status != QDF_STATUS_CMD_NOT_QUEUED) {
+		mlo_debug("wait for set link completion status %d", status);
+		goto end;
+	}
+	status = QDF_STATUS_SUCCESS;
 
 	old_emlsr_disable_req =
 	ml_nlink_set_emlsr_mode_disable_req(psoc, ml_vdev, disable_request);
@@ -5391,11 +5772,16 @@ ml_nlink_undo_emlsr_downgrade_handler(struct wlan_objmgr_psoc *psoc,
 
 	/* eMLSR link downgrade to single link */
 	if (evt == ml_nlink_ap_started_evt ||
-	    evt == ml_nlink_ap_start_failed_evt) {
+	    evt == ml_nlink_ap_start_failed_evt ||
+	    evt == ml_nlink_ap_stopped_evt) {
 		request = ML_EMLSR_DOWNGRADE_BY_AP_START;
+	} else if (evt == ml_nlink_acs_completed_evt) {
+		request = ML_EMLSR_DOWNGRADE_BY_ACS_START;
 	} else if (evt == ml_nlink_connect_completion_evt ||
 		   evt == ml_nlink_connect_failed_evt) {
 		request = ML_EMLSR_DOWNGRADE_BY_STA_START;
+	} else if (evt == ml_nlink_dual_sap_inactive_evt) {
+		request = ML_EMLSR_DOWNGRADE_BY_DUAL_SAP_ACTIVE;
 	} else {
 		mlo_debug("not handled for evt %d", evt);
 		goto end;
@@ -5500,6 +5886,85 @@ ml_nlink_tdls_event_handler(struct wlan_objmgr_psoc *psoc,
 }
 
 static QDF_STATUS
+ml_nlink_t2lm_event_handler(struct wlan_objmgr_psoc *psoc,
+			    struct wlan_objmgr_vdev *vdev,
+			    enum ml_nlink_change_event_type evt,
+			    struct ml_nlink_change_event *data)
+{
+	struct ml_link_force_state curr_force_state = {0};
+	QDF_STATUS status;
+	struct set_link_req vendor_req = {0};
+
+	if (!mlo_is_mld_sta(vdev))
+		return QDF_STATUS_SUCCESS;
+
+	if (!ml_is_nlink_service_supported(psoc)) {
+		mlo_debug("nlink srv not supported");
+		return QDF_STATUS_SUCCESS;
+	}
+
+	ml_nlink_get_curr_force_state(psoc, vdev, &curr_force_state);
+	ml_nlink_get_force_link_request(psoc, vdev, &vendor_req,
+					SET_LINK_FROM_VENDOR_CMD);
+	mlo_debug("t2lm mapped link_bitmap 0x%x curr inactive 0x%x vendor cmd inactive 0x%x",
+		  data->evt.t2lm.mapped_link_bitmap,
+		  curr_force_state.force_inactive_bitmap,
+		  vendor_req.force_inactive_bitmap);
+	if (!(data->evt.t2lm.mapped_link_bitmap &
+	    vendor_req.force_inactive_bitmap))
+		return QDF_STATUS_SUCCESS;
+
+	mlo_debug("t2lm mapped link_bitmap 0x%x inactive hold by vendor cmd, 0x%x",
+		  data->evt.t2lm.mapped_link_bitmap,
+		  vendor_req.force_inactive_bitmap);
+	ml_nlink_clr_force_link_request(psoc, vdev,
+					SET_LINK_FROM_VENDOR_CMD);
+	status = ml_nlink_state_change(psoc, MLO_LINK_FORCE_REASON_CONNECT,
+				       evt, data);
+	if (status == QDF_STATUS_E_PENDING)
+		status = QDF_STATUS_SUCCESS;
+
+	return status;
+}
+
+static QDF_STATUS
+ml_nlink_pre_t2lm_event_handler(struct wlan_objmgr_psoc *psoc,
+				struct wlan_objmgr_vdev *vdev,
+				enum ml_nlink_change_event_type evt,
+				struct ml_nlink_change_event *data)
+{
+	struct ml_link_force_state curr_force_state = {0};
+	QDF_STATUS status;
+	struct set_link_req concurrency_req = {0};
+
+	if (!mlo_is_mld_sta(vdev))
+		return QDF_STATUS_SUCCESS;
+
+	if (!ml_is_nlink_service_supported(psoc)) {
+		mlo_debug("nlink srv not supported");
+		return QDF_STATUS_SUCCESS;
+	}
+
+	ml_nlink_get_curr_force_state(psoc, vdev, &curr_force_state);
+	ml_nlink_get_force_link_request(psoc, vdev, &concurrency_req,
+					SET_LINK_FROM_CONCURRENCY);
+	mlo_debug("t2lm mapped link_bitmap 0x%x curr inactive 0x%x vendor cmd inactive 0x%x",
+		  data->evt.t2lm.mapped_link_bitmap,
+		  curr_force_state.force_inactive_bitmap,
+		  concurrency_req.force_inactive_bitmap);
+	if (!(data->evt.t2lm.mapped_link_bitmap &
+	    concurrency_req.force_inactive_bitmap))
+		return QDF_STATUS_SUCCESS;
+
+	mlo_debug("t2lm mapped link_bitmap 0x%x inactive hold by concurrency cmd, 0x%x",
+		  data->evt.t2lm.mapped_link_bitmap,
+		  concurrency_req.force_inactive_bitmap);
+	status = QDF_STATUS_E_FAILURE;
+
+	return status;
+}
+
+static QDF_STATUS
 ml_nlink_vendor_cmd_handler(struct wlan_objmgr_psoc *psoc,
 			    struct wlan_objmgr_vdev *vdev,
 			    enum ml_nlink_change_event_type evt,
@@ -5507,6 +5972,7 @@ ml_nlink_vendor_cmd_handler(struct wlan_objmgr_psoc *psoc,
 {
 	struct set_link_req req = {0};
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
+	enum mlo_link_force_reason reason;
 
 	mlo_debug("link ctrl %d mode %d reason %d num %d 0x%x 0x%x",
 		  data->evt.vendor.link_ctrl_mode,
@@ -5554,8 +6020,13 @@ ml_nlink_vendor_cmd_handler(struct wlan_objmgr_psoc *psoc,
 		return status;
 	}
 
-	status = ml_nlink_state_change(psoc, MLO_LINK_FORCE_REASON_CONNECT,
-				       evt, data);
+	if (data->evt.vendor.reason ==
+	    MLO_LINK_FORCE_REASON_SINGLE_LINK_EMLSR_OP)
+		reason = MLO_LINK_FORCE_REASON_SINGLE_LINK_EMLSR_OP;
+	else
+		reason = MLO_LINK_FORCE_REASON_CONNECT;
+
+	status = ml_nlink_state_change(psoc, reason, evt, data);
 
 	if (status == QDF_STATUS_E_PENDING)
 		status = QDF_STATUS_SUCCESS;
@@ -5575,13 +6046,18 @@ ml_nlink_swtich_dynamic_inactive_link(struct wlan_objmgr_psoc *psoc,
 	struct ml_link_force_state curr_force_state = {0};
 	uint8_t link_ids[MAX_MLO_LINK_ID];
 	uint8_t num_ids;
+	uint8_t last_link_id;
+	uint32_t act_link_bitmap;
+	struct wlan_objmgr_vdev *link_vdev;
+	uint8_t link_vdev_id;
 
 	link_id = wlan_vdev_get_link_id(vdev);
 	if (link_id >= MAX_MLO_LINK_ID) {
 		mlo_err("invalid link id %d", link_id);
 		return QDF_STATUS_E_INVAL;
 	}
-
+	last_link_id = mlo_mgr_get_link_switch_last_link_id(vdev);
+	act_link_bitmap = ml_nlink_get_available_link_bitmap(psoc, vdev);
 	ml_nlink_get_curr_force_state(psoc, vdev, &curr_force_state);
 	standby_link_bitmap = ml_nlink_get_standby_link_bitmap(psoc, vdev);
 	standby_link_bitmap &= curr_force_state.force_inactive_num_bitmap &
@@ -5620,6 +6096,50 @@ ml_nlink_swtich_dynamic_inactive_link(struct wlan_objmgr_psoc *psoc,
 			  wlan_vdev_get_id(vdev), link_id, link_ids[0]);
 		ml_nlink_set_dynamic_inactive_links(psoc, vdev,
 						    dynamic_inactive_bitmap);
+	} else if (curr_force_state.curr_dynamic_inactive_bitmap &&
+		   (last_link_id != WLAN_INVALID_LINK_ID) &&
+		   ((1 << last_link_id) & standby_link_bitmap) &&
+		   !((1 << last_link_id) &
+			curr_force_state.curr_dynamic_inactive_bitmap) &&
+		   ((1 << last_link_id) &
+			curr_force_state.force_inactive_num_bitmap)) {
+		act_link_bitmap &=
+			curr_force_state.curr_dynamic_inactive_bitmap;
+		act_link_bitmap &= ~standby_link_bitmap;
+		act_link_bitmap &= ~curr_force_state.force_inactive_bitmap;
+
+		num_ids = convert_link_bitmap_to_link_ids(
+					act_link_bitmap,
+					QDF_ARRAY_SIZE(link_ids),
+					link_ids);
+		if (!num_ids)
+			return QDF_STATUS_SUCCESS;
+
+		link_vdev = mlo_get_vdev_by_link_id(vdev,
+						    link_ids[0],
+						    WLAN_MLO_MGR_ID);
+		if (!link_vdev) {
+			mlo_debug("links vdev not found for link id %d",
+				  link_ids[0]);
+			return QDF_STATUS_SUCCESS;
+		}
+		link_vdev_id = wlan_vdev_get_id(link_vdev);
+
+		/* Remove the link from dynamic inactive bitmap,
+		 * add the standby link to dynamic inactive bitmap.
+		 */
+		dynamic_inactive_bitmap =
+			curr_force_state.curr_dynamic_inactive_bitmap &
+						~(1 << link_ids[0]);
+		dynamic_inactive_bitmap |= 1 << last_link_id;
+		mlo_debug("move out link id %d from dynamic inactive, add standby link id %d",
+			  link_ids[0], last_link_id);
+		ml_nlink_set_dynamic_inactive_links(psoc, vdev,
+						    dynamic_inactive_bitmap);
+		policy_mgr_move_vdev_from_disabled_to_connection_tbl(
+							psoc,
+							link_vdev_id);
+		wlan_objmgr_vdev_release_ref(link_vdev, WLAN_MLO_MGR_ID);
 	}
 
 	return QDF_STATUS_SUCCESS;
@@ -5886,6 +6406,23 @@ end:
 	return status;
 }
 
+static QDF_STATUS
+ml_nlink_link_recfg_completed_handler(struct wlan_objmgr_psoc *psoc,
+				      struct wlan_objmgr_vdev *vdev,
+				      enum ml_nlink_change_event_type evt,
+				      struct ml_nlink_change_event *data)
+{
+	QDF_STATUS status;
+
+	ml_nlink_clr_requested_emlsr_mode(psoc, vdev);
+
+	status = ml_nlink_state_change_handler(
+		psoc, vdev, MLO_LINK_FORCE_REASON_CONNECT,
+		evt, data);
+
+	return status;
+}
+
 static QDF_STATUS ml_nlink_emlsr_opportunistic_timer_handler(
 		struct wlan_objmgr_psoc *psoc,
 		struct wlan_objmgr_vdev *vdev,
@@ -5989,6 +6526,10 @@ static void ml_nlink_check_stop_start_emlsr_timer(
 	case ml_nlink_nan_pre_enable_evt:
 	case ml_nlink_nan_post_enable_evt:
 	case ml_nlink_nan_post_disable_evt:
+	case ml_nlink_acs_start_evt:
+	case ml_nlink_acs_completed_evt:
+	case ml_nlink_dual_sap_active_evt:
+	case ml_nlink_dual_sap_inactive_evt:
 		break;
 	default:
 		return;
@@ -6036,14 +6577,22 @@ ml_nlink_conn_change_notify(struct wlan_objmgr_psoc *psoc,
 	switch (evt) {
 	case ml_nlink_link_switch_start_evt:
 		if (data->evt.link_switch.reason ==
+		    MLO_LINK_SWITCH_REASON_HOST_ADD_LINK) {
+			mlo_debug("REASON_HOST_ADD_LINK target link %d",
+				  data->evt.link_switch.new_ieee_link_id);
+			break;
+		}
+
+		if (data->evt.link_switch.reason ==
 		    MLO_LINK_SWITCH_REASON_HOST_FORCE) {
 			is_host_force = true;
 		} else {
 			is_host_force = false;
 		}
 
-		mlo_debug("set_link_in_prog %d reason %d",
+		mlo_debug("set_link_in_prog %d link_recfg_in_prog %d reason %d",
 			  is_set_link_in_progress,
+			  mlo_is_link_recfg_in_progress(vdev),
 			  data->evt.link_switch.reason);
 
 		if (is_set_link_in_progress) {
@@ -6060,6 +6609,11 @@ ml_nlink_conn_change_notify(struct wlan_objmgr_psoc *psoc,
 			 * force then reject the link switch
 			 */
 			status = QDF_STATUS_E_INVAL;
+			break;
+		} else if (data->evt.link_switch.reason ==
+			   MLO_LINK_SWITCH_REASON_HOST_FORCE_FOLLOWUP &&
+			   mlo_is_link_recfg_in_progress(vdev)) {
+			status = QDF_STATUS_SUCCESS;
 			break;
 		}
 
@@ -6125,13 +6679,19 @@ ml_nlink_conn_change_notify(struct wlan_objmgr_psoc *psoc,
 			psoc, vdev, evt, data);
 		break;
 	case ml_nlink_ap_started_evt:
-		status = ml_nlink_undo_emlsr_downgrade_handler(
-			psoc, vdev, evt, data);
+		/* Keep eMLSR disabled for ll_lt_sap */
+		if (!policy_mgr_is_vdev_ll_lt_sap(psoc, vdev_id))
+			status = ml_nlink_undo_emlsr_downgrade_handler(
+							psoc, vdev, evt, data);
 		status = ml_nlink_state_change_handler(
 			psoc, vdev, MLO_LINK_FORCE_REASON_DISCONNECT,
 			evt, data);
 		break;
 	case ml_nlink_ap_stopped_evt:
+		/* Enable eMLSR when ll_lt_sap is disabled */
+		if (policy_mgr_is_vdev_ll_lt_sap(psoc, vdev_id))
+			status = ml_nlink_undo_emlsr_downgrade_handler(
+							psoc, vdev, evt, data);
 		status = ml_nlink_state_change_handler(
 			psoc, vdev, MLO_LINK_FORCE_REASON_DISCONNECT,
 			evt, data);
@@ -6141,6 +6701,15 @@ ml_nlink_conn_change_notify(struct wlan_objmgr_psoc *psoc,
 			psoc, vdev, evt, data);
 		break;
 	case ml_nlink_ap_csa_end_evt:
+		/* if dual sap is active re evaluate force mode after csa
+		 * as due to dual sap mcc force num inactive would be set
+		 * before csa.
+		 */
+		if (policy_mgr_is_dual_sap_active(psoc)) {
+			status = ml_nlink_state_change_handler(
+				psoc, vdev, MLO_LINK_FORCE_REASON_CONNECT,
+				evt, data);
+		}
 		status = ml_nlink_ap_csa_end_handler(
 			psoc, vdev, evt, data);
 		break;
@@ -6162,6 +6731,14 @@ ml_nlink_conn_change_notify(struct wlan_objmgr_psoc *psoc,
 		break;
 	case ml_nlink_tdls_request_evt:
 		status = ml_nlink_tdls_event_handler(
+			psoc, vdev, evt, data);
+		break;
+	case ml_nlink_pre_t2lm_request_evt:
+		status = ml_nlink_pre_t2lm_event_handler(
+			psoc, vdev, evt, data);
+		break;
+	case ml_nlink_t2lm_request_evt:
+		status = ml_nlink_t2lm_event_handler(
 			psoc, vdev, evt, data);
 		break;
 	case ml_nlink_vendor_cmd_request_evt:
@@ -6192,6 +6769,46 @@ ml_nlink_conn_change_notify(struct wlan_objmgr_psoc *psoc,
 			evt, data);
 		mlo_debug("NAN Post-disable");
 		break;
+	case ml_nlink_acs_start_evt:
+		/*
+		 * Disable eMLSR as eMLSR + LL_LT_SAP can not be supported as
+		 * it will result in 3 port concurrency, so policy manager will
+		 * not return any channels in the PCL if eMLSR STA is already
+		 * present
+		 */
+		if (policy_mgr_is_vdev_ll_lt_sap(psoc, vdev_id))
+			status = ml_nlink_emlsr_downgrade_handler(psoc, vdev,
+								  evt, data);
+		break;
+	case ml_nlink_acs_completed_evt:
+		/*
+		 * re-enable eMLSR, when start_ap will come for LL_LT_SAP,
+		 * emLSR will be disabled to avoid 3-port concurrency
+		 */
+		if (policy_mgr_is_vdev_ll_lt_sap(psoc, vdev_id))
+			status = ml_nlink_undo_emlsr_downgrade_handler(
+							psoc, vdev, evt, data);
+		break;
+	case ml_nlink_link_recfg_completed_evt:
+		status =
+		ml_nlink_link_recfg_completed_handler(psoc, vdev,
+						      evt, data);
+		break;
+	case ml_nlink_dual_sap_active_evt:
+		/*
+		 * Disable eMLSR as eMLSR + DUAL SAP can not be supported.
+		 */
+			status = ml_nlink_emlsr_downgrade_handler(psoc, vdev,
+								  evt, data);
+		break;
+	case ml_nlink_dual_sap_inactive_evt:
+		/*
+		 * re-enable eMLSR, when DUAL SAP in inactive,
+		 */
+			status = ml_nlink_undo_emlsr_downgrade_handler(
+							psoc, vdev, evt, data);
+		break;
+
 	default:
 		break;
 	}
@@ -6215,11 +6832,29 @@ ml_nlink_vendor_command_set_link(struct wlan_objmgr_psoc *psoc,
 				 uint16_t link_bitmap2)
 {
 	struct ml_nlink_change_event data;
+	struct wlan_objmgr_pdev *pdev;
+	bool cac_in_progress = false;
 
 	if (policy_mgr_is_emlsr_sta_concurrency_present(psoc) &&
 	    !wlan_mlme_is_aux_emlsr_support(psoc)) {
 		mlo_debug("eMLSR concurrency not allow to set link");
 		return QDF_STATUS_E_INVAL;
+	}
+	pdev = wlan_objmgr_get_pdev_by_id(psoc, 0, WLAN_POLICY_MGR_ID);
+	if (!pdev) {
+		mlo_debug("null pdev");
+		return QDF_STATUS_E_INVAL;
+	}
+	cac_in_progress =
+		wlan_util_is_vdev_in_cac_wait(pdev, WLAN_POLICY_MGR_ID);
+	wlan_objmgr_pdev_release_ref(pdev, WLAN_POLICY_MGR_ID);
+	if (cac_in_progress) {
+		mlo_debug("reject due to cac in progress");
+		return QDF_STATUS_E_BUSY;
+	}
+	if (policy_mgr_is_chan_switch_in_progress(psoc)) {
+		mlo_debug("reject due to ch switch in progress");
+		return QDF_STATUS_E_BUSY;
 	}
 
 	qdf_mem_zero(&data, sizeof(data));
@@ -6233,6 +6868,36 @@ ml_nlink_vendor_command_set_link(struct wlan_objmgr_psoc *psoc,
 	return ml_nlink_conn_change_notify(
 			psoc, vdev_id,
 			ml_nlink_vendor_cmd_request_evt, &data);
+}
+
+QDF_STATUS
+ml_nlink_t2lm_link_request(struct wlan_objmgr_psoc *psoc,
+			   uint8_t vdev_id,
+			   uint16_t mapped_link_bitmap)
+{
+	struct ml_nlink_change_event data;
+
+	qdf_mem_zero(&data, sizeof(data));
+	data.evt.t2lm.mapped_link_bitmap = mapped_link_bitmap;
+
+	return ml_nlink_conn_change_notify(
+			psoc, vdev_id,
+			ml_nlink_t2lm_request_evt, &data);
+}
+
+QDF_STATUS
+ml_nlink_pre_t2lm_request(struct wlan_objmgr_psoc *psoc,
+			  uint8_t vdev_id,
+			  uint16_t mapped_link_bitmap)
+{
+	struct ml_nlink_change_event data;
+
+	qdf_mem_zero(&data, sizeof(data));
+	data.evt.t2lm.mapped_link_bitmap = mapped_link_bitmap;
+
+	return ml_nlink_conn_change_notify(
+			psoc, vdev_id,
+			ml_nlink_pre_t2lm_request_evt, &data);
 }
 
 #if defined(WLAN_FEATURE_11BE_MLO) && defined(FEATURE_DENYLIST_MGR)

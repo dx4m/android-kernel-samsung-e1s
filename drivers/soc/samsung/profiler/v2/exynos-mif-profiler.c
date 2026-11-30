@@ -104,6 +104,7 @@ u32 mifpro_update_mode(s32 id, int mode)
 		sync_fcsnap_with_cur(fc, fc_snap, profiler.table_cnt);
 
 		profiler.enabled = mode;
+		profiler.bts_stay = PROFILER_MIF_STAY_COUNTER;
 
 		exynos_devfreq_set_profile(profiler.devfreq_type, 1);
 	}
@@ -127,6 +128,9 @@ u32 mifpro_update_mode(s32 id, int mode)
 		memset(&profiler.prev_wow_profile, 0, sizeof(struct exynos_wow_profile));
 		memset(profiler.prev_tdata_in_state, 0, sizeof(u64) * profiler.table_cnt);
 
+		profiler.bts_bw.write = 0;
+		profiler.bts_stay = PROFILER_MIF_STAY_COUNTER;
+		bts_update_bw(profiler.bts_id, profiler.bts_bw);
 		return 0;
 	}
 
@@ -188,6 +192,10 @@ u32 mifpro_update_profile(int user)
 	u64 nr_requests[NUM_IP] = { 0, };
 	u64 diff_ccnt = 0;
 	struct exynos_wow_profile wow_profile = {0, };
+
+	u64 stats1 = 0;
+	u64 stats2 = 0;
+	u64 mainstats = 0;
 
 	profiler.cur_freq_idx = get_idx_from_freq(profiler.table, profiler.table_cnt,
 			*(profiler.freq_infos.cur_freq), RELATION_LOW);
@@ -260,6 +268,21 @@ u32 mifpro_update_profile(int user)
 			result->freq_stats[i].ratio = ((fc_result->profile_time / diff_ccnt) * mo_count[i]) / nr_requests[i];
 	}
 
+	stats1 = result->freq_stats[CPU].sum;
+	stats2 = result->freq_stats[GPU].sum;
+	mainstats = stats1 + stats2;
+
+	if (mainstats > PROFILER_MIF_MAIN_THR && stats2 * 100 / mainstats >= PROFILER_MIF_RATIO_THR) {
+		profiler.bts_bw.write = result->freq_stats[GPU].sum * 1000 * 2;
+		profiler.bts_stay = PROFILER_MIF_STAY_COUNTER;
+	} else if (profiler.bts_stay > 0) {
+		profiler.bts_stay--;
+	} else {
+		profiler.bts_bw.write = 0;
+	}
+
+	bts_update_bw(profiler.bts_id, profiler.bts_bw);
+
 	if (profiler.tz) {
 		int temp = exynos_profiler_get_temp(profiler.tz);
 		profiler.result[user].avg_temp = (temp + profiler.result[user].cur_temp) >> 1;
@@ -308,6 +331,7 @@ static int parse_dt(struct device_node *dn)
 	of_property_read_u32(dn, "power-coefficient", &profiler.dyn_pwr_coeff);
 	of_property_read_u32(dn, "static-power-coefficient", &profiler.st_pwr_coeff);
 //	of_property_read_string(dn, "tz-name", &profiler.tz_name);
+	profiler.bts_name = "PROFILER";
 
 	return 0;
 }
@@ -403,6 +427,9 @@ static int exynos_mif_profiler_probe(struct platform_device *pdev)
 	if (profiler.tz)
 		init_static_cost(profiler.table, profiler.table_cnt,
 				1, profiler.root, profiler.tz);
+
+	if (profiler.bts_name)
+		profiler.bts_id = bts_get_bwindex(profiler.bts_name);
 
 	ret = exynos_profiler_register_domain(PROFILER_MIF, &mif_fn, &mif_pd_fn);
 

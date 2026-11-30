@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2023-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -28,6 +28,8 @@
 #include "qwlan_version.h"
 #include "wlan_policy_mgr_ucfg.h"
 #include "wlan_hdd_object_manager.h"
+#include "wlan_hdd_cfg80211.h"
+#include "wlan_hdd_assoc.h"
 
 /**
  * wlan_hdd_version_info() - Populate driver, FW and HW version
@@ -185,6 +187,59 @@ wlan_hdd_add_vht_cap_info(struct hdd_connection_info *conn_info,
 }
 
 /**
+ * wlan_hdd_add_he_cap_info() - Populate HE info
+ * @conn_info: station connection information
+ * @buf: output buffer to hold version info
+ * @buf_avail_len: available buffer length
+ *
+ * Return: No.of bytes populated by this function in buffer
+ */
+static ssize_t
+wlan_hdd_add_he_cap_info(struct hdd_connection_info *conn_info,
+			 uint8_t *buf, ssize_t buf_avail_len)
+{
+	struct ieee80211_he_cap_elem *he_cap_elem;
+	ssize_t length = 0;
+	int ret;
+
+	if (!conn_info->conn_flag.he_present)
+		return length;
+
+	he_cap_elem = &conn_info->he_cap_elem;
+	ret = scnprintf(buf, buf_avail_len,
+			"mac_cap_info = 0x%02x%02x%02x%02x%02x%02x\n"
+			"phy_cap_ch_width = 0x%02x\n"
+			"phy_cap_8_to_23 = 0x%02x%02x\n"
+			"phy_cap_24_to_39 = 0x%02x%02x\n"
+			"phy_cap_40_to_55 = 0x%02x%02x\n"
+			"phy_cap_56_to_71 = 0x%02x%02x\n"
+			"phy_cap_72_to_87 = 0x%02x%02x\n",
+			he_cap_elem->mac_cap_info[5],
+			he_cap_elem->mac_cap_info[4],
+			he_cap_elem->mac_cap_info[3],
+			he_cap_elem->mac_cap_info[2],
+			he_cap_elem->mac_cap_info[1],
+			he_cap_elem->mac_cap_info[0],
+			he_cap_elem->phy_cap_info[0],
+			he_cap_elem->phy_cap_info[2],
+			he_cap_elem->phy_cap_info[1],
+			he_cap_elem->phy_cap_info[4],
+			he_cap_elem->phy_cap_info[3],
+			he_cap_elem->phy_cap_info[6],
+			he_cap_elem->phy_cap_info[5],
+			he_cap_elem->phy_cap_info[8],
+			he_cap_elem->phy_cap_info[7],
+			he_cap_elem->phy_cap_info[10],
+			he_cap_elem->phy_cap_info[9]);
+
+	if (ret <= 0)
+		return length;
+
+	length = ret;
+	return length;
+}
+
+/**
  * hdd_auth_type_str() - Get string for enum csr auth type
  * @auth_type: authentication id
  *
@@ -198,6 +253,8 @@ uint8_t *hdd_auth_type_str(uint32_t auth_type)
 		return "OPEN SYSTEM";
 	case eCSR_AUTH_TYPE_SHARED_KEY:
 		return "SHARED KEY";
+	case eCSR_AUTH_TYPE_SAE_EXT_KEY:
+		return "SAE EXT";
 	case eCSR_AUTH_TYPE_SAE:
 		return "SAE";
 	case eCSR_AUTH_TYPE_AUTOSWITCH:
@@ -249,6 +306,8 @@ uint8_t *hdd_auth_type_str(uint32_t auth_type)
 		return "SUITEB EAP SHA384";
 	case eCSR_AUTH_TYPE_OSEN:
 		return "OSEN";
+	case eCSR_AUTH_TYPE_FT_SAE_EXT_KEY:
+		return "FT SAE EXT";
 	case eCSR_AUTH_TYPE_FT_SAE:
 		return "FT SAE";
 	case eCSR_AUTH_TYPE_FT_SUITEB_EAP_SHA384:
@@ -354,6 +413,10 @@ static ssize_t wlan_hdd_connect_info(struct hdd_adapter *adapter, uint8_t *buf,
 	bool is_standby = false;
 	uint8_t curr_hw_mode;
 	struct wlan_objmgr_vdev *vdev;
+	uint32_t chan_freq;
+	enum phy_ch_width ch_width;
+	struct wlan_channel chan_info;
+	int8_t rssi;
 
 	if (!hdd_cm_is_vdev_associated(adapter->deflink)) {
 		len = scnprintf(buf, buf_avail_len,
@@ -420,18 +483,6 @@ static ssize_t wlan_hdd_connect_info(struct hdd_adapter *adapter, uint8_t *buf,
 		if(!is_legacy && conn_info->ieee_link_id == WLAN_INVALID_LINK_ID)
 			continue;
 
-		if (hdd_cm_is_vdev_roaming(link_info)) {
-			len = scnprintf(buf + length, buf_avail_len - length,
-					"Roaming is in progress");
-			if (len <= 0)
-				return length;
-
-			length += len;
-		}
-
-		tx_bit_rate = cfg80211_calculate_bitrate(&conn_info->txrate);
-		rx_bit_rate = cfg80211_calculate_bitrate(&conn_info->rxrate);
-
 		if (!is_legacy) {
 			len = scnprintf(buf + length, buf_avail_len - length,
 					"\nlink_id: %d\n",
@@ -446,8 +497,11 @@ static ssize_t wlan_hdd_connect_info(struct hdd_adapter *adapter, uint8_t *buf,
 			}
 
 			if (link_info->vdev_id == WLAN_INVALID_VDEV_ID &&
-			    conn_info->ieee_link_id != WLAN_INVALID_LINK_ID)
+			    conn_info->ieee_link_id != WLAN_INVALID_LINK_ID) {
 				is_standby = true;
+			} else {
+				is_standby = false;
+			}
 
 			len = scnprintf(buf + length, buf_avail_len - length,
 					"stand-by link: %d\n",
@@ -462,6 +516,43 @@ static ssize_t wlan_hdd_connect_info(struct hdd_adapter *adapter, uint8_t *buf,
 			}
 		}
 
+		/* Avoid to check roaming in progress for standby. Standyby link
+		 * don't have valid vdev.
+		 */
+		if (!is_standby && hdd_cm_is_vdev_roaming(link_info)) {
+			len = scnprintf(buf + length, buf_avail_len - length,
+					"Roaming is in progress");
+			if (len <= 0)
+				return length;
+
+			length += len;
+		}
+
+		tx_bit_rate = cfg80211_calculate_bitrate(&conn_info->txrate);
+		rx_bit_rate = cfg80211_calculate_bitrate(&conn_info->rxrate);
+
+		if (is_standby) {
+			int ret;
+			int link_id = conn_info->ieee_link_id;
+
+			ret = wlan_hdd_get_standby_link_chan_info(adapter,
+								  link_id,
+								  &chan_info);
+			if (ret) {
+				hdd_debug("Failed to get standby link info, linkid: %d",
+					  conn_info->ieee_link_id);
+				return length;
+			}
+
+			chan_freq = chan_info.ch_freq;
+			ch_width = chan_info.ch_width;
+			rssi = WLAN_INVALID_RSSI_VALUE;
+		} else {
+			chan_freq = conn_info->chan_freq;
+			ch_width = conn_info->ch_width;
+			rssi = conn_info->signal;
+		}
+
 		len = scnprintf(buf + length, buf_avail_len - length,
 				"freq: %u\n"
 				"ch_width: %s\n"
@@ -470,9 +561,9 @@ static ssize_t wlan_hdd_connect_info(struct hdd_adapter *adapter, uint8_t *buf,
 				"rx_bit_rate: %u\n"
 				"last_auth_type: %s\n"
 				"dot11mode: %s\n",
-				conn_info->chan_freq,
-				hdd_ch_width_str(conn_info->ch_width),
-				conn_info->signal,
+				chan_freq,
+				hdd_ch_width_str(ch_width),
+				rssi,
 				tx_bit_rate,
 				rx_bit_rate,
 				hdd_auth_type_str(conn_info->last_auth_type),
@@ -503,6 +594,10 @@ static ssize_t wlan_hdd_connect_info(struct hdd_adapter *adapter, uint8_t *buf,
 
 		length += wlan_hdd_add_vht_cap_info(conn_info, buf + length,
 						    buf_avail_len - length);
+
+		length += wlan_hdd_add_he_cap_info(conn_info, buf + length,
+						   buf_avail_len - length);
+
 		if (is_legacy)
 			return length;
 	}
@@ -604,6 +699,10 @@ static ssize_t wlan_hdd_connect_info(struct hdd_adapter *adapter, uint8_t *buf,
 	}
 	length += wlan_hdd_add_vht_cap_info(conn_info, buf + length,
 					    buf_avail_len - length);
+
+	length += wlan_hdd_add_he_cap_info(conn_info, buf + length,
+					   buf_avail_len - length);
+
 	return length;
 }
 #endif
@@ -627,15 +726,98 @@ wlan_hdd_current_time_info(uint8_t *buf, ssize_t buf_avail_len)
 	return length;
 }
 
+static ssize_t
+wlan_hdd_p2p_connection_info(struct hdd_adapter *adapter,
+			     uint8_t *buf, ssize_t buf_avail_len)
+{
+	struct wlan_hdd_link_info *link_info = adapter->deflink;
+	struct hdd_station_ctx *sta_ctx;
+	struct hdd_connection_info *conn_info;
+	uint32_t tx_bit_rate, rx_bit_rate;
+	ssize_t length = 0;
+	int ret_val;
+
+	if (!link_info)
+		return length;
+
+	sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(link_info);
+	if (!sta_ctx) {
+		hdd_err("Invalid STA_CTX");
+		return length;
+	}
+
+	if (!hdd_cm_is_vdev_associated(link_info)) {
+		ret_val = scnprintf(buf, buf_avail_len,
+				    "P2P_Client is not connected\n");
+		if (ret_val >= 0)
+			return length;
+	}
+
+	ret_val = scnprintf(buf, buf_avail_len,
+			    "\nP2P_CLIENT CONNECTION DETAILS\n");
+	if (ret_val <= 0)
+		return length;
+
+	length += ret_val;
+	if (length >= buf_avail_len) {
+		hdd_err("No sufficient buf_avail_len");
+		return buf_avail_len;
+	}
+
+	conn_info = &sta_ctx->conn_info;
+	tx_bit_rate = cfg80211_calculate_bitrate(&conn_info->txrate);
+	rx_bit_rate = cfg80211_calculate_bitrate(&conn_info->rxrate);
+
+	ret_val = scnprintf(buf + length, buf_avail_len - length,
+			    "ssid = " QDF_SSID_FMT "\n"
+			    "bssid = " QDF_MAC_ADDR_FMT "\n"
+			    "connect_time = %s\n"
+			    "auth_time = %s\n"
+			    "freq = %u\n"
+			    "ch_width = %s\n"
+			    "signal = %ddBm\n"
+			    "tx_bit_rate = %u\n"
+			    "rx_bit_rate = %u\n"
+			    "last_auth_type = %s\n"
+			    "dot11mode = %s\n",
+			    QDF_SSID_REF(conn_info->ssid.SSID.length,
+					 conn_info->ssid.SSID.ssId),
+			    QDF_MAC_ADDR_REF(conn_info->bssid.bytes),
+			    conn_info->connect_time,
+			    conn_info->auth_time,
+			    conn_info->chan_freq,
+			    hdd_ch_width_str(conn_info->ch_width),
+			    conn_info->signal,
+			    tx_bit_rate,
+			    rx_bit_rate,
+			    hdd_auth_type_str(conn_info->last_auth_type),
+			    hdd_dot11_mode_str(conn_info->dot11mode));
+
+	if (ret_val < 0)
+		return length;
+
+	length += ret_val;
+
+	return length;
+}
+
 static ssize_t __show_connect_info(struct net_device *net_dev, char *buf,
 				   ssize_t buf_avail_len)
 {
 	struct hdd_adapter *adapter = netdev_priv(net_dev);
 	struct hdd_context *hdd_ctx;
-	ssize_t len;
-	int ret_val;
+	ssize_t len = 0;
+	int ret_val = 0;
+	enum QDF_OPMODE opmode;
 
 	hdd_enter_dev(net_dev);
+
+	if (hdd_validate_adapter(adapter))
+		goto exit;
+
+	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
+	if (wlan_hdd_validate_context(hdd_ctx))
+		goto exit;
 
 	len = wlan_hdd_current_time_info(buf, buf_avail_len);
 	if (len >= buf_avail_len) {
@@ -644,13 +826,18 @@ static ssize_t __show_connect_info(struct net_device *net_dev, char *buf,
 		goto exit;
 	}
 
-	ret_val = hdd_validate_adapter(adapter);
-	if (0 != ret_val)
-		return len;
+	len += wlan_hdd_version_info(hdd_ctx, buf + len, buf_avail_len - len);
+	if (len >= buf_avail_len) {
+		hdd_err("No sufficient buf_avail_len");
+		len = buf_avail_len;
+		goto exit;
+	}
 
-	if (adapter->device_mode != QDF_STA_MODE) {
+	opmode = adapter->device_mode;
+
+	if ((opmode != QDF_STA_MODE) && (opmode != QDF_P2P_CLIENT_MODE)) {
 		ret_val = scnprintf(buf + len, buf_avail_len - len,
-				    "Interface is not operating STA Mode\n");
+				    "Not in STA or P2P_CLIENT Mode\n");
 		if (ret_val <= 0)
 			goto exit;
 
@@ -658,25 +845,22 @@ static ssize_t __show_connect_info(struct net_device *net_dev, char *buf,
 		goto exit;
 	}
 
-	if (len >= buf_avail_len) {
-		hdd_err("No sufficient buf_avail_len");
-		len = buf_avail_len;
+	if (opmode == QDF_STA_MODE) {
+		len += wlan_hdd_connect_info(adapter, buf + len,
+					     buf_avail_len - len);
+		if (len >= buf_avail_len) {
+			hdd_err("No sufficient buf_avail_len");
+			len = buf_avail_len;
+		}
 		goto exit;
 	}
 
-	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
-	ret_val = wlan_hdd_validate_context(hdd_ctx);
-	if (0 != ret_val)
-		goto exit;
-
-	len += wlan_hdd_version_info(hdd_ctx, buf + len, buf_avail_len - len);
-
+	len += wlan_hdd_p2p_connection_info(adapter, buf + len,
+					    buf_avail_len - len);
 	if (len >= buf_avail_len) {
 		hdd_err("No sufficient buf_avail_len");
 		len = buf_avail_len;
-		goto exit;
 	}
-	len += wlan_hdd_connect_info(adapter, buf + len, buf_avail_len - len);
 
 exit:
 	hdd_exit();

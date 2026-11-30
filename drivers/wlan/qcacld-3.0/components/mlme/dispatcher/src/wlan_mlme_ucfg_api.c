@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -33,6 +33,7 @@
 #include "wlan_vdev_mgr_tgt_if_tx_api.h"
 #include "wlan_policy_mgr_public_struct.h"
 #include "spatial_reuse_api.h"
+#include "wlan_cm_roam_api.h"
 
 QDF_STATUS ucfg_mlme_global_init(void)
 {
@@ -272,6 +273,15 @@ ucfg_mlme_get_dfs_master_capability(struct wlan_objmgr_psoc *psoc,
 }
 
 QDF_STATUS
+ucfg_mlme_vendor_set_disable_dfs_master_capability(
+					struct wlan_objmgr_psoc *psoc,
+					bool disable)
+{
+	return wlan_mlme_vendor_set_disable_dfs_master_capability(
+				psoc, disable);
+}
+
+QDF_STATUS
 ucfg_mlme_get_oem_6g_supported(struct wlan_objmgr_psoc *psoc,
 			       bool *oem_6g_disable)
 {
@@ -318,6 +328,25 @@ ucfg_mlme_set_fine_time_meas_cap(struct wlan_objmgr_psoc *psoc,
 		return QDF_STATUS_E_INVAL;
 
 	mlme_obj->cfg.wifi_pos_cfg.fine_time_meas_cap = fine_time_meas_cap;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS
+ucfg_mlme_is_rtt_bw_downgrade_enabled(struct wlan_objmgr_psoc *psoc,
+				      bool *is_rtt_bw_downgrade_enabled)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj) {
+		*is_rtt_bw_downgrade_enabled =
+			cfg_default(CFG_ENABLE_RTT_BW_DOWNGRADE);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	*is_rtt_bw_downgrade_enabled =
+		mlme_obj->cfg.wifi_pos_cfg.is_rtt_bw_downgrade_enabled;
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -1140,6 +1169,18 @@ ucfg_mlme_set_fast_roam_in_concurrency_enabled(struct wlan_objmgr_psoc *psoc,
 	return QDF_STATUS_SUCCESS;
 }
 
+bool
+ucfg_mlme_is_roaming_offload_enabled(struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj)
+		return false;
+
+	return wlan_is_roam_offload_enabled(mlme_obj->cfg.lfr);
+}
+
 #ifdef MULTI_CLIENT_LL_SUPPORT
 bool ucfg_mlme_get_wlm_multi_client_ll_caps(struct wlan_objmgr_psoc *psoc)
 {
@@ -1622,6 +1663,20 @@ ucfg_mlme_get_restart_beaconing_on_ch_avoid(struct wlan_objmgr_psoc *psoc,
 	*value = mlme_obj->cfg.reg.restart_beaconing_on_ch_avoid;
 
 	return QDF_STATUS_SUCCESS;
+}
+
+bool
+ucfg_mlme_check_bit_in_rso_disabled_bitmap(struct wlan_objmgr_psoc *psoc,
+				uint8_t vdev_id,
+				enum wlan_cm_rso_control_requestor reqs)
+{
+	uint8_t rso_disabled_bitmap;
+
+	rso_disabled_bitmap = mlme_get_rso_disabled_bitmap(psoc, vdev_id);
+	if (rso_disabled_bitmap & reqs)
+		return true;
+
+	return false;
 }
 
 QDF_STATUS
@@ -2146,19 +2201,19 @@ ucfg_mlme_get_dfs_discard_mode(struct wlan_objmgr_psoc *psoc,
 
 QDF_STATUS
 ucfg_mlme_get_passive_discard_mode(struct wlan_objmgr_psoc *psoc,
-                                  uint8_t *val)
+				   uint8_t *val)
 {
-       struct wlan_mlme_psoc_ext_obj *mlme_obj;
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
 
-       mlme_obj = mlme_get_psoc_ext_obj(psoc);
-       if (!mlme_obj) {
-               *val = cfg_default(CFG_DISCARD_PASSIVE_CHANNEL_FOR_MODE);
-               return QDF_STATUS_E_INVAL;
-       }
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj) {
+		*val = cfg_default(CFG_DISCARD_PASSIVE_CHANNEL_FOR_MODE);
+		return QDF_STATUS_E_INVAL;
+	}
 
-       *val = mlme_obj->cfg.passive_chan_discard_mode;
+	*val = mlme_obj->cfg.passive_chan_discard_mode;
 
-       return QDF_STATUS_SUCCESS;
+	return QDF_STATUS_SUCCESS;
 }
 
 QDF_STATUS

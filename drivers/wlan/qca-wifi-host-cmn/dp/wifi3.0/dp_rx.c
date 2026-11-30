@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -74,6 +74,30 @@ void dp_rx_dump_info_and_assert(struct dp_soc *soc,
 
 #ifndef QCA_HOST_MODE_WIFI_DISABLED
 #ifdef RX_DESC_SANITY_WAR
+#ifdef CONFIG_BORON
+QDF_STATUS dp_rx_desc_sanity(struct dp_soc *soc, hal_soc_handle_t hal_soc,
+			     hal_ring_handle_t hal_ring_hdl,
+			     hal_ring_desc_t ring_desc,
+			     struct dp_rx_desc *rx_desc)
+{
+	if (qdf_unlikely(!rx_desc)) {
+		/*
+		 * This is an unlikely case where the cookie obtained
+		 * from the ring_desc is invalid and hence we are not
+		 * able to find the corresponding rx_desc
+		 */
+		goto fail;
+	}
+	return QDF_STATUS_SUCCESS;
+
+fail:
+	DP_STATS_INC(soc, rx.err.invalid_cookie, 1);
+	dp_err_rl("Sanity failed for ring Desc:");
+	hal_srng_dump_ring_desc(hal_soc, hal_ring_hdl,
+				ring_desc);
+	return QDF_STATUS_E_NULL_VALUE;
+}
+#else
 QDF_STATUS dp_rx_desc_sanity(struct dp_soc *soc, hal_soc_handle_t hal_soc,
 			     hal_ring_handle_t hal_ring_hdl,
 			     hal_ring_desc_t ring_desc,
@@ -108,6 +132,7 @@ fail:
 	return QDF_STATUS_E_NULL_VALUE;
 
 }
+#endif /* CONFIG_BORON */
 #endif
 
 uint32_t dp_rx_srng_get_num_pending(hal_soc_handle_t hal_soc,
@@ -129,7 +154,6 @@ uint32_t dp_rx_srng_get_num_pending(hal_soc_handle_t hal_soc,
 	return num_pending;
 }
 
-#ifdef RX_DESC_DEBUG_CHECK
 QDF_STATUS dp_rx_desc_nbuf_sanity_check(struct dp_soc *soc,
 					hal_ring_desc_t ring_desc,
 					struct dp_rx_desc *rx_desc)
@@ -144,6 +168,7 @@ QDF_STATUS dp_rx_desc_nbuf_sanity_check(struct dp_soc *soc,
 	return QDF_STATUS_E_FAILURE;
 }
 
+#ifdef RX_DESC_DEBUG_CHECK
 /**
  * dp_rx_desc_nbuf_len_sanity_check - Add sanity check to catch Rx buffer
  *				      out of bound access from H.W
@@ -343,7 +368,7 @@ dp_pdev_nbuf_alloc_and_map_replenish(struct dp_soc *dp_soc,
 	QDF_STATUS ret = QDF_STATUS_E_FAILURE;
 
 	ret = dp_rx_page_pool_nbuf_alloc_and_map(dp_soc, nbuf_frag_info_t,
-						 mac_id);
+						 mac_id, true);
 	if (QDF_IS_STATUS_SUCCESS(ret))
 		return ret;
 
@@ -353,18 +378,24 @@ dp_pdev_nbuf_alloc_and_map_replenish(struct dp_soc *dp_soc,
 					     rx_desc_pool,
 					     num_entries_avail);
 	if (!((nbuf_frag_info_t->virt_addr).nbuf)) {
-		dp_err("nbuf alloc failed");
 		DP_STATS_INC(dp_pdev, replenish.nbuf_alloc_fail, 1);
+		dp_err_rl("nbuf alloc failed %d",
+			  dp_pdev->stats.replenish.nbuf_alloc_fail);
+
 		return QDF_STATUS_E_NOMEM;
 	}
+
+	DP_STATS_INC(dp_pdev, replenish.nbuf_alloc_succ, 1);
 
 	ret = dp_rx_buffer_pool_nbuf_map(dp_soc, rx_desc_pool,
 					 nbuf_frag_info_t);
 	if (qdf_unlikely(QDF_IS_STATUS_ERROR(ret))) {
 		dp_rx_buffer_pool_nbuf_free(dp_soc,
 			(nbuf_frag_info_t->virt_addr).nbuf, mac_id);
-		dp_err("nbuf map failed");
 		DP_STATS_INC(dp_pdev, replenish.map_err, 1);
+		dp_err_rl("nbuf map failed %d",
+			  dp_pdev->stats.replenish.map_err);
+
 		return QDF_STATUS_E_FAULT;
 	}
 
@@ -1168,20 +1199,20 @@ qdf_export_symbol(__dp_rx_buffers_replenish);
 
 #ifdef DRIVER_PASSTHRU_MODE
 #define DP_NORMALIZED_NOISE_FLOOR (-96)
+#define DP_PPDU_START_TS_LSHIFT_VAL 10
+#define DP_PPDU_START_TS_CLK_HZ 960
 
-static
 int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
-			       qdf_nbuf_t nbuf)
+			       struct dp_txrx_peer *txrx_peer, qdf_nbuf_t nbuf,
+			       uint8_t *rx_pkt_tlvs)
 {
-	uint8_t *rx_pkt_tlvs;
 	struct mon_rx_status rx_status = {0};
-	uint8_t l3_pad = QDF_NBUF_CB_RX_PACKET_L3_HDR_PAD(nbuf);
+	struct cdp_tid_rx_stats tid_stats;
 
-	qdf_nbuf_push_head(nbuf, l3_pad + soc->rx_pkt_tlv_size);
-	rx_pkt_tlvs = qdf_nbuf_data(nbuf);
-	qdf_nbuf_pull_head(nbuf, l3_pad + soc->rx_pkt_tlv_size);
-
-	rx_status.tsft = qdf_get_log_timestamp();
+	rx_status.tsft = hal_rx_tlv_get_ppdu_start_ts(soc->hal_soc,
+						      rx_pkt_tlvs);
+	rx_status.tsft = (rx_status.tsft << DP_PPDU_START_TS_LSHIFT_VAL) /
+			 DP_PPDU_START_TS_CLK_HZ;
 	rx_status.rs_fcs_err = hal_rx_tlv_mpdu_fcs_err_get(soc->hal_soc,
 							   rx_pkt_tlvs);
 	rx_status.mon_fcs_cap = 1;
@@ -1199,25 +1230,27 @@ int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
 	else
 		rx_status.cck_flag = 1;
 
-	qdf_nbuf_update_radiotap(&rx_status, nbuf, qdf_nbuf_headroom(nbuf));
+	if (!qdf_nbuf_update_radiotap(&rx_status, nbuf,
+				      qdf_nbuf_headroom(nbuf))) {
+		DP_STATS_INC(vdev->pdev, dropped.mon_radiotap_update_err, 1);
+		return -EINVAL;
+	}
+
+	if (txrx_peer)
+		dp_rx_msdu_stats_update(soc, nbuf, rx_pkt_tlvs, txrx_peer, 0,
+					&tid_stats, 0);
 
 	if (vdev->osif_rx)
 		vdev->osif_rx(vdev->osif_vdev, nbuf);
 
 	return 0;
 }
-#else
-static
-int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
-			       qdf_nbuf_t nbuf)
-{
-	return -EINVAL;
-}
 #endif
 
 void
 dp_rx_deliver_raw(struct dp_vdev *vdev, qdf_nbuf_t nbuf_list,
-		  struct dp_txrx_peer *txrx_peer, uint8_t link_id)
+		  struct dp_txrx_peer *txrx_peer, uint8_t link_id,
+		  uint8_t *rx_pkt_tlvs)
 {
 	qdf_nbuf_t deliver_list_head = NULL;
 	qdf_nbuf_t deliver_list_tail = NULL;
@@ -1231,7 +1264,9 @@ dp_rx_deliver_raw(struct dp_vdev *vdev, qdf_nbuf_t nbuf_list,
 			if (next)
 				qdf_nbuf_set_next(nbuf, NULL);
 
-			dp_rx_deliver_raw_passthru(vdev->pdev->soc, vdev, nbuf);
+			dp_rx_deliver_raw_passthru(vdev->pdev->soc, vdev,
+						   txrx_peer, nbuf,
+						   rx_pkt_tlvs);
 
 			if (next)
 				goto next_nbuf;
@@ -1373,6 +1408,10 @@ bool dp_rx_intrabss_ucast_fwd(struct dp_soc *soc, struct dp_txrx_peer *ta_peer,
 {
 	qdf_dma_addr_t paddr = QDF_NBUF_CB_PADDR(nbuf);
 	uint16_t len;
+	uint8_t ring_id = QDF_NBUF_CB_RX_CTX_ID(nbuf);
+	uint16_t peer_id = QDF_NBUF_CB_RX_PEER_ID(nbuf);
+	uint8_t vdev_id = QDF_NBUF_CB_RX_VDEV_ID(nbuf);
+
 
 	len = QDF_NBUF_CB_RX_PKT_LEN(nbuf);
 
@@ -1414,6 +1453,12 @@ bool dp_rx_intrabss_ucast_fwd(struct dp_soc *soc, struct dp_txrx_peer *ta_peer,
 		DP_PEER_PER_PKT_STATS_INC_PKT(ta_peer, rx.intra_bss.fail, 1,
 					      len, link_id);
 		tid_stats->fail_cnt[INTRABSS_DROP]++;
+		/* restore part of CB info.*/
+		QDF_NBUF_CB_RX_CTX_ID(nbuf) = ring_id;
+		QDF_NBUF_CB_RX_PKT_LEN(nbuf) = len;
+		QDF_NBUF_CB_RX_PEER_ID(nbuf) = peer_id;
+		QDF_NBUF_CB_RX_VDEV_ID(nbuf) = vdev_id;
+
 		return false;
 	}
 
@@ -1741,6 +1786,7 @@ uint8_t dp_rx_process_invalid_peer(struct dp_soc *soc, qdf_nbuf_t mpdu,
 	uint8_t *rx_tlv_hdr = qdf_nbuf_data(mpdu);
 	uint8_t *rx_pkt_hdr = hal_rx_pkt_hdr_get(soc->hal_soc, rx_tlv_hdr);
 	uint32_t nbuf_len;
+	bool is_bmcast = false;
 
 	wh = (struct ieee80211_frame *)rx_pkt_hdr;
 
@@ -1773,7 +1819,8 @@ uint8_t dp_rx_process_invalid_peer(struct dp_soc *soc, qdf_nbuf_t mpdu,
 								   rx_tlv_hdr);
 
 			dp_rx_skip_tlvs(soc, mpdu, l3_hdr_pad);
-			if (dp_rx_deliver_raw_passthru(soc, vdev, mpdu))
+			if (dp_rx_deliver_raw_passthru(soc, vdev, NULL, mpdu,
+						       rx_tlv_hdr))
 				goto free;
 			else
 				return 0;
@@ -1805,6 +1852,24 @@ out:
 			DP_STATS_INC(soc, rx.err.decrypt_err_drop, 1);
 			dp_err_rl("invalid peer frame with correct SA/RA is freed");
 			goto free;
+		} else {
+			/*
+			 * check if ta is broadcast/multicast or not,
+			 * if skb is from ff:ff:ff:ff:ff:ff or 01:xx:xx:xx:xx:xx
+			 * we should not response with deauth
+			 * frame to this TA, because it may cause
+			 * disconnection with other wlan client
+			 * by mistake.
+			 */
+			is_bmcast = qdf_is_macaddr_group((struct qdf_mac_addr *)wh->i_addr2);
+
+			dp_info("TA "QDF_MAC_ADDR_FMT" bmcast %d",
+				QDF_MAC_ADDR_REF(wh->i_addr2), is_bmcast);
+
+			if (is_bmcast) {
+				dp_info("skip rx invalid peer report to umac for b/mcast case");
+				goto free;
+			}
 		}
 	}
 
@@ -2675,10 +2740,16 @@ dp_rx_rates_stats_update(struct dp_soc *soc, qdf_nbuf_t nbuf,
 	uint32_t ratekbps;
 	enum cdp_punctured_modes punc_mode = NO_PUNCTURE;
 
-	if (soc->high_throughput ||
-	    dp_rx_data_is_specific(soc->hal_soc, rx_tlv_hdr, nbuf)) {
+	if (qdf_unlikely(dp_rx_data_is_specific(
+				soc->hal_soc, rx_tlv_hdr, nbuf)))
 		return;
-	}
+
+	/* For KPI case, bw mcs info should be updated when tput is high */
+	DP_PEER_EXTD_STATS_UPD(txrx_peer, rx.mcs_info, mcs, link_id);
+	DP_PEER_EXTD_STATS_UPD(txrx_peer, rx.bw_info, bw, link_id);
+
+	if (soc->high_throughput)
+		return;
 
 	DP_PEER_EXTD_STATS_UPD(txrx_peer, rx.rx_rate, mcs, link_id);
 
@@ -2702,8 +2773,6 @@ dp_rx_rates_stats_update(struct dp_soc *soc, qdf_nbuf_t nbuf,
 			ratekbps);
 	DP_PEER_EXTD_STATS_UPD(txrx_peer, rx.avg_rx_rate, avg_rx_rate, link_id);
 	DP_PEER_EXTD_STATS_UPD(txrx_peer, rx.nss_info, nss, link_id);
-	DP_PEER_EXTD_STATS_UPD(txrx_peer, rx.mcs_info, mcs, link_id);
-	DP_PEER_EXTD_STATS_UPD(txrx_peer, rx.bw_info, bw, link_id);
 	DP_PEER_EXTD_STATS_UPD(txrx_peer, rx.gi_info, sgi, link_id);
 	DP_PEER_EXTD_STATS_UPD(txrx_peer, rx.preamble_info, pkt_type, link_id);
 }
@@ -3056,8 +3125,19 @@ void dp_rx_deliver_to_stack_no_peer(struct dp_soc *soc, qdf_nbuf_t nbuf)
 		 */
 		peer = dp_peer_get_tgt_peer_by_id(soc, peer_id,
 						  DP_MOD_ID_RX);
-		if (!peer)
-			goto deliver_fail;
+		if (!peer) {
+			/* For EAPOL frames that are received before HTT MLO map
+			 * event, peer search with peer_id  will fail and the
+			 * packet get dropped. Get MLD peer directly from VDEV.
+			 */
+			if (!qdf_nbuf_is_ipv4_eapol_pkt(nbuf))
+				goto deliver_fail;
+
+			peer = dp_peer_get_tgt_peer_by_vdev(soc, vdev,
+							    DP_MOD_ID_RX);
+			if (!peer)
+				goto deliver_fail;
+		}
 
 		/* only check for MLO connection */
 		if (IS_MLO_DP_MLD_PEER(peer) && peer->txrx_peer &&
@@ -3265,7 +3345,7 @@ dp_pdev_nbuf_alloc_and_map(struct dp_soc *dp_soc,
 	QDF_STATUS ret = QDF_STATUS_E_FAILURE;
 
 	ret = dp_rx_page_pool_nbuf_alloc_and_map(dp_soc, nbuf_frag_info_t,
-						 mac_id);
+						 mac_id, false);
 	if (QDF_IS_STATUS_SUCCESS(ret))
 		return ret;
 
@@ -3622,6 +3702,88 @@ void dp_rx_pdev_desc_pool_deinit(struct dp_pdev *pdev)
 	dp_rx_desc_pool_deinit(soc, rx_desc_pool, mac_for_pdev);
 }
 
+#ifdef IPA_OPT_WIFI_DP
+#define DP_DUMP_GROUP_SIZE 6
+#define DP_OPT_DP_IPV4_DUMP_SIZE 40
+#define DP_OPT_DP_IPV6_DUMP_SIZE 60
+#define DP_OPT_DP_DUMP_BUF_SIZE 512
+static inline void dp_dump_opt_dp_pkt(uint8_t *pkt_data, size_t len,
+				      bool cce_match, uint16_t cce_metadata,
+				      enum dp_rx_path_tag rx_path_tag)
+{
+	size_t offset = 0;
+	char fullbuf[DP_OPT_DP_DUMP_BUF_SIZE];
+	int total = 0;
+
+	while (offset < len) {
+		total += qdf_scnprintf(fullbuf + total, sizeof(fullbuf) - total,
+				       "%02x", pkt_data[offset]);
+		offset++;
+		if (offset % DP_DUMP_GROUP_SIZE == 0)
+			total += qdf_scnprintf(fullbuf + total,
+					       DP_OPT_DP_DUMP_BUF_SIZE - total,
+					       " ");
+	}
+
+	dp_info_rl("%d:%d:%d: RX: %s", rx_path_tag, cce_match,
+		   cce_metadata, fullbuf);
+}
+
+void __dp_ipa_rx_print_opt_dp_pkt(struct dp_soc *soc, qdf_nbuf_t nbuf,
+				  enum dp_rx_path_tag rx_path_tag)
+{
+	uint8_t *ip_v6, *l3hdr, *pkt_data, *rx_tlv_hdr;
+	uint16_t ether_type, cce_metadata;
+	struct dp_opt_dp_flt *ipa_flt;
+	bool cce_match = 0;
+	uint32_t ip_v4;
+	uint8_t l3_pad;
+	int i, j, skip;
+	uint16_t ipv4_l3_type = qdf_ntohs(QDF_NBUF_TRAC_IPV4_ETH_TYPE);
+	uint16_t ipv6_l3_type = qdf_ntohs(QDF_NBUF_TRAC_IPV6_ETH_TYPE);
+
+	ipa_flt = &soc->ipa_flt[0];
+	rx_tlv_hdr = qdf_nbuf_data(nbuf);
+	l3_pad = hal_rx_msdu_end_l3_hdr_padding_get(soc->hal_soc, rx_tlv_hdr);
+	pkt_data = nbuf->data + soc->rx_pkt_tlv_size + l3_pad;
+	l3hdr = pkt_data + sizeof(qdf_ether_header_t);
+	ether_type = hal_rx_tlv_l3_type_get(soc->hal_soc, rx_tlv_hdr);
+	cce_metadata = hal_rx_msdu_cce_metadata_get(soc->hal_soc, rx_tlv_hdr);
+	cce_match = hal_rx_msdu_cce_match_get(soc->hal_soc, rx_tlv_hdr);
+	if (ether_type == QDF_NBUF_TRAC_IPV4_ETH_TYPE)
+		ip_v4 = ((qdf_net_iphdr_t *)l3hdr)->ip_saddr;
+	else if (ether_type == QDF_NBUF_TRAC_IPV6_ETH_TYPE)
+		ip_v6 = ((qdf_net_ipv6hdr_t *)l3hdr)->ipv6_saddr.in6_u.u6_addr8;
+
+	for (i = 0; i < DP_OPT_DP_NUM_FILTER; i++) {
+		skip = 0;
+		if (ether_type == QDF_NBUF_TRAC_IPV4_ETH_TYPE &&
+		    ipa_flt[i].l3_type == ipv4_l3_type &&
+		    ip_v4 == ipa_flt[i].opt_dp_src_ipv4) {
+			dp_dump_opt_dp_pkt(pkt_data, DP_OPT_DP_IPV4_DUMP_SIZE,
+					   cce_match, cce_metadata,
+					   rx_path_tag);
+			DP_STATS_INC(soc, rx.opt_dp_pkts[rx_path_tag], 1);
+		} else if (ether_type == QDF_NBUF_TRAC_IPV6_ETH_TYPE &&
+			   ipa_flt[i].l3_type == ipv6_l3_type) {
+			for (j = 0; j < DP_IPV6_SRC_IP_LEN; j++) {
+				if (ipa_flt[i].opt_dp_src_ipv6[j] != ip_v6[j]) {
+					skip = 1;
+					break;
+				}
+			}
+
+			if (skip)
+				continue;
+			dp_dump_opt_dp_pkt(pkt_data, DP_OPT_DP_IPV6_DUMP_SIZE,
+					   cce_match, cce_metadata,
+					   rx_path_tag);
+			DP_STATS_INC(soc, rx.opt_dp_pkts[rx_path_tag], 1);
+		}
+	}
+}
+#endif
+
 QDF_STATUS
 dp_rx_pdev_buffers_alloc(struct dp_pdev *pdev)
 {
@@ -3920,7 +4082,7 @@ dp_rx_set_req_buff_descs(struct cdp_soc_t *cdp_soc,
 
 	dp_rx_page_pool_resize(soc, pdev_id, req_rx_buff_descs);
 
-	dp_info("Req RX buffer descriptors set to %u", req_rx_buff_descs);
+	dp_info("Req RX buffer descriptors set to %llu", req_rx_buff_descs);
 	return QDF_STATUS_SUCCESS;
 }
 

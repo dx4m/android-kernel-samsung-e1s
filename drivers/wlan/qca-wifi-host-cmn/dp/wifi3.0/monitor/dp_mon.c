@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -57,6 +57,34 @@
 #define DP_UNDECODED_ERR_LENGTH (MAX_STRING_LEN_PER_FIELD * CDP_PHYRX_ERR_MAX)
 #endif
 
+#ifdef DP_TX_MON_BUF_RING_HISTORY
+void
+dp_tx_mon_buf_ring_record_entry(struct dp_soc *soc,
+				hal_ring_handle_t hal_ring_hdl,
+				uint32_t num_req, uint32_t num_refill)
+{
+	struct dp_tx_mon_buf_info_record *record;
+	uint32_t idx;
+	uint32_t tp;
+	uint32_t hp;
+
+	if (qdf_unlikely(!soc->tx_mon_buf_ring_history))
+		return;
+
+	idx = dp_history_get_next_index(&soc->tx_mon_buf_ring_history->index,
+					DP_TX_MON_BUF_HIST_MAX);
+
+	record = &soc->tx_mon_buf_ring_history->entry[idx];
+
+	hal_get_sw_hptp(soc->hal_soc, hal_ring_hdl, &tp, &hp);
+	record->timestamp = qdf_get_log_timestamp();
+	record->num_req = num_req;
+	record->num_refill = num_refill;
+	record->hp = hp;
+	record->tp = tp;
+}
+#endif
+
 #ifdef QCA_MCOPY_SUPPORT
 static inline void
 dp_pdev_disable_mcopy_code(struct dp_pdev *pdev)
@@ -67,6 +95,7 @@ dp_pdev_disable_mcopy_code(struct dp_pdev *pdev)
 
 	mon_pdev->mcopy_mode = M_COPY_DISABLED;
 	mon_mac->mvdev = NULL;
+	mon_mac->vdev_id = DP_INVALID_VDEV_ID;
 }
 
 static inline void
@@ -305,6 +334,7 @@ QDF_STATUS dp_reset_monitor_mode_unlock(struct cdp_soc_t *soc_hdl,
 	for (mac_id = 0; mac_id < num_dst_rings; mac_id++) {
 		mon_mac = dp_get_mon_mac(pdev, mac_id);
 		mon_mac->mvdev = NULL;
+		mon_mac->vdev_id = DP_INVALID_VDEV_ID;
 	}
 
 	mon_pdev->monitor_configured = false;
@@ -531,7 +561,7 @@ QDF_STATUS dp_vdev_set_monitor_mode(struct cdp_soc_t *dp_soc,
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 	struct dp_mon_pdev *mon_pdev;
 	struct cdp_mon_ops *cdp_ops;
-	uint8_t mac_id = 0;
+	int8_t mac_id = MAX_NUM_LMAC_HW - 1;
 	struct dp_mon_mac *mon_mac;
 
 	if (!vdev)
@@ -544,8 +574,18 @@ QDF_STATUS dp_vdev_set_monitor_mode(struct cdp_soc_t *dp_soc,
 	}
 
 	mon_pdev = pdev->monitor_pdev;
-	mon_mac = dp_get_mon_mac(pdev, mac_id);
+
+	/* Clear chan_num of all mon_mac and leave mac_id to 0
+	 * to make sure mon_mac is always the first one
+	 */
+	while (mac_id >= 0) {
+		mon_mac = dp_get_mon_mac(pdev, mac_id);
+		mon_mac->mon_chan_num = INVALID_MON_CHAN_NUM;
+		mac_id--;
+	}
+
 	mon_mac->mvdev = vdev;
+	mon_mac->vdev_id = vdev->vdev_id;
 
 	QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_WARN,
 		  "pdev=%pK, pdev_id=%d, soc=%pK vdev=%pK\n",
@@ -596,13 +636,18 @@ QDF_STATUS dp_vdev_set_monitor_mode(struct cdp_soc_t *dp_soc,
 	if (cdp_ops  && cdp_ops->soc_config_full_mon_mode)
 		cdp_ops->soc_config_full_mon_mode((struct cdp_pdev *)pdev,
 						  DP_FULL_MON_ENABLE);
-	dp_mon_filter_setup_mon_mode(pdev);
-	status = dp_mon_filter_update(pdev);
+
+	if (!dp_mon_mode_local_pkt_capture(soc)) {
+		dp_mon_filter_setup_mon_mode(pdev);
+		status = dp_mon_filter_update(pdev);
+	}
+
 	if (status != QDF_STATUS_SUCCESS) {
 		dp_cdp_err("%pK: Failed to reset monitor filters", soc);
 		dp_mon_filter_reset_mon_mode(pdev);
 		mon_pdev->monitor_configured = false;
 		mon_mac->mvdev = NULL;
+		mon_mac->vdev_id = DP_INVALID_VDEV_ID;
 	}
 
 fail:
@@ -3645,6 +3690,9 @@ dp_process_ppdu_stats_common_tlv(struct dp_pdev *pdev,
 	ppdu_desc->htt_seq_type =
 			HTT_PPDU_STATS_COMMON_TLV_PPDU_SEQ_TYPE_GET(*tag_buf);
 
+	tag_buf = start_tag_buf + HTT_GET_STATS_CMN_INDEX(CHAIN_MASK);
+	ppdu_desc->chain_mask = *tag_buf;
+
 	frame_ctrl = ppdu_desc->frame_ctrl;
 
 	ppdu_desc->bar_ppdu_id = ppdu_info->ppdu_id;
@@ -3782,6 +3830,8 @@ static void dp_process_ppdu_stats_user_common_tlv(
 	struct dp_peer *peer;
 	struct dp_vdev *vdev;
 	uint32_t tlv_type = HTT_STATS_TLV_TAG_GET(*tag_buf);
+	htt_ppdu_stats_user_common_tlv *start_tag_buf =
+				(htt_ppdu_stats_user_common_tlv *)tag_buf;
 
 	ppdu_desc =
 		(struct cdp_tx_completion_ppdu *)qdf_nbuf_data(ppdu_info->nbuf);
@@ -3874,7 +3924,12 @@ static void dp_process_ppdu_stats_user_common_tlv(
 		dp_peer_unref_delete(peer, DP_MOD_ID_TX_PPDU_STATS);
 	}
 
-	tag_buf += 10;
+	tag_buf += 5;
+	ppdu_user_desc->tx_pwr_multiplier =
+		HTT_PPDU_STATS_USER_COMMON_TLV_TX_PWR_MULTIPLIER_GET(*tag_buf);
+	ppdu_user_desc->tx_pwr =
+		HTT_PPDU_STATS_USER_COMMON_TLV_TX_PWR_GET(start_tag_buf, 0);
+	tag_buf += 5;
 	ppdu_user_desc->msduq_bitmap = *tag_buf;
 }
 
@@ -5759,6 +5814,7 @@ QDF_STATUS dp_mon_soc_cfg_init(struct dp_soc *soc)
 	case TARGET_TYPE_WCN6450:
 	case TARGET_TYPE_WCN7750:
 	case TARGET_TYPE_QCC2072:
+	case TARGET_TYPE_FIG:
 		/* do nothing */
 		break;
 	case TARGET_TYPE_QCA8074:
@@ -5835,6 +5891,7 @@ static void dp_mon_pdev_per_target_config(struct dp_pdev *pdev)
 	case TARGET_TYPE_PEACH:
 	case TARGET_TYPE_WCN7750:
 	case TARGET_TYPE_QCC2072:
+	case TARGET_TYPE_FIG:
 	default:
 		mon_pdev->is_tlv_hdr_64_bit = false;
 		mon_pdev->tlv_hdr_size = HAL_RX_TLV32_HDR_SIZE;
@@ -6200,6 +6257,7 @@ dp_ch_band_lmac_id_mapping_init(struct dp_pdev *pdev)
 	case TARGET_TYPE_KIWI:
 	case TARGET_TYPE_MANGO:
 	case TARGET_TYPE_PEACH:
+	case TARGET_TYPE_FIG:
 		pdev->ch_band_lmac_id_mapping[REG_BAND_2G] = DP_MAC0_LMAC_ID;
 		pdev->ch_band_lmac_id_mapping[REG_BAND_5G] = DP_MAC0_LMAC_ID;
 		pdev->ch_band_lmac_id_mapping[REG_BAND_6G] = DP_MAC0_LMAC_ID;
@@ -6464,8 +6522,10 @@ QDF_STATUS dp_mon_vdev_detach(struct dp_vdev *vdev)
 		/* set mvdev to NULL only if detach is called for
 		 * monitor/special vap
 		 */
-		if (mon_mac->mvdev == vdev)
+		if (mon_mac->mvdev == vdev) {
 			mon_mac->mvdev = NULL;
+			mon_mac->vdev_id = DP_INVALID_VDEV_ID;
+		}
 	}
 
 	if (mon_ops->mon_lite_mon_vdev_delete)
@@ -6805,6 +6865,7 @@ void dp_mon_ops_register(struct dp_soc *soc)
 	case TARGET_TYPE_WCN6450:
 	case TARGET_TYPE_WCN7750:
 	case TARGET_TYPE_QCC2072:
+	case TARGET_TYPE_FIG:
 		dp_mon_ops_register_1_0(mon_soc);
 		dp_mon_ops_register_cmn_2_0(mon_soc);
 		dp_mon_ops_register_tx_2_0(mon_soc);
@@ -6874,6 +6935,7 @@ void dp_mon_cdp_ops_register(struct dp_soc *soc)
 	case TARGET_TYPE_WCN6450:
 	case TARGET_TYPE_WCN7750:
 	case TARGET_TYPE_QCC2072:
+	case TARGET_TYPE_FIG:
 		dp_mon_cdp_ops_register_1_0(ops);
 #if defined(WLAN_CFR_ENABLE) && defined(WLAN_ENH_CFR_ENABLE)
 		dp_cfr_filter_register_1_0(ops);
@@ -7233,13 +7295,12 @@ QDF_STATUS dp_mon_soc_attach(struct dp_soc *soc)
 		return QDF_STATUS_E_FAILURE;
 	}
 
-	if (soc->arch_ops.txrx_get_mon_context_size) {
+	if (soc->arch_ops.txrx_get_mon_context_size)
 		soc_context_size = soc->arch_ops.txrx_get_mon_context_size(DP_CONTEXT_TYPE_MON_SOC);
-		mon_soc = dp_context_alloc_mem(soc, DP_MON_SOC_TYPE,
-					       soc_context_size);
-	} else {
-		mon_soc = (struct dp_mon_soc *)qdf_mem_malloc(sizeof(*mon_soc));
-	}
+	else
+		soc_context_size = sizeof(*mon_soc);
+
+	mon_soc = dp_context_alloc_mem(soc, DP_MON_SOC_TYPE, soc_context_size);
 	if (!mon_soc) {
 		dp_mon_err("%pK: mem allocation failed", soc);
 		return QDF_STATUS_E_NOMEM;
@@ -7269,7 +7330,7 @@ QDF_STATUS dp_mon_soc_detach(struct dp_soc *soc)
 	dp_mon_cdp_ops_deregister(soc);
 	dp_monitor_soc_detach(soc);
 	soc->monitor_soc = NULL;
-	qdf_mem_free(mon_soc);
+	dp_context_free_mem(soc, DP_MON_SOC_TYPE, mon_soc);
 	return QDF_STATUS_SUCCESS;
 }
 

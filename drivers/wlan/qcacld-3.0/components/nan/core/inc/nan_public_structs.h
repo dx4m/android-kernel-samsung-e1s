@@ -36,6 +36,10 @@
 struct wlan_objmgr_psoc;
 struct wlan_objmgr_vdev;
 
+#ifdef NDP_TX_BW_FLOW_CTRL
+enum phy_ch_width;
+#endif
+
 #define IFACE_NAME_SIZE 64
 #define NDP_QOS_INFO_LEN 255
 #define NDP_APP_INFO_LEN 255
@@ -59,6 +63,8 @@ struct wlan_objmgr_vdev;
 #define NAN_5GHZ_SOCIAL_CH_149_FREQ 5745
 #define NAN_5GHZ_SOCIAL_CH_44_FREQ 5220
 #define NAN_2GHZ_SOCIAL_CH_FREQ 2437
+
+#define NAN_PARING_BIT 1
 
 /**
  * enum nan_disable_req_type - NAN disable request type
@@ -116,6 +122,7 @@ enum nan_pasn_msg_type {
  * @NDP_SCHEDULE_UPDATE: ndp schedule update
  * @NDP_END_ALL: end all NDPs request
  * @NDP_HOST_UPDATE: update host about ndp status
+ * @NDP_UPDATE_CONFIG: ndp update config
  */
 enum nan_datapath_msg_type {
 	NAN_DATAPATH_INF_CREATE_REQ  = 0,
@@ -136,6 +143,7 @@ enum nan_datapath_msg_type {
 	NDP_SCHEDULE_UPDATE          = 15,
 	NDP_END_ALL                  = 16,
 	NDP_HOST_UPDATE              = 17,
+	NDP_UPDATE_CONFIG            = 18,
 };
 
 /**
@@ -548,6 +556,21 @@ struct nan_datapath_end_all_ndps {
 };
 
 /**
+ * struct nan_datapath_update_config - Datapath request to update config
+ * @vdev: pointer to vdev object
+ * @ndp_instance_id: locally created NDP instance ID
+ * @latency_ms: latency in ms
+ * @tput_mbps: throughput
+ */
+
+struct nan_datapath_update_config {
+	struct wlan_objmgr_vdev *vdev;
+	uint32_t ndp_instance_id;
+	uint32_t latency_ms;
+	uint32_t tput_mbps;
+};
+
+/**
  * enum nan_event_id_types - NAN event ID types
  * @nan_event_id_error_rsp: NAN event indicating error
  * @nan_event_id_enable_rsp: NAN Enable Response event ID
@@ -893,6 +916,7 @@ struct nan_pasn_peer_ops {
  * @nan_sr_concurrency_update: Callback to handle nan SR(Spatial Reuse)
  * @pasn_peer_ops: structure contains the callbacks for pasn peer
  * concurrency
+ * @ndp_update_peer_bw: HDD callback to update peer bandwidth
  */
 struct nan_callbacks {
 	/* callback to os_if layer from umac */
@@ -924,6 +948,10 @@ struct nan_callbacks {
 	void (*nan_sr_concurrency_update)(struct nan_event_params *nan_evt);
 #endif
 	struct nan_pasn_peer_ops pasn_peer_ops;
+#ifdef NDP_TX_BW_FLOW_CTRL
+	void (*ndp_update_peer_bw)(uint8_t, struct qdf_mac_addr *,
+				   enum phy_ch_width);
+#endif
 };
 
 /**

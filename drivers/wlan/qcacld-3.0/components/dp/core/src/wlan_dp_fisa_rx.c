@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -251,7 +251,7 @@ void dp_fisa_calc_flow_stats_avg(struct wlan_dp_psoc_context *dp_ctx)
 		if ((flow_init_time_ns < LONG_LIVED_FLOW_TIME_THRESH) ||
 		    (last_pkt_rcvd_time_ns > ACTIVE_FLOW_TIME_THRESH)) {
 			sw_ft_entry->elig_for_balance = false;
-			sw_ft_entry->num_pkts = sw_ft_entry->num_pkts_prev;
+			sw_ft_entry->num_pkts_prev = sw_ft_entry->num_pkts;
 			sw_ft_entry->last_avg_cal_time = cur_time_ns;
 			continue;
 		}
@@ -753,7 +753,6 @@ wlan_dp_fisa_get_flow_hash(struct wlan_dp_psoc_context *dp_ctx,
 	struct flow_info flow_tuple = {0};
 
 	wlan_dp_stc_populate_flow_tuple(&flow_tuple, flow_tuple_info);
-
 	return wlan_dp_get_flow_hash(dp_ctx, &flow_tuple);
 }
 #else
@@ -993,17 +992,20 @@ dp_rx_fisa_restore_pkt_hist(struct dp_fisa_rx_sw_ft *ft_entry,
  * @fisa_hdl: handle to FISA context
  * @elem: details of the flow which is being added
  * @hashed_flow_idx: hashed flow idx of the deleting flow
+ * @flow_evict_success_code: success code of evicting flow
  *
  * Return: None
  */
 static void
 dp_fisa_rx_delete_flow(struct dp_rx_fst *fisa_hdl,
 		       struct dp_fisa_rx_fst_update_elem *elem,
-		       uint32_t hashed_flow_idx)
+		       uint32_t hashed_flow_idx,
+		       uint8_t flow_evict_success_code)
 {
 	struct wlan_dp_psoc_context *dp_ctx = fisa_hdl->dp_ctx;
 	struct dp_fisa_rx_sw_ft *sw_ft_entry;
 	struct fisa_pkt_hist pkt_hist;
+	struct flow_info flow_tuple = {0};
 	u8 reo_id;
 
 	sw_ft_entry = &(((struct dp_fisa_rx_sw_ft *)
@@ -1017,7 +1019,8 @@ dp_fisa_rx_delete_flow(struct dp_rx_fst *fisa_hdl,
 
 	dp_rx_fisa_save_pkt_hist(sw_ft_entry, &pkt_hist);
 	wlan_dp_stc_rx_flow_retire_ind(dp_ctx, sw_ft_entry->classified,
-				       sw_ft_entry->c_flow_id);
+				       sw_ft_entry->c_flow_id,
+				       flow_evict_success_code);
 	/* Clear the sw_ft_entry */
 	qdf_mem_zero(sw_ft_entry, sizeof(*sw_ft_entry));
 	dp_rx_fisa_restore_pkt_hist(sw_ft_entry, &pkt_hist);
@@ -1046,10 +1049,10 @@ dp_fisa_rx_delete_flow(struct dp_rx_fst *fisa_hdl,
 	sw_ft_entry->reo_dest_indication = elem->reo_dest_indication;
 	qdf_mem_copy(&sw_ft_entry->rx_flow_tuple_info, &elem->flow_tuple_info,
 		     sizeof(struct cdp_rx_flow_tuple_info));
-	sw_ft_entry->flow_tuple_hash =
-		wlan_dp_fisa_get_flow_hash(fisa_hdl->dp_ctx,
-					   &sw_ft_entry->rx_flow_tuple_info);
-
+	wlan_dp_stc_populate_flow_tuple(&flow_tuple,
+					&sw_ft_entry->rx_flow_tuple_info);
+	sw_ft_entry->flow_tuple_hash = wlan_dp_get_flow_hash(dp_ctx,
+							     &flow_tuple);
 	sw_ft_entry->is_flow_tcp = elem->is_tcp_flow;
 	sw_ft_entry->is_flow_udp = elem->is_udp_flow;
 	sw_ft_entry->peer_id = elem->peer_id;
@@ -1058,8 +1061,8 @@ dp_fisa_rx_delete_flow(struct dp_rx_fst *fisa_hdl,
 
 	fisa_hdl->add_flow_count++;
 	fisa_hdl->del_flow_count++;
-	wlan_dp_indicate_rx_flow_add(fisa_hdl->dp_ctx);
-
+	wlan_dp_indicate_flow_add(fisa_hdl->dp_ctx, WLAN_DP_FLOW_DIR_RX,
+				  &flow_tuple, sw_ft_entry->flow_id);
 	dp_rx_fisa_release_ft_lock(fisa_hdl, reo_id);
 }
 
@@ -1097,7 +1100,8 @@ static void dp_fisa_rx_fst_del(struct dp_rx_fst *fisa_hdl,
 	hashed_flow_idx = flow_hash & fisa_hdl->hash_mask;
 
 	qdf_spin_unlock_bh(&fisa_hdl->dp_rx_fst_lock);
-	dp_fisa_rx_delete_flow(fisa_hdl, NULL, hashed_flow_idx);
+	dp_fisa_rx_delete_flow(fisa_hdl, NULL, hashed_flow_idx,
+			       DP_EVICT_SUCCESS_CODE_3);
 	qdf_spin_lock_bh(&fisa_hdl->dp_rx_fst_lock);
 
 	if (fisa_hdl->fse_cache_flush_allow &&
@@ -1109,6 +1113,50 @@ static void dp_fisa_rx_fst_del(struct dp_rx_fst *fisa_hdl,
 				FSE_CACHE_FLUSH_TIME_OUT);
 	}
 }
+
+#ifdef WLAN_DP_FEATURE_STC
+#define FISA_FT_ENTRY_CLASSIFICATION_END_NS (40 * QDF_NSEC_PER_SEC)
+#define FISA_FT_ENTRY_LONG_LIVE_MIN_NS  (3 * QDF_NSEC_PER_SEC)
+#define FISA_FT_ENTRY_AGING_PKT_CNT 10
+
+/**
+ * dp_fisa_flow_evict_check() - Check if flow is eligible for eviction
+ * @sw_ft_entry: SW flow table entry
+ *
+ * Return: True if its been more than 1second since the flow was last accessed.
+ *         False if it is selected to sampling or it is active in past second.
+ */
+static inline uint8_t
+dp_fisa_flow_evict_check(struct dp_fisa_rx_sw_ft *sw_ft_entry)
+{
+	uint64_t sw_timestamp = qdf_sched_clock();
+
+	if ((sw_timestamp - sw_ft_entry->last_accessed_ts) >
+	    FISA_FT_ENTRY_LONG_LIVE_MIN_NS)
+		return DP_EVICT_SUCCESS_CODE_1;
+
+	if (((sw_timestamp - sw_ft_entry->flow_init_ts) >
+	     FISA_FT_ENTRY_LONG_LIVE_MIN_NS) &&
+	    sw_ft_entry->num_pkts < FISA_FT_ENTRY_AGING_PKT_CNT)
+		return DP_EVICT_SUCCESS_CODE_2;
+
+	return DP_EVICT_DENIED;
+}
+#else
+#define FISA_FT_ENTRY_LAST_ACTIVE_NS 1000000000
+
+static inline bool
+dp_fisa_flow_evict_check(struct dp_fisa_rx_sw_ft *sw_ft_entry)
+{
+	uint64_t sw_timestamp = qdf_sched_clock();
+
+	if ((sw_timestamp - sw_ft_entry->last_accessed_ts) >
+	    FISA_FT_ENTRY_LAST_ACTIVE_NS)
+		return true;
+
+	return false;
+}
+#endif
 
 /**
  * dp_fisa_rx_fst_update() - Core logic which helps in Addition/Deletion
@@ -1127,6 +1175,7 @@ static void dp_fisa_rx_fst_update(struct dp_rx_fst *fisa_hdl,
 	struct dp_fisa_rx_sw_ft *sw_ft_entry;
 	struct wlan_dp_psoc_context *dp_ctx = dp_get_context();
 	struct wlan_dp_psoc_cfg *dp_cfg = &dp_ctx->dp_cfg;
+	struct flow_info flow_tuple = {0};
 	bool is_fst_updated = false;
 	uint32_t hashed_flow_idx;
 	uint32_t flow_hash;
@@ -1134,7 +1183,7 @@ static void dp_fisa_rx_fst_update(struct dp_rx_fst *fisa_hdl,
 	uint32_t lru_ft_entry_idx = 0;
 	uint32_t timestamp;
 	uint32_t reo_dest_indication;
-	uint64_t sw_timestamp;
+	uint64_t cur_ts, last_accessed_ts;
 
 	/* Get the hash from TLV
 	 * FSE FT Toeplitz hash is same Common parser hash available in TLV
@@ -1155,6 +1204,13 @@ static void dp_fisa_rx_fst_update(struct dp_rx_fst *fisa_hdl,
 		sw_ft_entry = &(((struct dp_fisa_rx_sw_ft *)
 					fisa_hdl->base)[hashed_flow_idx]);
 		if (!sw_ft_entry->is_populated) {
+			/* Add locking to prevent race condition between FISA
+			 * aggregation and update, which can Lead to NULL
+			 * dp_ctx dereference in dp_add_nbuf_to_fisa_flow.
+			 */
+			qdf_spin_unlock_bh(&fisa_hdl->dp_rx_fst_lock);
+			dp_rx_fisa_acquire_ft_lock(fisa_hdl, elem->reo_id);
+
 			/* Add SW FT entry */
 			dp_rx_fisa_update_sw_ft_entry(sw_ft_entry,
 						      flow_hash, elem->vdev,
@@ -1173,11 +1229,13 @@ static void dp_fisa_rx_fst_update(struct dp_rx_fst *fisa_hdl,
 			qdf_mem_copy(&sw_ft_entry->rx_flow_tuple_info,
 				     rx_flow_tuple_info,
 				     sizeof(struct cdp_rx_flow_tuple_info));
+			wlan_dp_stc_populate_flow_tuple(&flow_tuple,
+							&sw_ft_entry->rx_flow_tuple_info);
 			sw_ft_entry->flow_tuple_hash =
-				wlan_dp_fisa_get_flow_hash(fisa_hdl->dp_ctx,
-					&sw_ft_entry->rx_flow_tuple_info);
-
+				wlan_dp_get_flow_hash(dp_ctx, &flow_tuple);
 			sw_ft_entry->flow_init_ts = qdf_sched_clock();
+			sw_ft_entry->last_accessed_ts =
+						sw_ft_entry->flow_init_ts;
 			sw_ft_entry->is_flow_tcp = elem->is_tcp_flow;
 			sw_ft_entry->is_flow_udp = elem->is_udp_flow;
 			sw_ft_entry->peer_id = elem->peer_id;
@@ -1185,21 +1243,52 @@ static void dp_fisa_rx_fst_update(struct dp_rx_fst *fisa_hdl,
 			sw_ft_entry->add_timestamp = qdf_get_log_timestamp();
 
 			is_fst_updated = true;
-			wlan_dp_indicate_rx_flow_add(dp_ctx);
+			dp_rx_fisa_release_ft_lock(fisa_hdl, elem->reo_id);
+			qdf_spin_lock_bh(&fisa_hdl->dp_rx_fst_lock);
+
+			wlan_dp_indicate_flow_add(fisa_hdl->dp_ctx,
+						  WLAN_DP_FLOW_DIR_RX,
+						  &flow_tuple,
+						  sw_ft_entry->flow_id);
 			fisa_hdl->add_flow_count++;
 			break;
 		}
 		/* else */
+
+		/*
+		 * For packets belonging to a flow (which just got added to FISA
+		 * table), the flow_idx_valid=0, since they passed through FSE
+		 * before the HW table update.
+		 * For such packets, is_same_flow has already been checked
+		 * against entry at hashed_flow_idx before queuing the work,
+		 * but if the entry was added at skid the flow tuple check is
+		 * not done. Hence do the flow tuple check here before
+		 * consuming another entry.
+		 */
+		if (is_same_flow(&sw_ft_entry->rx_flow_tuple_info,
+				 rx_flow_tuple_info))
+			break;
+
 		/* hash collision move to the next FT entry */
 		dp_fisa_debug("Hash collision %d",
 			      fisa_hdl->hash_collision_cnt);
 		fisa_hdl->hash_collision_cnt++;
 
-		timestamp = dp_fisa_rx_get_hw_ft_timestamp(fisa_hdl,
-							   hashed_flow_idx);
-		if (timestamp < lru_ft_entry_time) {
-			lru_ft_entry_time = timestamp;
-			lru_ft_entry_idx = hashed_flow_idx;
+		last_accessed_ts = sw_ft_entry->last_accessed_ts;
+		cur_ts = qdf_sched_clock();
+		if (cur_ts > last_accessed_ts &&
+		    dp_stc_is_remove_flow_allowed(
+					sw_ft_entry->classified,
+					sw_ft_entry->selected_to_sample,
+					sw_ft_entry->inactivity_timeout,
+					last_accessed_ts, qdf_sched_clock())) {
+			timestamp = dp_fisa_rx_get_hw_ft_timestamp(
+							fisa_hdl,
+							hashed_flow_idx);
+			if (timestamp < lru_ft_entry_time) {
+				lru_ft_entry_time = timestamp;
+				lru_ft_entry_idx = hashed_flow_idx;
+			}
 		}
 		skid_count++;
 		hashed_flow_idx++;
@@ -1212,18 +1301,20 @@ static void dp_fisa_rx_fst_update(struct dp_rx_fst *fisa_hdl,
 	 * Remove LRU flow from SW FT
 	 */
 	if ((skid_count > max_skid_length) &&
+	    lru_ft_entry_time != 0xffffffff &&
 	    wlan_dp_cfg_is_rx_fisa_lru_del_enabled(dp_cfg)) {
+		uint8_t flow_evict_success_code;
 		dp_fisa_debug("Max skid length reached flow cannot be added, evict existing flow");
 
 		sw_ft_entry = &(((struct dp_fisa_rx_sw_ft *)
 				fisa_hdl->base)[lru_ft_entry_idx]);
-		sw_timestamp = qdf_get_log_timestamp();
 
-		if (qdf_log_timestamp_to_usecs(sw_timestamp -
-			sw_ft_entry->add_timestamp) >
-			FISA_FT_ENTRY_AGING_US) {
+		flow_evict_success_code =
+				dp_fisa_flow_evict_check(sw_ft_entry);
+		if (flow_evict_success_code) {
 			qdf_spin_unlock_bh(&fisa_hdl->dp_rx_fst_lock);
-			dp_fisa_rx_delete_flow(fisa_hdl, elem, lru_ft_entry_idx);
+			dp_fisa_rx_delete_flow(fisa_hdl, elem, lru_ft_entry_idx,
+					       flow_evict_success_code);
 			qdf_spin_lock_bh(&fisa_hdl->dp_rx_fst_lock);
 			is_fst_updated = true;
 		} else {
@@ -1244,6 +1335,25 @@ static void dp_fisa_rx_fst_update(struct dp_rx_fst *fisa_hdl,
 		qdf_timer_start(&fisa_hdl->fse_cache_flush_timer,
 				FSE_CACHE_FLUSH_TIME_OUT);
 	}
+}
+
+static void _dp_fisa_rx_fst_inv_peer_id(struct dp_rx_fst *fisa_hdl,
+					struct dp_fisa_rx_fst_update_elem *elem)
+{
+	struct dp_fisa_rx_sw_ft *sw_ft_entry;
+	uint16_t peer_id = elem->peer_id;
+	uint16_t i, count = 0;
+
+	sw_ft_entry = (struct dp_fisa_rx_sw_ft *)fisa_hdl->base;
+	for (i = 0; i < fisa_hdl->max_entries; i++) {
+		if (sw_ft_entry[i].is_populated &&
+		    sw_ft_entry[i].peer_id == peer_id) {
+			sw_ft_entry[i].peer_id = 0xFFFF;
+			count++;
+		}
+	}
+
+	dp_info("Invalidated %d entries for peer %hu", count, peer_id);
 }
 
 /**
@@ -1276,6 +1386,15 @@ void dp_fisa_rx_fst_update_work(void *arg)
 	while (qdf_list_peek_front(&fisa_hdl->fst_update_list, &node) ==
 	       QDF_STATUS_SUCCESS) {
 		elem = (struct dp_fisa_rx_fst_update_elem *)node;
+		if (elem->action_code == DP_FT_INV_PEER_ID) {
+			_dp_fisa_rx_fst_inv_peer_id(fisa_hdl,
+						    elem);
+			qdf_list_remove_front(&fisa_hdl->fst_update_list,
+					      &node);
+			qdf_mem_free(elem);
+			continue;
+		}
+
 		vdev = dp_vdev_get_ref_by_id(fisa_hdl->soc_hdl,
 					     elem->vdev_id,
 					     DP_MOD_ID_RX);
@@ -1577,7 +1696,7 @@ bool dp_rx_is_routed_to_latency_sensitive_reo(uint32_t tlv_reo_dest_ind)
 }
 #endif
 
-#ifdef DP_OFFLOAD_FRAME_WITH_SW_EXCEPTION
+#if defined(DP_OFFLOAD_FRAME_WITH_SW_EXCEPTION)
 /*
  * dp_rx_reo_dest_honor_check() - check if packet reo destination is changed
 				  by FW offload and is valid
@@ -1604,6 +1723,21 @@ dp_rx_reo_dest_honor_check(struct dp_rx_fst *fisa_hdl, qdf_nbuf_t nbuf,
 	 * the original FSE/hash selection, skip FISA.
 	 */
 	return sw_exception ? QDF_STATUS_E_FAILURE : QDF_STATUS_SUCCESS;
+}
+#elif defined(WLAN_SOFTUMAC_SUPPORT)
+static inline QDF_STATUS
+dp_rx_reo_dest_honor_check(struct dp_rx_fst *fisa_hdl, qdf_nbuf_t nbuf,
+			   uint32_t tlv_reo_dest_ind)
+{
+	/* reo_dest_ind_or_sw_excpt in nubf cb is true if the packet is routed
+	 * from the FW offloads, Skip FISA for those packets.
+	 */
+	if (qdf_nbuf_get_rx_reo_dest_ind_or_sw_excpt(nbuf) ||
+	    (fisa_hdl->rx_hash_enabled &&
+	     (tlv_reo_dest_ind < HAL_REO_DEST_IND_START_OFFSET)))
+		return QDF_STATUS_E_FAILURE;
+
+	return QDF_STATUS_SUCCESS;
 }
 #else
 static inline QDF_STATUS
@@ -2237,9 +2371,10 @@ static bool dp_fisa_aggregation_should_stop(
 					   fisa_flow->hal_cumultive_ip_len;
 	uint32_t ip_csum_err = 0;
 	uint32_t tcp_udp_csum_err = 0;
+	uint32_t ip_frag;
 
 	hal_rx_tlv_csum_err_get(fisa_flow->dp_ctx->hal_soc, rx_tlv_hdr,
-				&ip_csum_err, &tcp_udp_csum_err);
+				&ip_csum_err, &tcp_udp_csum_err, &ip_frag);
 
 	hal_rx_get_l3_l4_offsets(fisa_flow->dp_ctx->hal_soc, rx_tlv_hdr,
 				 &l3_hdr_offset, &l4_hdr_offset);
@@ -2485,7 +2620,8 @@ static bool dp_is_nbuf_bypass_fisa(qdf_nbuf_t nbuf, struct dp_vdev *vdev,
 	      vdev->opmode == wlan_op_mode_ap)) ||
 	    qdf_nbuf_is_exc_frame(nbuf) ||
 	    qdf_nbuf_is_ipv4_dhcp_pkt(nbuf) ||
-	    qdf_nbuf_is_da_mcbc(nbuf))
+	    qdf_nbuf_is_da_mcbc(nbuf) ||
+	    qdf_unlikely(vdev->multipass_en))
 		return true;
 
 	return false;
@@ -2648,14 +2784,15 @@ QDF_STATUS dp_fisa_rx(struct wlan_dp_psoc_context *dp_ctx,
 						head_nbuf);
 		if (fisa_flow) {
 			fisa_flow->num_pkts++;
+			fisa_flow->last_accessed_ts = qdf_sched_clock();
+			fisa_flow->peer_id = QDF_NBUF_CB_RX_PEER_ID(head_nbuf);
 			wlan_dp_fisa_nbuf_mark_flow_info(fisa_flow, head_nbuf);
 			dp_fisa_update_flow_balance_stats(fisa_flow, dp_ctx);
 		}
 
 		/* Do not FISA aggregate IPSec packets */
-		if (fisa_flow &&
-		    fisa_flow->rx_flow_tuple_info.is_exception) {
-			fisa_flow->last_accessed_ts = qdf_sched_clock();
+		if ((fisa_flow && fisa_flow->rx_flow_tuple_info.is_exception) ||
+		    !dp_fisa_rx_hdl->is_fisa_aggr_enabled) {
 			dp_rx_fisa_release_ft_lock(dp_fisa_rx_hdl, reo_id);
 			goto pull_nbuf;
 		}

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2019-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -411,6 +411,7 @@ struct fils_discovery_tmpl_params {
  * @cfreq2: centre frequency on secondary
  * @maxpower: max power for channel
  * @minpower: min power for channel
+ * @regpower: real power for channel
  * @maxregpower: Max regulatory power
  * @antennamax: Max antenna
  * @reg_class_id: Regulatory class id.
@@ -435,6 +436,7 @@ struct mlme_channel_param {
 	int8_t   maxpower;
 	int8_t   minpower;
 	int8_t   maxregpower;
+	int8_t   regpower;
 	uint8_t  antennamax;
 	uint8_t  reg_class_id;
 #ifdef WLAN_FEATURE_11BE
@@ -643,6 +645,8 @@ struct vdev_scan_nac_rssi_params {
  * @emlsr_support: indicate non AP MLD STA supports eMLSR mode
  * @mlo_link_add: Dynamic link addition
  * @is_bridge_vdev: Indicate the vdev is a bridge vdev
+ * @mlo_ieee_link_id_valid: Indicate the link id is valid
+ * @start_as_active: indicate link should be started in active status
  * @rsvd: reserved bits
  */
 struct mlo_vdev_start_flags {
@@ -652,7 +656,9 @@ struct mlo_vdev_start_flags {
 		 emlsr_support:1,
 		 mlo_link_add:1,
 		 is_bridge_vdev:1,
-		 rsvd:26;
+		 mlo_ieee_link_id_valid:1,
+		 start_as_active:1,
+		 rsvd:24;
 };
 
 /**
@@ -706,6 +712,7 @@ struct mlo_vdev_start_partner_links {
  * @mbssid_flags: MBSSID flags to FW
  * @vdevid_trans: Tx VDEV ID
  * @mlo_flags: Flags for multi-link operation
+ * @link_id: link id
  * @mlo_partner: Partner links for multi-link operation
  * @mbssid_multi_group_flag: Flag to identify multi group mbssid support
  * @mbssid_multi_group_id: Group id of current vdev
@@ -737,6 +744,9 @@ struct vdev_start_params {
 	uint8_t vdevid_trans;
 #ifdef WLAN_FEATURE_11BE_MLO
 	struct mlo_vdev_start_flags mlo_flags;
+#ifdef WLAN_FEATURE_MULTI_LINK_SAP
+	uint32_t link_id;
+#endif
 	struct mlo_vdev_start_partner_links mlo_partner;
 #endif
 	uint8_t mbssid_multi_group_flag;
@@ -867,6 +877,7 @@ struct vdev_set_mu_snif_param {
  * @vdevid_trans: id of transmitting vdev for MBSS IE
  * @special_vdev_mode: indicates special vdev mode
  * @mlo_mac: Multilink Operation MAC address
+ * @wfd_mode: WFD mode
  */
 struct vdev_create_params {
 	uint8_t vdev_id;
@@ -883,6 +894,10 @@ struct vdev_create_params {
 #ifdef WLAN_FEATURE_11BE_MLO
 	uint8_t mlo_mac[QDF_MAC_ADDR_SIZE];
 #endif
+#ifdef FEATURE_WLAN_SUPPORT_P2P_R2
+	uint32_t wfd_mode;
+#endif
+
 };
 
 /**

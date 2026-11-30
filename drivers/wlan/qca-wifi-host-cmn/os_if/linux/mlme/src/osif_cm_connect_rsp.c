@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2015, 2020-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -37,7 +37,6 @@
 #include <wlan_mlo_mgr_link_switch.h>
 #include "wlan_crypto_global_api.h"
 
-#ifdef CONN_MGR_ADV_FEATURE
 void osif_cm_get_assoc_req_ie_data(struct element_info *assoc_req,
 				   size_t *ie_data_len,
 				   const uint8_t **ie_data_ptr)
@@ -50,19 +49,6 @@ void osif_cm_get_assoc_req_ie_data(struct element_info *assoc_req,
 	*ie_data_len = assoc_req->len - WLAN_ASSOC_REQ_IES_OFFSET;
 	*ie_data_ptr = assoc_req->ptr + WLAN_ASSOC_REQ_IES_OFFSET;
 }
-#else
-void osif_cm_get_assoc_req_ie_data(struct element_info *assoc_req,
-				   size_t *ie_data_len,
-				   const uint8_t **ie_data_ptr)
-{
-	/* Validate IE and length */
-	if (!assoc_req->len || !assoc_req->ptr)
-		return;
-
-	*ie_data_len = assoc_req->len;
-	*ie_data_ptr = assoc_req->ptr;
-}
-#endif
 
 void osif_cm_get_assoc_rsp_ie_data(struct element_info *assoc_rsp,
 				   size_t *ie_data_len,
@@ -166,6 +152,55 @@ osif_convert_timeout_reason(enum wlan_cm_connect_fail_reason reason)
 		return NL80211_TIMEOUT_UNSPECIFIED;
 	}
 }
+
+#if defined(WLAN_FEATURE_11BE_MLO) &&  \
+	defined(WLAN_FEATURE_11BE_MLO_ADV_FEATURE)
+/**
+ * osif_update_link_add_partner_links() - Update added links to
+ * hdd link info
+ * @vdev: vdev object
+ * @rsp: connect response
+ *
+ * This function is used to update added links to hdd link info
+ *
+ * Return: void
+ */
+static void
+osif_update_link_add_partner_links(struct wlan_objmgr_vdev *vdev,
+				   struct wlan_cm_connect_resp *rsp)
+{
+	struct mlo_link_info *rsp_partner_info;
+	uint8_t link_id = 0, num_links;
+	int i;
+	struct mlo_link_info *link_info;
+
+	num_links = rsp->ml_parnter_info.num_partner_links;
+	link_id = wlan_vdev_get_link_id(vdev);
+	osif_debug("link_add id %d vdev %d, num_links %d", link_id,
+		   wlan_vdev_get_id(vdev), num_links);
+	mlo_mgr_osif_update_connect_info(vdev, link_id);
+
+	for (i = 0 ; i < num_links; i++) {
+		rsp_partner_info = &rsp->ml_parnter_info.partner_link_info[i];
+		link_id = rsp_partner_info->link_id;
+
+		link_info = mlo_mgr_get_ap_link_by_link_id(vdev->mlo_dev_ctx,
+							   link_id);
+		if (!link_info) {
+			osif_debug("no found link info for %d", link_id);
+			continue;
+		}
+		osif_debug("partner link_add id %d ", link_id);
+		mlo_mgr_osif_update_connect_info(vdev, link_id);
+	}
+}
+#else
+static void
+osif_update_link_add_partner_links(struct wlan_objmgr_vdev *vdev,
+				   struct wlan_cm_connect_resp *rsp)
+{
+}
+#endif
 
 #if defined CFG80211_CONNECT_BSS || \
 	(LINUX_VERSION_CODE >= KERNEL_VERSION(4, 7, 0))
@@ -443,7 +478,7 @@ osif_get_link_id_from_assoc_ml_ie(struct mlo_link_info *rsp_link_info,
 }
 
 #ifdef ENABLE_CFG80211_BACKPORTS_MLO
-static struct wiphy *osif_get_wiphy_from_vdev(struct wlan_objmgr_vdev *vdev)
+struct wiphy *osif_get_wiphy_from_vdev(struct wlan_objmgr_vdev *vdev)
 {
 	struct wlan_objmgr_pdev *pdev;
 	struct pdev_osif_priv *pdev_ospriv;
@@ -458,7 +493,7 @@ static struct wiphy *osif_get_wiphy_from_vdev(struct wlan_objmgr_vdev *vdev)
 	return pdev_ospriv->wiphy;
 }
 #else
-static struct wiphy *osif_get_wiphy_from_vdev(struct wlan_objmgr_vdev *vdev)
+struct wiphy *osif_get_wiphy_from_vdev(struct wlan_objmgr_vdev *vdev)
 {
 	struct vdev_osif_priv *osif_priv;
 
@@ -608,6 +643,8 @@ osif_populate_partner_links_mlo_params(struct wlan_objmgr_vdev *vdev,
 							rsp_partner_info->link_addr.bytes,
 							rsp_partner_info->link_status_code,
 							bss);
+
+		mlo_mlme_set_ieee_link_id(link_vdev);
 release_ref:
 		wlan_objmgr_vdev_release_ref(link_vdev, WLAN_OSIF_CM_ID);
 	}
@@ -639,6 +676,9 @@ static void osif_fill_connect_resp_mlo_params(struct wlan_objmgr_vdev *vdev,
 						rsp->bssid.bytes,
 						rsp->status_code,
 						bss);
+
+	mlo_mlme_set_ieee_link_id(vdev);
+
 	osif_populate_partner_links_mlo_params(vdev, rsp, conn_rsp_params);
 	osif_debug("Vdev %d, Num partner links %d, valid mask 0x%x Assoc link %u",
 		   rsp->vdev_id, rsp->ml_parnter_info.num_partner_links,
@@ -1149,15 +1189,12 @@ static inline int osif_update_connect_results(struct net_device *dev,
 }
 #endif /* CFG80211_CONNECT_DONE */
 
-#ifdef WLAN_FEATURE_11BE_MLO
-#ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
-static void osif_indcate_connect_results(struct wlan_objmgr_vdev *vdev,
-					 struct vdev_osif_priv *osif_priv,
-					 struct wlan_cm_connect_resp *rsp)
+static struct cfg80211_bss *osif_cm_get_connected_bss(
+			struct vdev_osif_priv *osif_priv,
+			struct wlan_cm_connect_resp *rsp)
 {
-	struct cfg80211_bss *bss = NULL;
 	struct ieee80211_channel *chan;
-	int32_t akm;
+	struct cfg80211_bss *bss = NULL;
 
 	if (QDF_IS_STATUS_SUCCESS(rsp->connect_status)) {
 		chan = ieee80211_get_channel(osif_priv->wdev->wiphy,
@@ -1166,14 +1203,31 @@ static void osif_indcate_connect_results(struct wlan_objmgr_vdev *vdev,
 					    rsp->bssid.bytes,
 					    rsp->ssid.ssid,
 					    rsp->ssid.length);
+		osif_debug("BSSID: " QDF_MAC_ADDR_FMT " SSID: " QDF_SSID_FMT,
+				   QDF_MAC_ADDR_REF(rsp->bssid.bytes),
+				   QDF_SSID_REF(rsp->ssid.length, rsp->ssid.ssid));
 		if (!bss) {
 			bss = wlan_cfg80211_get_bss(osif_priv->wdev->wiphy,
 						    chan, rsp->bssid.bytes,
 						    NULL, 0);
+			if (!bss)
+				osif_err("Failed to find BSS");
 		}
 	}
+	return bss;
+}
+
+#ifdef WLAN_FEATURE_11BE_MLO
+#ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
+static void osif_indcate_connect_results(struct wlan_objmgr_vdev *vdev,
+					 struct vdev_osif_priv *osif_priv,
+					 struct wlan_cm_connect_resp *rsp)
+{
+	struct cfg80211_bss *bss = NULL;
+	int32_t akm;
 
 	if (!wlan_vdev_mlme_is_mlo_vdev(vdev)) {
+		bss = osif_cm_get_connected_bss(osif_priv, rsp);
 		if (osif_update_connect_results(osif_priv->wdev->netdev, bss,
 						rsp, vdev))
 			osif_connect_bss(osif_priv->wdev->netdev, bss, rsp);
@@ -1182,13 +1236,17 @@ static void osif_indcate_connect_results(struct wlan_objmgr_vdev *vdev,
 
 	akm = wlan_crypto_get_param(vdev, WLAN_CRYPTO_PARAM_KEY_MGMT);
 	if (!wlan_vdev_mlme_is_mlo_link_vdev(vdev)) {
+		bss = osif_cm_get_connected_bss(osif_priv, rsp);
 		if (osif_update_connect_results(
 				osif_priv->wdev->netdev, bss,
 				rsp, vdev))
 			osif_connect_bss(osif_priv->wdev->netdev,
 					 bss, rsp);
+	} else if (wlan_cm_is_link_add_connect_resp(rsp) ||
+		   mlo_mgr_is_link_add_link_switch(vdev)) {
+		osif_update_link_add_partner_links(vdev, rsp);
 	} else if (osif_get_connect_status_code(rsp) == WLAN_STATUS_SUCCESS &&
-		   QDF_HAS_PARAM(akm, WLAN_CRYPTO_KEY_MGMT_OWE)) {
+		   wlan_cm_check_mlo_roam_auth_status(vdev)) {
 		/*
 		 * For OWE roaming, link vdev is disconnected on receiving
 		 * roam synch indication. As part of the disconnect osif link
@@ -1199,7 +1257,6 @@ static void osif_indcate_connect_results(struct wlan_objmgr_vdev *vdev,
 		mlo_mgr_osif_update_connect_info(vdev,
 						 wlan_vdev_get_link_id(vdev));
 	}
-
 }
 #else /* WLAN_FEATURE_11BE_MLO_ADV_FEATURE */
 
@@ -1478,53 +1535,17 @@ static void osif_indcate_connect_results(struct wlan_objmgr_vdev *vdev,
 #endif /* ENABLE_CFG80211_BACKPORTS_MLO */
 #endif /* WLAN_FEATURE_11BE_MLO_ADV_FEATURE */
 #else /* WLAN_FEATURE_11BE_MLO */
-#ifdef CONN_MGR_ADV_FEATURE
 static void osif_indcate_connect_results(struct wlan_objmgr_vdev *vdev,
 					 struct vdev_osif_priv *osif_priv,
 					 struct wlan_cm_connect_resp *rsp)
 {
 	struct cfg80211_bss *bss = NULL;
-	struct ieee80211_channel *chan;
 
-	if (QDF_IS_STATUS_SUCCESS(rsp->connect_status)) {
-		chan = ieee80211_get_channel(osif_priv->wdev->wiphy,
-					     rsp->freq);
-		bss = wlan_cfg80211_get_bss(osif_priv->wdev->wiphy, chan,
-					    rsp->bssid.bytes,
-					    rsp->ssid.ssid,
-					    rsp->ssid.length);
-		if (!bss) {
-			bss = wlan_cfg80211_get_bss(osif_priv->wdev->wiphy, chan,
-						    rsp->bssid.bytes, NULL, 0);
-		}
-	}
-
+	bss = osif_cm_get_connected_bss(osif_priv, rsp);
 	if (osif_update_connect_results(osif_priv->wdev->netdev, bss,
 					rsp, vdev))
 		osif_connect_bss(osif_priv->wdev->netdev, bss, rsp);
 }
-#else /* CONN_MGR_ADV_FEATURE */
-static void osif_indcate_connect_results(struct wlan_objmgr_vdev *vdev,
-					 struct vdev_osif_priv *osif_priv,
-					 struct wlan_cm_connect_resp *rsp)
-{
-	struct cfg80211_bss *bss = NULL;
-	struct ieee80211_channel *chan;
-
-	if (QDF_IS_STATUS_SUCCESS(rsp->connect_status)) {
-		chan = ieee80211_get_channel(osif_priv->wdev->wiphy,
-					     rsp->freq);
-		bss = wlan_cfg80211_get_bss(osif_priv->wdev->wiphy, chan,
-					    rsp->bssid.bytes,
-					    rsp->ssid.ssid,
-					    rsp->ssid.length);
-	}
-
-	if (osif_update_connect_results(osif_priv->wdev->netdev, bss,
-					rsp, vdev))
-		osif_connect_bss(osif_priv->wdev->netdev, bss, rsp);
-}
-#endif /* CONN_MGR_ADV_FEATURE */
 #endif /* WLAN_FEATURE_11BE_MLO */
 #else  /* CFG80211_CONNECT_BSS */
 #ifdef WLAN_FEATURE_11BE_MLO
@@ -1626,7 +1647,6 @@ static void osif_indcate_connect_results(struct wlan_objmgr_vdev *vdev,
 #endif /* WLAN_FEATURE_11BE_MLO */
 #endif /* CFG80211_CONNECT_BSS */
 
-#ifdef CONN_MGR_ADV_FEATURE
 static inline
 bool osif_cm_is_unlink_bss_required(struct wlan_cm_connect_resp *rsp)
 {
@@ -1648,11 +1668,6 @@ static inline void osif_check_and_unlink_bss(struct wlan_objmgr_vdev *vdev,
 	if (osif_cm_is_unlink_bss_required(rsp))
 		osif_cm_unlink_bss(vdev, &rsp->bssid);
 }
-#else
-static inline void osif_check_and_unlink_bss(struct wlan_objmgr_vdev *vdev,
-					     struct wlan_cm_connect_resp *rsp)
-{}
-#endif
 
 #define OSIF_CM_FAIL_INFO_STRING_SIZE 50
 
@@ -1691,6 +1706,12 @@ QDF_STATUS osif_connect_handler(struct wlan_objmgr_vdev *vdev,
 	osif_check_and_unlink_bss(vdev, rsp);
 
 	status = osif_validate_connect_and_reset_src_id(osif_priv, rsp);
+
+	if (QDF_IS_STATUS_SUCCESS(status) &&
+	    ucfg_cm_is_link_switch_connect_resp(rsp) &&
+	    mlo_mgr_is_link_add_link_switch(vdev))
+		osif_update_link_add_partner_links(vdev, rsp);
+
 	if (QDF_IS_STATUS_ERROR(status) ||
 	    ucfg_cm_is_link_switch_connect_resp(rsp)) {
 		osif_cm_connect_comp_ind(vdev, rsp, OSIF_NOT_HANDLED);

@@ -30,9 +30,9 @@ extern "C" {
 #define FAPI_DATA_SAP_ENG_VERSION                0x0000
 #define FAPI_TEST_SAP_ENG_VERSION                0x0021
 #define FAPI_DEBUG_SAP_VERSION                   0x0e00
-#define FAPI_DATA_SAP_VERSION                    0x0f00
 #define FAPI_TEST_SAP_VERSION                    0x0f00
-#define FAPI_CONTROL_SAP_VERSION                 0x0f18
+#define FAPI_DATA_SAP_VERSION                    0x0f03
+#define FAPI_CONTROL_SAP_VERSION                 0x0f25
 
 #define FAPI_ACLPOLICY_BLACKLIST   0x0000
 #define FAPI_ACLPOLICY_WHITELIST   0x0001
@@ -1526,6 +1526,7 @@ extern "C" {
 #define FAPI_OPERATINGCLASSSET_CHINA     0x0006
 
 #define FAPI_OPTION_NONE         0x0000
+#define FAPI_OPTION_80211        0x0001
 #define FAPI_OPTION_INLINE       0x0001
 #define FAPI_OPTION_AGGREGATED   0x0002
 #define FAPI_OPTION_DELAYED      0x0002
@@ -1667,6 +1668,7 @@ extern "C" {
 #define FAPI_REASONCODE_BT_COEX                                      0xa005
 #define FAPI_REASONCODE_PS_DISABLE                                   0xa007
 #define FAPI_REASONCODE_SCAN_TRIGGERED                               0xa008
+#define FAPI_REASONCODE_BSS_CHANNEL_SWITCH                           0xa009
 #define FAPI_REASONCODE_WTC_REASON_MOVE_TO_CELLULAR                  0xb000
 #define FAPI_REASONCODE_WTC_REASON_UNSPECIFIED                       0xb001
 #define FAPI_REASONCODE_WTC_REASON_NOT_SUPPORTED                     0xb002
@@ -1773,6 +1775,12 @@ extern "C" {
 #define FAPI_RTTTYPE_ONE_SIDED   0x01
 #define FAPI_RTTTYPE_TWO_SIDED   0x02
 
+#define FAPI_RTWTACTION_SCHEDULE_QUERY        0x0000
+#define FAPI_RTWTACTION_MEMBERSHIP_QUERY      0x0001
+#define FAPI_RTWTACTION_MEMBERSHIP_ADD        0x0002
+#define FAPI_RTWTACTION_MEMBERSHIP_WITHDRAW   0x0003
+#define FAPI_RTWTACTION_SCHEDULE_UPDATE       0x0004
+
 #define FAPI_RULEFLAG_NO_IR        0x01
 #define FAPI_RULEFLAG_DFS          0x02
 #define FAPI_RULEFLAG_NO_OFDM      0x04
@@ -1861,9 +1869,16 @@ extern "C" {
 #define FAPI_TDLSACTION_TEARDOWN          0x0002
 #define FAPI_TDLSACTION_CANDIDATE_SETUP   0x0003
 
-#define FAPI_TDLSEVENT_CONNECTED      0x0001
-#define FAPI_TDLSEVENT_DISCONNECTED   0x0002
-#define FAPI_TDLSEVENT_DISCOVERED     0x0003
+#define FAPI_TDLSEVENT_CONNECTED            0x0001
+#define FAPI_TDLSEVENT_DISCONNECTED         0x0002
+#define FAPI_TDLSEVENT_DISCOVERED           0x0003
+#define FAPI_TDLSEVENT_CHANGED              0x0004
+#define FAPI_TDLSEVENT_DISCOVERY_REQUEST    0x0005
+#define FAPI_TDLSEVENT_DISCOVERY_RESPONSE   0x0006
+#define FAPI_TDLSEVENT_SETUP_REQUEST        0x0007
+#define FAPI_TDLSEVENT_SETUP_RESPONSE       0x0008
+#define FAPI_TDLSEVENT_SETUP_CONFIRM        0x0009
+#define FAPI_TDLSEVENT_TEARDOWN             0x000A
 
 #define FAPI_TRANSMISSIONSTATUS_SUCCESSFUL                0x0000
 #define FAPI_TRANSMISSIONSTATUS_RETRY_LIMIT               0x0001
@@ -1884,6 +1899,7 @@ extern "C" {
 #define FAPI_TRANSMISSIONSTATUS_UNSPECIFIED_FAILURE4      0x0013
 #define FAPI_TRANSMISSIONSTATUS_UNSPECIFIED_FAILURE5      0x0014
 #define FAPI_TRANSMISSIONSTATUS_UNSPECIFIED_FAILURE6      0x0015
+#define FAPI_TRANSMISSIONSTATUS_TX_STUCK_NOBA_WA          0x0016
 
 #define FAPI_TXDATATYPE_DATA_WORD     0x0000
 #define FAPI_TXDATATYPE_DATA_RANDOM   0x0001
@@ -1962,6 +1978,7 @@ extern "C" {
 #define FAPI_VIFTYPE_DISCOVERY    0x0006
 #define FAPI_VIFTYPE_PRECONNECT   0x0007
 #define FAPI_VIFTYPE_DETECT       0x0008
+#define FAPI_VIFTYPE_RELAY        0x0009
 #define FAPI_VIFTYPE_MONITOR      0x0010
 #define FAPI_VIFTYPE_SCAN         0x0020
 #define FAPI_VIFTYPE_OFFCHANNEL   0x0021
@@ -2188,9 +2205,17 @@ extern "C" {
 #define MLME_SAR_GET_MAX_TX_POWER_REQ         0x2079
 #define MLME_SET_CELLULAR_INFO_REQ            0x207a
 #define MLME_SAR_SET_DCTAS_REQ                0x207d
-#define MLME_SPARE_SIGNAL_1_REQ               0x207e
-#define MLME_SPARE_SIGNAL_2_REQ               0x207f
-#define MLME_SPARE_SIGNAL_3_REQ               0x2080
+#define MLME_ROAMING_MODE_CONFIGURATION_REQ   0x207f
+#define MLME_CHIPSET_STATE_REQ                0x2080
+#define MLME_TCP_KEEPALIVE_REQ                0x2081
+#define MLME_MLO_RTWT_GET_ACTION_REQ          0x2082
+#define MLME_MLO_RTWT_SET_ACTION_REQ          0x2083
+#define MLME_RELAY_START_REQ                  0x2084
+#define MLME_RELAY_SET_CHANNEL_REQ            0x2085
+#define MLME_RELAY_SET_TX_RATE_REQ            0x2086
+#define MLME_SPARE_SIGNAL_1_REQ               0x2087
+#define MLME_SPARE_SIGNAL_2_REQ               0x2088
+#define MLME_SPARE_SIGNAL_3_REQ               0x2089
 #define MLME_GET_CFM                          0x2101
 #define MLME_SET_CFM                          0x2102
 #define MLME_POWERMGT_CFM                     0x2103
@@ -2304,9 +2329,17 @@ extern "C" {
 #define MLME_SAR_GET_MAX_TX_POWER_CFM         0x2179
 #define MLME_SET_CELLULAR_INFO_CFM            0x217a
 #define MLME_SAR_SET_DCTAS_CFM                0x217d
-#define MLME_SPARE_SIGNAL_1_CFM               0x217e
-#define MLME_SPARE_SIGNAL_2_CFM               0x217f
-#define MLME_SPARE_SIGNAL_3_CFM               0x2180
+#define MLME_ROAMING_MODE_CONFIGURATION_CFM   0x217f
+#define MLME_CHIPSET_STATE_CFM                0x2180
+#define MLME_TCP_KEEPALIVE_CFM                0x2181
+#define MLME_MLO_RTWT_GET_ACTION_CFM          0x2182
+#define MLME_MLO_RTWT_SET_ACTION_CFM          0x2183
+#define MLME_RELAY_START_CFM                  0x2184
+#define MLME_RELAY_SET_CHANNEL_CFM            0x2185
+#define MLME_RELAY_SET_TX_RATE_CFM            0x2186
+#define MLME_SPARE_SIGNAL_1_CFM               0x2187
+#define MLME_SPARE_SIGNAL_2_CFM               0x2188
+#define MLME_SPARE_SIGNAL_3_CFM               0x2189
 #define MLME_CONNECT_RES                      0x2200
 #define MLME_CONNECTED_RES                    0x2201
 #define MLME_REASSOCIATE_RES                  0x2202
@@ -2383,9 +2416,13 @@ extern "C" {
 #define MLME_MLO_LINK_MEASUREMENT_IND         0x2341
 #define MLME_SAR_TARGET_IND                   0x2342
 #define MLME_LINK_STATE_INFO_IND              0x2345
-#define MLME_SPARE_SIGNAL_1_IND               0x2346
-#define MLME_SPARE_SIGNAL_2_IND               0x2347
-#define MLME_SPARE_SIGNAL_3_IND               0x2348
+#define MLME_HOST_WAKE_IND                    0x2347
+#define MLME_MLO_RTWT_GET_ACTION_IND          0x2348
+#define MLME_MLO_RTWT_SET_ACTION_IND          0x2349
+#define MLME_ROAMING_NEEDED_IND               0x234a
+#define MLME_SPARE_SIGNAL_1_IND               0x234b
+#define MLME_SPARE_SIGNAL_2_IND               0x234c
+#define MLME_SPARE_SIGNAL_3_IND               0x234d
 #define DEBUG_SPARE_1_REQ                     0x8000
 #define DEBUG_SPARE_2_REQ                     0x8001
 #define DEBUG_SPARE_3_REQ                     0x8002
@@ -2669,9 +2706,12 @@ struct fapi_signal {
 			__le16 vif;
 			__le16 configuration_option;
 			__le32 timestamp;
-			__le32 spare_1;
-			__le32 spare_2;
-			__le32 spare_3;
+			__le16 spare_1;
+			__le16 spare_2;
+			u8     filter_host_id;
+			u8     spare_3;
+			__le16 rssi;
+			__le32 rx_phy_rate;
 			u8     dr[0];
 		} __packed ma_unitdata_ind;
 		struct {
@@ -3748,6 +3788,81 @@ struct fapi_signal {
 			__le32 spare_3;
 			u8     dr[0];
 		} __packed mlme_sar_set_dctas_req;
+		struct {
+			__le16 vif;
+			__le16 roaming_mode_configuration;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_roaming_mode_configuration_req;
+		struct {
+			__le16 vif;
+			__le16 low_power_state;
+			__le16 wake_reason;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_chipset_state_req;
+		struct {
+			__le16 vif;
+			u8     keepalive_id;
+			__le32 client_ipv4;
+			__le32 server_ipv4;
+			__le16 client_port;
+			__le16 server_port;
+			__le16 max_tcp_payload_length;
+			__le16 timeout;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_tcp_keepalive_req;
+		struct {
+			__le16 vif;
+			__le16 rtwt_action;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_mlo_rtwt_get_action_req;
+		struct {
+			__le16 vif;
+			__le16 mlo_link_virtual_interface_index;
+			__le16 rtwt_id;
+			__le16 rtwt_action;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_mlo_rtwt_set_action_req;
+		struct {
+			__le16 vif;
+			u8     bssid[ETH_ALEN];
+			__le16 channel_frequency;
+			__le16 channel_information;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_relay_start_req;
+		struct {
+			__le16 vif;
+			__le16 channel_frequency;
+			__le16 channel_information;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_relay_set_channel_req;
+		struct {
+			__le16 vif;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_relay_set_tx_rate_req;
 		struct {
 			__le16 vif;
 			__le32 spare_1;
@@ -4842,6 +4957,78 @@ struct fapi_signal {
 		struct {
 			__le16 vif;
 			__le16 result_code;
+			__le32 timestamp;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_roaming_mode_configuration_cfm;
+		struct {
+			__le16 vif;
+			__le16 result_code;
+			__le32 timestamp;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_chipset_state_cfm;
+		struct {
+			__le16 vif;
+			__le16 result_code;
+			__le32 timestamp;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_tcp_keepalive_cfm;
+		struct {
+			__le16 vif;
+			__le16 result_code;
+			__le32 timestamp;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_mlo_rtwt_get_action_cfm;
+		struct {
+			__le16 vif;
+			__le16 result_code;
+			__le32 timestamp;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_mlo_rtwt_set_action_cfm;
+		struct {
+			__le16 vif;
+			__le16 result_code;
+			__le32 timestamp;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_relay_start_cfm;
+		struct {
+			__le16 vif;
+			__le16 result_code;
+			__le32 timestamp;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_relay_set_channel_cfm;
+		struct {
+			__le16 vif;
+			__le16 result_code;
+			__le32 timestamp;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_relay_set_tx_rate_cfm;
+		struct {
+			__le16 vif;
+			__le16 result_code;
 			__le32 spare_1;
 			__le32 spare_2;
 			__le32 spare_3;
@@ -5108,9 +5295,11 @@ struct fapi_signal {
 			__le16 tdls_event;
 			__le16 reason_code;
 			__le32 timestamp;
+			__le16 channel_frequency;
+			__le16 channel_information;
+			__le16 direction;
+			__le16 transmission_status;
 			__le32 spare_1;
-			__le32 spare_2;
-			__le32 spare_3;
 			u8     dr[0];
 		} __packed mlme_tdls_peer_ind;
 		struct {
@@ -5584,6 +5773,44 @@ struct fapi_signal {
 			__le32 spare_3;
 			u8     dr[0];
 		} __packed mlme_link_state_info_ind;
+		struct {
+			__le16 vif;
+			__le16 wake_reason;
+			__le32 timestamp;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_host_wake_ind;
+		struct {
+			__le16 vif;
+			__le16 result_code;
+			__le16 rtwt_action;
+			__le32 timestamp;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_mlo_rtwt_get_action_ind;
+		struct {
+			__le16 vif;
+			__le16 result_code;
+			__le16 rtwt_action;
+			__le32 timestamp;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_mlo_rtwt_set_action_ind;
+		struct {
+			__le16 vif;
+			__le32 wdi_assoc_status;
+			__le32 timestamp;
+			__le32 spare_1;
+			__le32 spare_2;
+			__le32 spare_3;
+			u8     dr[0];
+		} __packed mlme_roaming_needed_ind;
 		struct {
 			__le16 vif;
 			__le32 spare_1;
@@ -6770,6 +6997,15 @@ static inline u16 fapi_get_expected_size(struct sk_buff *skb)
 		0,
 		0,
 		fapi_sig_size(mlme_sar_set_dctas_req),
+		0,
+		fapi_sig_size(mlme_roaming_mode_configuration_req),
+		fapi_sig_size(mlme_chipset_state_req),
+		fapi_sig_size(mlme_tcp_keepalive_req),
+		fapi_sig_size(mlme_mlo_rtwt_get_action_req),
+		fapi_sig_size(mlme_mlo_rtwt_set_action_req),
+		fapi_sig_size(mlme_relay_start_req),
+		fapi_sig_size(mlme_relay_set_channel_req),
+		fapi_sig_size(mlme_relay_set_tx_rate_req),
 		fapi_sig_size(mlme_spare_signal_1_req),
 		fapi_sig_size(mlme_spare_signal_2_req),
 		fapi_sig_size(mlme_spare_signal_3_req),
@@ -6953,6 +7189,15 @@ static inline u16 fapi_get_expected_size(struct sk_buff *skb)
 		0,
 		0,
 		fapi_sig_size(mlme_sar_set_dctas_cfm),
+		0,
+		fapi_sig_size(mlme_roaming_mode_configuration_cfm),
+		fapi_sig_size(mlme_chipset_state_cfm),
+		fapi_sig_size(mlme_tcp_keepalive_cfm),
+		fapi_sig_size(mlme_mlo_rtwt_get_action_cfm),
+		fapi_sig_size(mlme_mlo_rtwt_set_action_cfm),
+		fapi_sig_size(mlme_relay_start_cfm),
+		fapi_sig_size(mlme_relay_set_channel_cfm),
+		fapi_sig_size(mlme_relay_set_tx_rate_cfm),
 		fapi_sig_size(mlme_spare_signal_1_cfm),
 		fapi_sig_size(mlme_spare_signal_2_cfm),
 		fapi_sig_size(mlme_spare_signal_3_cfm),
@@ -7083,6 +7328,11 @@ static inline u16 fapi_get_expected_size(struct sk_buff *skb)
 		0,
 		0,
 		fapi_sig_size(mlme_link_state_info_ind),
+		0,
+		fapi_sig_size(mlme_host_wake_ind),
+		fapi_sig_size(mlme_mlo_rtwt_get_action_ind),
+		fapi_sig_size(mlme_mlo_rtwt_set_action_ind),
+		fapi_sig_size(mlme_roaming_needed_ind),
 		fapi_sig_size(mlme_spare_signal_1_ind),
 		fapi_sig_size(mlme_spare_signal_2_ind),
 		fapi_sig_size(mlme_spare_signal_3_ind),

@@ -201,6 +201,7 @@ static int check_event_type(enum otg_notify_events event)
 	case NOTIFY_EVENT_ALL_DISABLE:
 	case NOTIFY_EVENT_HOST_DISABLE:
 	case NOTIFY_EVENT_CLIENT_DISABLE:
+	case NOTIFY_EVENT_DYNAMIC_DISABLE:
 	case NOTIFY_EVENT_MDM_ON_OFF:
 	case NOTIFY_EVENT_MDM_ON_OFF_FOR_ID:
 	case NOTIFY_EVENT_MDM_ON_OFF_FOR_SERIAL:
@@ -279,6 +280,8 @@ const char *event_string(enum otg_notify_events event)
 		return "disable_host_notify";
 	case NOTIFY_EVENT_CLIENT_DISABLE:
 		return "disable_client_notify";
+	case NOTIFY_EVENT_DYNAMIC_DISABLE:
+		return "dynamic_disable_notify";
 	case NOTIFY_EVENT_MDM_ON_OFF:
 		return "mdm control_notify";
 	case NOTIFY_EVENT_MDM_ON_OFF_FOR_ID:
@@ -447,7 +450,7 @@ static bool is_client_cable_block(struct otg_notify *n)
 		return false;
 }
 
-static bool is_client_cable_enable(struct otg_notify *n)
+bool is_client_cable_enable(struct otg_notify *n)
 {
 	struct usb_notify *u_notify = (struct usb_notify *)(n->u_notify);
 
@@ -459,6 +462,7 @@ static bool is_client_cable_enable(struct otg_notify *n)
 	else
 		return false;
 }
+EXPORT_SYMBOL(is_client_cable_enable);
 
 static bool is_hub_connected(struct otg_notify *n)
 {
@@ -764,7 +768,8 @@ int do_notify_blockstate(struct otg_notify *n, unsigned long event,
 	case NOTIFY_EVENT_SMARTDOCK_USB:
 	case NOTIFY_EVENT_VBUS:
 #ifndef CONFIG_DISABLE_LOCKSCREEN_USB_RESTRICTION
-		if (enable && (u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT)) {
+		if (enable && (u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT ||
+						u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT_CLIENT)) {
 			msleep(200);
 			if (check_time_secure_restrict_cond(u_notify, event))
 				send_usb_restrict_uevent(USB_TIME_SECURE_RESTRICTED);
@@ -787,7 +792,8 @@ int do_notify_blockstate(struct otg_notify *n, unsigned long event,
 			goto skip;
 		}
 #ifndef CONFIG_DISABLE_LOCKSCREEN_USB_RESTRICTION
-		if (enable && (u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT))
+		if (enable && (u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT ||
+				u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT_CLIENT))
 			send_usb_restrict_uevent(USB_TIME_SECURE_RESTRICTED);
 #endif
 		if (enable)
@@ -960,7 +966,8 @@ static int set_notify_disable(struct usb_notify_dev *udev, int disable)
 				event_string(VIRT_EVENT(u_notify->c_type)),
 					VIRT_EVENT(u_notify->c_type));
 			send_otg_notify(n, VIRT_EVENT(u_notify->c_type), 0);
-			if (u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT) {
+			if (u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT ||
+					u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT_CLIENT) {
 				if (check_time_secure_restrict_cond(u_notify, u_notify->c_type))
 					send_usb_restrict_uevent(USB_TIME_SECURE_RESTRICTED);
 			}
@@ -1325,6 +1332,7 @@ static int set_notify_lock_state(struct usb_notify_dev *udev)
 
 	switch (u_notify->lock_state) {
 	case USB_NOTIFY_LOCK_USB_RESTRICT:
+	case USB_NOTIFY_LOCK_USB_RESTRICT_CLIENT:
 		unl_info("%s lock. reserve_state(%s)\n", __func__, event_string(reserve_state));
 		if (n->booting_delay_sec && reserve_state != NOTIFY_EVENT_NONE
 				&& check_event_type(reserve_state) & NOTIFY_EVENT_STATE)
@@ -1929,7 +1937,8 @@ int usb_check_allowlist_for_lockscreen_enabled_id(struct usb_device *dev)
 
 	mutex_lock(&u_notify->udev.lockscreen_enabled_lock);
 	notify_event_lock(u_notify, NOTIFY_EVENT_STATE);
-	if (u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT) {
+	if (u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT ||
+			u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT_CLIENT) {
 		allowlist_array = u_notify->udev.allowlist_array_lockscreen_enabled_id;
 		unl_info("%s allowlist : %s\n", __func__,
 				u_notify->udev.allowlist_str_lockscreen_enabled_id);
@@ -1969,7 +1978,8 @@ bool check_usb_restrict_lock_state(struct otg_notify *n)
 		return true;
 	}
 
-	return (u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT);
+	return (u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT ||
+			u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT_CLIENT);
 }
 EXPORT_SYMBOL(check_usb_restrict_lock_state);
 #endif
@@ -2316,6 +2326,19 @@ static void otg_notify_state(struct otg_notify *n,
 				&u_notify->udev.disable_state);
 		}
 		goto no_save_event;
+	case NOTIFY_EVENT_DYNAMIC_DISABLE:
+		if (!n->disable_control) {
+			unl_err("This model doesn't support disable_control\n");
+			goto no_save_event;
+		}
+		if (enable) {
+			send_external_notify(EXTERNAL_NOTIFY_HOSTBLOCK_PRE, 1);
+			send_external_notify(EXTERNAL_NOTIFY_HOSTBLOCK_POST, 1);
+		} else {
+			send_external_notify(EXTERNAL_NOTIFY_HOSTBLOCK_PRE, 0);
+			send_external_notify(EXTERNAL_NOTIFY_HOSTBLOCK_POST, 0);
+		}
+		goto no_save_event;
 	case NOTIFY_EVENT_MDM_ON_OFF:
 		unl_info("%s : mdm block enable for usb whiltelist = %d\n",
 			__func__, enable);
@@ -2475,7 +2498,8 @@ static void extra_notify_state(struct otg_notify *n,
 			}
 		}
 		if ((u_notify->lock_state == USB_NOTIFY_LOCK_USB_WORK)
-				|| u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT) {
+				|| u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT
+					|| u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT_CLIENT) {
 			if (!enable)
 				detect_illegal_condition(NOTIFY_EVENT_SECURE_DISCONNECTION);
 		}
@@ -2712,7 +2736,8 @@ void send_otg_notify(struct otg_notify *n,
 				if (enable && (check_event_type(event) & NOTIFY_EVENT_NEED_CLIENT))
 					wake_up_interruptible(&u_notify->init_delay);
 
-				if (u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT)
+				if (u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT ||
+					 u_notify->lock_state == USB_NOTIFY_LOCK_USB_RESTRICT_CLIENT)
 					noti = 1;
 #endif
 				unl_info("%s reserve event\n", __func__);
@@ -4127,9 +4152,8 @@ int set_otg_notify(struct otg_notify *n)
 
 	u_notify->udev.lpm_charging_type_done
 		= u_notify_core->lpm_charging_type_done;
-#ifndef CONFIG_DISABLE_LOCKSCREEN_USB_RESTRICTION
-	u_notify->udev.secure_lock = USB_NOTIFY_INIT_STATE;
-#endif
+
+	u_notify->udev.secure_lock = USB_NOTIFY_INIT_STATE_AUTO;
 	u_notify->typec_status.usb_comm_capable = USB_NOTIFY_INIT_COM_CAPABLE;
 
 	if (gpio_is_valid(n->vbus_detect_gpio) ||

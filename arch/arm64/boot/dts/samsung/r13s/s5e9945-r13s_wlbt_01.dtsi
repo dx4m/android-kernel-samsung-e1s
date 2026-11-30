@@ -56,6 +56,16 @@
 				status = "okay";
 				bt2ap-wakeup-gpio = <&gpa0 3 0xf>;
 			};
+
+			scsc_wondertap: scsc-wondertap {
+				compatible = "samsung,scsc-wondertap-driver";
+				status = "okay";
+			};
+			wonder {
+				compatible = "google,wonder-drv-v1";
+				wondertap-provider = <&scsc_wondertap>;
+				status = "okay";
+			};
 		};
 	};
 };

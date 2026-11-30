@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -47,12 +47,12 @@ void pmo_register_wow_wakeup_events(struct wlan_objmgr_vdev *vdev)
 	pmo_debug("vdev_opmode %d vdev_id %d", vdev_opmode, vdev_id);
 
 	vdev_ctx = pmo_vdev_get_priv(vdev);
+	psoc_ctx =  pmo_vdev_get_psoc_priv(vdev);
 
 	switch (vdev_opmode) {
 	case QDF_STA_MODE:
 	case QDF_P2P_CLIENT_MODE:
 		/* set power on failure event only for STA and P2P_CLI mode*/
-		psoc_ctx =  pmo_vdev_get_psoc_priv(vdev);
 		if (psoc_ctx->psoc_cfg.auto_power_save_fail_mode ==
 		    PMO_FW_TO_SEND_WOW_IND_ON_PWR_FAILURE){
 			qdf_spin_lock(&psoc_ctx->lock);
@@ -69,24 +69,10 @@ void pmo_register_wow_wakeup_events(struct wlan_objmgr_vdev *vdev)
 	case QDF_P2P_DEVICE_MODE:
 	case QDF_OCB_MODE:
 	case QDF_MONITOR_MODE:
-		pmo_set_sta_wow_bitmask(event_bitmap, PMO_WOW_MAX_EVENT_BM_LEN);
-		if (vdev_ctx->magic_ptrn_enable)
-			pmo_set_wow_event_bitmap(WOW_MAGIC_PKT_RECVD_EVENT,
-						 PMO_WOW_MAX_EVENT_BM_LEN,
-						 event_bitmap);
-		break;
-
 	case QDF_IBSS_MODE:
-		pmo_set_sta_wow_bitmask(event_bitmap, PMO_WOW_MAX_EVENT_BM_LEN);
-		if (vdev_ctx->magic_ptrn_enable)
-			pmo_set_wow_event_bitmap(WOW_MAGIC_PKT_RECVD_EVENT,
-						 PMO_WOW_MAX_EVENT_BM_LEN,
-						 event_bitmap);
-		pmo_set_wow_event_bitmap(WOW_BEACON_EVENT,
-					 PMO_WOW_MAX_EVENT_BM_LEN,
-					 event_bitmap);
+		pmo_set_sta_wow_bitmask(&psoc_ctx->psoc_cfg, event_bitmap,
+					PMO_WOW_MAX_EVENT_BM_LEN);
 		break;
-
 	case QDF_P2P_GO_MODE:
 	case QDF_SAP_MODE:
 		pmo_set_sap_wow_bitmask(event_bitmap, PMO_WOW_MAX_EVENT_BM_LEN);
@@ -434,6 +420,38 @@ static void set_action_id_drop_pattern_for_public_action(
 				= DROP_PUBLIC_ACTION_FRAME_BITMAP;
 }
 
+/**
+ * set_action_id_drop_pattern_for_wnm_btm() - Set the action id of action
+ * frames in WNM subtype that can be dropped in fw.
+ *
+ * @vdev: vdev object
+ * @action_id_per_category: Pointer to action id bitmaps
+ *
+ * Return: None
+ */
+static void
+set_action_id_drop_pattern_for_wnm_btm(struct wlan_objmgr_vdev *vdev,
+				       uint32_t *action_id_per_category)
+{
+	struct cm_roam_values_copy temp = {0};
+	struct wlan_objmgr_psoc *psoc;
+	bool btm_disabled;
+
+	psoc = pmo_vdev_get_psoc(vdev);
+	if (!psoc)
+		return;
+
+	wlan_cm_roam_cfg_get_value(psoc, pmo_vdev_get_id(vdev),
+				   IS_DISABLE_BTM, &temp);
+
+	btm_disabled = temp.bool_value;
+	if (!btm_disabled)
+		return;
+
+	action_id_per_category[PMO_MAC_ACTION_WNM]
+					= DROP_WNM_ACTION_FRAME_BITMAP;
+}
+
 #define PMO_MAX_WAKE_PATTERN_LEN 350
 
 /* Considering 4 char for i and 10 char for action wakeup pattern and
@@ -480,6 +498,7 @@ pmo_register_action_frame_patterns(struct wlan_objmgr_vdev *vdev,
 	set_action_id_drop_pattern_for_spec_mgmt(cmd->action_per_category);
 	set_action_id_drop_pattern_for_public_action(cmd->action_per_category);
 	set_action_id_drop_pattern_for_block_ack(&cmd->action_category_map[0]);
+	set_action_id_drop_pattern_for_wnm_btm(vdev, cmd->action_per_category);
 
 	info = qdf_mem_malloc(PMO_MAX_WAKE_PATTERN_LEN);
 	if (!info) {
@@ -510,9 +529,10 @@ pmo_register_action_frame_patterns(struct wlan_objmgr_vdev *vdev,
 	if (len > 0)
 		pmo_nofl_debug("serial_num[action wakeup pattern in fw]:%s",
 			       info);
-	pmo_debug("Spectrum mgmt action id drop bitmap: 0x%x, Public action id drop bitmap: 0x%x",
-			cmd->action_per_category[PMO_MAC_ACTION_SPECTRUM_MGMT],
-			cmd->action_per_category[PMO_MAC_ACTION_PUBLIC_USAGE]);
+	pmo_debug("Action frame drop bitmasks - spec_mgmt: %x public_usage: %x wnm: %x",
+		  cmd->action_per_category[PMO_MAC_ACTION_SPECTRUM_MGMT],
+		  cmd->action_per_category[PMO_MAC_ACTION_PUBLIC_USAGE],
+		  cmd->action_per_category[PMO_MAC_ACTION_WNM]);
 
 	/*  config action frame patterns */
 	status = pmo_tgt_send_action_frame_pattern_req(vdev, cmd);

@@ -562,9 +562,9 @@ void wlan_tdls_increment_discovery_attempts(struct wlan_objmgr_psoc *psoc,
 		return;
 	}
 
-	peer = tdls_get_peer(tdls_vdev_obj, peer_addr);
+	peer = tdls_find_peer(tdls_vdev_obj, peer_addr);
 	if (!peer) {
-		tdls_err("tdls_peer is NULL");
+		tdls_err("vdev_id:%d tdls_peer is NULL", vdev_id);
 		wlan_objmgr_vdev_release_ref(vdev, WLAN_TDLS_NB_ID);
 		return;
 	}
@@ -650,4 +650,58 @@ void wlan_tdls_delete_all_peers(struct wlan_objmgr_vdev *vdev,
 
 	if (soc_obj->tdls_cb.delete_all_tdls_peers)
 		soc_obj->tdls_cb.delete_all_tdls_peers(vdev, reason);
+}
+
+QDF_STATUS wlan_tdls_update_peer_kickout_count(struct wlan_objmgr_vdev *vdev,
+					       uint8_t *macaddr)
+{
+	return tdls_update_peer_kickout_count(vdev, macaddr);
+}
+
+bool wlan_tdls_is_key_install_allowed(struct wlan_objmgr_vdev *vdev,
+				      struct qdf_mac_addr *mac_addr)
+{
+	struct tdls_vdev_priv_obj *vdev_obj;
+	struct tdls_peer *curr_peer;
+
+	vdev_obj = wlan_vdev_get_tdls_vdev_obj(vdev);
+	if (!vdev_obj) {
+		tdls_err("vdev_obj: %pK is null", vdev_obj);
+		return false;
+	}
+
+	curr_peer = wlan_tdls_find_peer(vdev_obj, mac_addr->bytes);
+	if (!curr_peer) {
+		tdls_err("tdls peer is null");
+		return false;
+	}
+
+	if (curr_peer->valid_entry &&
+	    (curr_peer->link_status == TDLS_LINK_CONNECTING ||
+	     curr_peer->link_status == TDLS_LINK_CONNECTED))
+		return true;
+
+	return false;
+}
+
+void wlan_tdls_recompute_offchannel_mode(struct wlan_objmgr_psoc *psoc,
+					 struct wlan_objmgr_vdev *vdev)
+{
+	struct tdls_soc_priv_obj *soc_obj;
+
+	soc_obj = wlan_objmgr_psoc_get_comp_private_obj(psoc,
+							WLAN_UMAC_COMP_TDLS);
+	if (!soc_obj) {
+		tdls_err("Failed to get tdls psoc component");
+		return;
+	}
+
+	/*
+	 * Offchannel is allowed only when TDLS is connected with one peer.
+	 * If more than one peer is connected then Offchannel is disabled by
+	 * WMI_TDLS_SET_OFFCHAN_MODE_CMDID with DISABLE_CHANSWITCH.
+	 * Hence, re-enable offchannel when only one connected peer is left.
+	 */
+	if (soc_obj->connected_peer_count == 1)
+		tdls_set_tdls_offchannelmode(vdev, ENABLE_CHANSWITCH);
 }

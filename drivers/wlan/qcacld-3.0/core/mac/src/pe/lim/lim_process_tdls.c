@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -961,14 +961,12 @@ static void populate_dot11f_tdls_ht_vht_cap(struct mac_context *mac,
 				vht_cap_info->rx_supp_data_rate;
 			vhtCap->txMCSMap = vht_cap_info->tx_mcs_map;
 			vhtCap->txSupDataRate = vht_cap_info->tx_supp_data_rate;
-			if (nss == NSS_1x1_MODE) {
-				vhtCap->txMCSMap |= DISABLE_NSS2_MCS;
-				vhtCap->rxMCSMap |= DISABLE_NSS2_MCS;
-				vhtCap->txSupDataRate =
-					VHT_TX_HIGHEST_SUPPORTED_DATA_RATE_1_1;
-				vhtCap->rxHighSupDataRate =
-					VHT_RX_HIGHEST_SUPPORTED_DATA_RATE_1_1;
-			}
+			vhtCap->txMCSMap |= VHT_DISABLE_MCS_OVER_NSS(nss);
+			vhtCap->rxMCSMap |= VHT_DISABLE_MCS_OVER_NSS(nss);
+			vhtCap->txSupDataRate =
+				VHT_GET_DATARATE_FOR_NSS_AND_GI(nss, true);
+			vhtCap->rxHighSupDataRate =
+				VHT_GET_DATARATE_FOR_NSS_AND_GI(nss, true);
 		} else {
 			vhtCap->present = 0;
 		}
@@ -1143,7 +1141,8 @@ static void populate_dot11f_set_tdls_he_cap(struct mac_context *mac,
 					    struct pe_session *session)
 {
 	if (IS_DOT11_MODE_HE(selfDot11Mode)) {
-		populate_dot11f_he_caps(mac, NULL, heCap);
+		populate_dot11f_he_caps(mac, NULL, session->opmode,
+					0, CH_WIDTH_20MHZ, heCap);
 		lim_tdls_set_he_chan_width(mac, heCap, session,
 		      wlan_cfg80211_tdls_is_fw_wideband_capable(session->vdev));
 		lim_tdls_populate_ppe_caps(mac, session, heCap);
@@ -1598,7 +1597,7 @@ lim_ieee80211_pack_ehtcap_tdls(struct mac_context *mac,
 					NULL, pe_session);
 
 	lim_ieee80211_pack_ehtcap(eht_cap_ie, pe_session->eht_config,
-				  he_cap, is_band_2g);
+				  he_cap, is_band_2g, true);
 
 	*len = eht_cap_ie[1] + 2;
 	return eht_cap_ie;
@@ -3331,7 +3330,8 @@ lim_tdls_populate_eht_mcs(struct mac_context *mac_ctx, tpDphHashNode stads,
 {
 	lim_populate_eht_mcs_set(mac_ctx, &stads->supportedRates,
 				 &stads->eht_config, session_entry,
-				 session_entry->ch_width);
+				 session_entry->ch_width,
+				 wlan_reg_is_24ghz_ch_freq(session_entry->curr_op_freq));
 }
 #else
 static void
@@ -3840,14 +3840,10 @@ static QDF_STATUS lim_tdls_del_sta(struct mac_context *mac,
 	return status;
 }
 
-/*
- * Once Link is setup with PEER, send Add STA ind to SME
- */
-static QDF_STATUS lim_send_sme_tdls_add_sta_rsp(struct mac_context *mac,
-						uint8_t sessionId,
-						tSirMacAddr peerMac,
-						uint8_t updateSta,
-						tDphHashNode *sta, uint8_t status)
+QDF_STATUS lim_send_sme_tdls_add_sta_rsp(struct mac_context *mac,
+					 uint8_t vdev_id, tSirMacAddr peer_mac,
+					 uint8_t update, tDphHashNode *sta,
+					 uint8_t status)
 {
 	struct scheduler_msg msg = { 0 };
 	struct tdls_add_sta_rsp *add_sta_rsp;
@@ -3857,14 +3853,14 @@ static QDF_STATUS lim_send_sme_tdls_add_sta_rsp(struct mac_context *mac,
 	if (!add_sta_rsp)
 		return QDF_STATUS_E_NOMEM;
 
-	add_sta_rsp->session_id = sessionId;
+	add_sta_rsp->session_id = vdev_id;
 	add_sta_rsp->status_code = status;
 
-	if (peerMac)
+	if (peer_mac)
 		qdf_mem_copy(add_sta_rsp->peermac.bytes,
-			     (uint8_t *) peerMac, QDF_MAC_ADDR_SIZE);
+			     (uint8_t *)peer_mac, QDF_MAC_ADDR_SIZE);
 
-	if (updateSta)
+	if (update)
 		add_sta_rsp->tdls_oper = TDLS_OPER_UPDATE;
 	else
 		add_sta_rsp->tdls_oper = TDLS_OPER_ADD;
@@ -3921,7 +3917,6 @@ QDF_STATUS lim_process_tdls_add_sta_rsp(struct mac_context *mac, void *msg,
 			pe_err("Unable to delete Hash entry");
 
 		status = QDF_STATUS_E_FAILURE;
-		QDF_ASSERT(0);
 		goto add_sta_error;
 	}
 

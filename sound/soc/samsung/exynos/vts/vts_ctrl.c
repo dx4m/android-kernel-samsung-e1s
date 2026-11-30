@@ -191,7 +191,6 @@ static int vts_ctrl_start_recognization(struct device *dev, int start)
 		//vts_intr_start_dump(dev, true);
 
 		data->vts_state = VTS_STATE_RECOG_STARTED;
-		data->poll_event_type = EVENT_NONE;
 		vts_dev_info(dev, "%s start=%d, target_id=%d\n", __func__,
 			start, target_id);
 	} else if (!start) {
@@ -379,6 +378,11 @@ static int vts_ctrl_set_vtsvoicerecognize_mode(struct snd_kcontrol *kcontrol,
 			__func__, item[0], e->items);
 
 		return -EINVAL;
+	}
+
+	/* when stop recognize, clean the poll_even */
+	if (VTS_RECOGNIZE_STOP == vcrecognize_mode) {
+		data->poll_event_type = EVENT_NONE;
 	}
 
 	/* check dmic_if clk */

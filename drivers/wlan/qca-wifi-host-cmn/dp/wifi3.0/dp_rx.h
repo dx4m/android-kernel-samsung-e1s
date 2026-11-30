@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -25,6 +25,7 @@
 #include "dp_internal.h"
 #include <qdf_tracepoint.h>
 #include "dp_ipa.h"
+#include <qdf_pkt_add_timestamp.h>
 
 #ifdef RXDMA_OPTIMIZATION
 #ifndef RX_DATA_BUFFER_ALIGNMENT
@@ -48,6 +49,10 @@
 #ifdef WLAN_FEATURE_LATENCY_SENSITIVE_REO
 #define LSR_DEST_RING_IDX	7	//reo_dest_ring[7] -> REO_REMAP_SW8
 #define LSR_DEST_RING		REO_REMAP_SW8
+#define DP_REO_DST_REMAP_REMOVE_LSR(_reo_config) \
+	((_reo_config) &= ~(1 << (LSR_DEST_RING_IDX)))
+#else
+#define DP_REO_DST_REMAP_REMOVE_LSR(_reo_config) /* no operation */
 #endif
 
 #if defined(WLAN_MAX_PDEVS) && (WLAN_MAX_PDEVS == 1)
@@ -154,6 +159,7 @@ struct dp_rx_desc_dbg_info {
  *			reuse_nbuf field
  * @msdu_done_fail:	this particular rx_desc was dequeued from REO with
  *			msdu_done bit not set in data buffer.
+ * @is_ctrl_pkt:	opt_dp_ctrl packet
  */
 struct dp_rx_desc {
 	qdf_nbuf_t nbuf;
@@ -175,7 +181,21 @@ struct dp_rx_desc {
 		unmapped:1,
 		in_err_state:1,
 		has_reuse_nbuf:1,
-		msdu_done_fail:1;
+		msdu_done_fail:1,
+		is_ctrl_pkt:1;
+};
+
+/**
+ * enum dp_rx_link_desc_validation: link desc validation failure code
+ * @DP_RX_LINK_DESC_HW_WRITE_FAILURE: HW write failed for ring desc
+ * @DP_RX_LINK_DESC_COOKIE_INVALID_MAGIC_NUM: invalid magic no in sw cookie
+ * @DP_RX_LINK_DESC_COOKIE_INVALID_PAGE_IDX: invalid page inx found from sw
+ * cookie
+ */
+enum dp_rx_link_desc_validation {
+	DP_RX_LINK_DESC_HW_WRITE_FAILURE,
+	DP_RX_LINK_DESC_COOKIE_INVALID_MAGIC_NUM,
+	DP_RX_LINK_DESC_COOKIE_INVALID_PAGE_IDX
 };
 
 #ifndef QCA_HOST_MODE_WIFI_DISABLED
@@ -944,7 +964,8 @@ dp_rx_get_num_buffers_required(struct rx_desc_pool *rx_desc_pool,
 {
 	uint64_t required_count = qdf_atomic_read(&rx_desc_pool->required_count);
 
-	dp_info("required:%u, type:%u", required_count, rx_desc_pool->desc_type);
+	dp_info("required:%llu, type:%u", required_count,
+		rx_desc_pool->desc_type);
 	if ((rx_desc_pool->desc_type != QDF_DP_RX_DESC_BUF_TYPE) ||
 	    !required_count ||
 	    required_count == rxdma_entries)
@@ -1251,11 +1272,13 @@ void dp_rx_desc_pool_free(struct dp_soc *soc,
  * @nbuf_list: list of RAW pkts to process
  * @peer: peer object from which the pkt is rx
  * @link_id: link Id on which the packet is received
+ * @rx_pkt_tlvs: rx packet tlvs
  *
  * Return: void
  */
 void dp_rx_deliver_raw(struct dp_vdev *vdev, qdf_nbuf_t nbuf_list,
-		       struct dp_txrx_peer *peer, uint8_t link_id);
+		       struct dp_txrx_peer *peer, uint8_t link_id,
+		       uint8_t *rx_pkt_tlvs);
 
 #ifdef RX_DESC_LOGGING
 /**
@@ -1560,10 +1583,16 @@ void *dp_rx_cookie_2_link_desc_va(struct dp_soc *soc,
 	uint16_t page_id = LINK_DESC_COOKIE_PAGE_ID(buf_info->sw_cookie);
 
 	pages = &soc->link_desc_pages;
-	if (!pages)
+	if (!pages) {
+		dp_err("invalid link desc page");
 		return NULL;
-	if (qdf_unlikely(page_id >= pages->num_pages))
+	}
+
+	if (qdf_unlikely(page_id >= pages->num_pages)) {
+		dp_err("invalid page index, page_id - %u", page_id);
 		return NULL;
+	}
+
 	link_desc_va = pages->dma_pages[page_id].page_v_addr_start +
 		(buf_info->paddr - pages->dma_pages[page_id].page_p_addr);
 	return link_desc_va;
@@ -2118,6 +2147,20 @@ void __dp_rx_add_to_free_desc_list_reuse(union dp_rx_desc_list_elem_t **head,
 }
 #endif
 
+/**
+ * dp_rx_desc_paddr_sanity_check() - paddr sanity for ring desc vs rx_desc
+ * @rx_desc: rx descriptor
+ * @ring_paddr: paddr obatined from the ring
+ *
+ * Return: QDF_STATUS
+ */
+static inline
+bool dp_rx_desc_paddr_sanity_check(struct dp_rx_desc *rx_desc,
+				   uint64_t ring_paddr)
+{
+	return (ring_paddr == qdf_nbuf_get_frag_paddr(rx_desc->nbuf, 0));
+}
+
 #ifdef RX_DESC_DEBUG_CHECK
 /**
  * dp_rx_desc_check_magic() - check the magic value in dp_rx_desc
@@ -2183,20 +2226,6 @@ void dp_rx_desc_frag_prep(struct dp_rx_desc *rx_desc,
 {
 }
 #endif /* DP_RX_MON_MEM_FRAG */
-
-/**
- * dp_rx_desc_paddr_sanity_check() - paddr sanity for ring desc vs rx_desc
- * @rx_desc: rx descriptor
- * @ring_paddr: paddr obatined from the ring
- *
- * Return: QDF_STATUS
- */
-static inline
-bool dp_rx_desc_paddr_sanity_check(struct dp_rx_desc *rx_desc,
-				   uint64_t ring_paddr)
-{
-	return (ring_paddr == qdf_nbuf_get_frag_paddr(rx_desc->nbuf, 0));
-}
 #else
 
 static inline bool dp_rx_desc_check_magic(struct dp_rx_desc *rx_desc)
@@ -2231,13 +2260,6 @@ void dp_rx_desc_frag_prep(struct dp_rx_desc *rx_desc,
 {
 }
 #endif /* DP_RX_MON_MEM_FRAG */
-
-static inline
-bool dp_rx_desc_paddr_sanity_check(struct dp_rx_desc *rx_desc,
-				   uint64_t ring_paddr)
-{
-	return true;
-}
 #endif /* RX_DESC_DEBUG_CHECK */
 
 /**
@@ -2528,39 +2550,39 @@ void dp_rx_cksum_offload(struct dp_pdev *pdev,
 	//TODO - Move this to ring desc api
 	//HAL_RX_MSDU_DESC_IP_CHKSUM_FAIL_GET
 	//HAL_RX_MSDU_DESC_TCP_UDP_CHKSUM_FAIL_GET
-	uint32_t ip_csum_err, tcp_udp_csum_er;
+	uint32_t ip_csum_err, tcp_udp_csum_er, ip_frag;
 
 	hal_rx_tlv_csum_err_get(pdev->soc->hal_soc, rx_tlv_hdr, &ip_csum_err,
-				&tcp_udp_csum_er);
+				&tcp_udp_csum_er, &ip_frag);
 
-	if (qdf_nbuf_is_ipv4_pkt(nbuf)) {
-		if (qdf_likely(!ip_csum_err)) {
+	if (qdf_unlikely(ip_frag)) {
+		if (qdf_unlikely(qdf_is_dp_pkt_timestamp_enabled()))
 			cksum.l4_result = QDF_NBUF_RX_CKSUM_TCP_UDP_UNNECESSARY;
-			if (qdf_nbuf_is_ipv4_udp_pkt(nbuf) ||
-			    qdf_nbuf_is_ipv4_tcp_pkt(nbuf)) {
-				if (qdf_likely(!tcp_udp_csum_er)) {
-					cksum.csum_level = 1;
-				} else {
-					cksum.l4_result =
-						QDF_NBUF_RX_CKSUM_NONE;
-					DP_STATS_INC(pdev,
-						     err.tcp_udp_csum_err, 1);
-				}
-			}
+		goto bypass_tcp_udp;
+	}
+
+	if (qdf_unlikely(ip_csum_err)) {
+		DP_STATS_INC(pdev, err.ip_csum_err, 1);
+		goto bypass_tcp_udp;
+	}
+
+	if (qdf_nbuf_is_ipv4_udp_pkt(nbuf) ||
+	    qdf_nbuf_is_ipv4_tcp_pkt(nbuf)) {
+		if (qdf_likely(!tcp_udp_csum_er)) {
+			cksum.l4_result = QDF_NBUF_RX_CKSUM_TCP_UDP_UNNECESSARY;
+			cksum.csum_level = 1;
 		} else {
-			DP_STATS_INC(pdev, err.ip_csum_err, 1);
+		    DP_STATS_INC(pdev, err.tcp_udp_csum_err, 1);
 		}
 	} else if (qdf_nbuf_is_ipv6_udp_pkt(nbuf) ||
 		   qdf_nbuf_is_ipv6_tcp_pkt(nbuf)) {
-		if (qdf_likely(!ip_csum_err && !tcp_udp_csum_er))
+		if (qdf_likely(!tcp_udp_csum_er))
 			cksum.l4_result = QDF_NBUF_RX_CKSUM_TCP_UDP_UNNECESSARY;
-		else if (ip_csum_err) {
-			DP_STATS_INC(pdev, err.ip_csum_err, 1);
-		} else {
+		else
 			DP_STATS_INC(pdev, err.tcp_udp_csum_err, 1);
-		}
 	}
 
+bypass_tcp_udp:
 	qdf_nbuf_set_rx_cksum(nbuf, &cksum);
 }
 #else
@@ -3143,7 +3165,11 @@ void dp_rx_nbuf_unmap(struct dp_soc *soc,
 
 	dp_ipa_handle_rx_buf_smmu_mapping(soc, rx_desc->nbuf,
 					  rx_desc_pool->buf_size,
-					  false, __func__, __LINE__, 0);
+					  false, __func__,
+					  __LINE__, 0);
+	if (qdf_unlikely(rx_desc->is_ctrl_pkt))
+		rx_desc->is_ctrl_pkt = 0;
+
 	qdf_nbuf_unmap_nbytes_single(soc->osdev, rx_desc->nbuf,
 				     QDF_DMA_FROM_DEVICE,
 				     rx_desc_pool->buf_size);
@@ -3270,11 +3296,13 @@ end:
 
 static inline QDF_STATUS
 dp_peer_rx_reorder_queue_setup(struct dp_soc *soc, struct dp_peer *peer,
-			       uint32_t tid_bitmap, uint32_t ba_window_size)
+			       uint32_t tid_bitmap, uint32_t ba_window_size,
+			       bool per_tid_ba)
 {
 	return soc->arch_ops.dp_peer_rx_reorder_queue_setup(soc,
 							    peer, tid_bitmap,
-							    ba_window_size);
+							    ba_window_size,
+							    per_tid_ba);
 }
 
 static inline
@@ -3721,7 +3749,6 @@ QDF_STATUS dp_rx_desc_sanity(struct dp_soc *soc, hal_soc_handle_t hal_soc,
 }
 #endif
 
-#ifdef RX_DESC_DEBUG_CHECK
 /**
  * dp_rx_desc_nbuf_sanity_check - Add sanity check to catch REO rx_desc paddr
  *				  corruption
@@ -3734,15 +3761,6 @@ QDF_STATUS dp_rx_desc_sanity(struct dp_soc *soc, hal_soc_handle_t hal_soc,
 QDF_STATUS dp_rx_desc_nbuf_sanity_check(struct dp_soc *soc,
 					hal_ring_desc_t ring_desc,
 					struct dp_rx_desc *rx_desc);
-#else
-static inline
-QDF_STATUS dp_rx_desc_nbuf_sanity_check(struct dp_soc *soc,
-					hal_ring_desc_t ring_desc,
-					struct dp_rx_desc *rx_desc)
-{
-	return QDF_STATUS_SUCCESS;
-}
-#endif
 #endif /* QCA_HOST_MODE_WIFI_DISABLED */
 
 /**
@@ -3956,6 +3974,139 @@ dp_rx_get_stats_arr_idx_from_link_id(qdf_nbuf_t nbuf,
 }
 #endif /* CONFIG_NBUF_AP_PLATFORM */
 
+int dp_rx_err_exception(struct dp_soc *soc, hal_ring_desc_t ring_desc);
+
+#ifdef WLAN_FEATURE_DP_RX_RING_HISTORY
+/**
+ * dp_rx_err_ring_record_entry() - Record rx err ring history
+ * @soc: Datapath soc structure
+ * @paddr: paddr of the buffer in RX err ring
+ * @sw_cookie: SW cookie of the buffer in RX err ring
+ * @rbm: Return buffer manager of the buffer in RX err ring
+ *
+ * Return: None
+ */
+static inline void
+dp_rx_err_ring_record_entry(struct dp_soc *soc, uint64_t paddr,
+			    uint32_t sw_cookie, uint8_t rbm)
+{
+	struct dp_buf_info_record *record;
+	uint32_t idx;
+
+	if (qdf_unlikely(!soc->rx_err_ring_history))
+		return;
+
+	idx = dp_history_get_next_index(&soc->rx_err_ring_history->index,
+					DP_RX_ERR_HIST_MAX);
+
+	/* No NULL check needed for record since its an array */
+	record = &soc->rx_err_ring_history->entry[idx];
+
+	record->timestamp = qdf_get_log_timestamp();
+	record->hbi.paddr = paddr;
+	record->hbi.sw_cookie = sw_cookie;
+	record->hbi.rbm = rbm;
+}
+#else
+static inline void
+dp_rx_err_ring_record_entry(struct dp_soc *soc, uint64_t paddr,
+			    uint32_t sw_cookie, uint8_t rbm)
+{
+}
+#endif
+
+/**
+ * dp_rx_bar_frame_handle() - Function to handle err BAR frames
+ * @soc: core DP main context
+ * @ring_desc: Hal ring desc
+ * @rx_desc: dp rx desc
+ * @mpdu_desc_info: mpdu desc info
+ * @err_status: error status
+ * @err_code: error code
+ *
+ * Handle the error BAR frames received. Ensure the SOC level
+ * stats are updated based on the REO error code. The BAR frames
+ * are further processed by updating the Rx tids with the start
+ * sequence number (SSN) and BA window size. Desc is returned
+ * to the free desc list
+ *
+ * Return: none
+ */
+void
+dp_rx_bar_frame_handle(struct dp_soc *soc,
+		       hal_ring_desc_t ring_desc,
+		       struct dp_rx_desc *rx_desc,
+		       struct hal_rx_mpdu_desc_info *mpdu_desc_info,
+		       uint8_t err_status,
+		       uint32_t err_code);
+
+/**
+ * dp_rx_msdus_drop() - Drops all MSDU's per MPDU
+ *
+ * @soc: core txrx main context
+ * @ring_desc: opaque pointer to the REO error ring descriptor
+ * @mpdu_desc_info: MPDU descriptor information from ring descriptor
+ * @mac_id: mac ID
+ * @pn_err: PN Check failed
+ *
+ * This function is used to drop all MSDU in an MPDU
+ *
+ * Return: uint32_t: No. of elements processed
+ */
+uint32_t
+dp_rx_msdus_drop(struct dp_soc *soc, hal_ring_desc_t ring_desc,
+		 struct hal_rx_mpdu_desc_info *mpdu_desc_info,
+		 uint8_t *mac_id, bool pn_err);
+
+/**
+ * dp_rx_reo_err_entry_process() - Handles for REO error entry processing
+ *
+ * @soc: core txrx main context
+ * @ring_desc: opaque pointer to the REO error ring descriptor
+ * @mpdu_desc_info: pointer to mpdu level description info
+ * @link_desc_va: pointer to msdu_link_desc virtual address
+ * @err_code: reo error code fetched from ring entry
+ *
+ * Function to handle msdus fetched from msdu link desc, currently
+ * support REO error NULL queue, 2K jump, OOR.
+ *
+ * Return: msdu count processed
+ */
+uint32_t
+dp_rx_reo_err_entry_process(struct dp_soc *soc,
+			    void *ring_desc,
+			    struct hal_rx_mpdu_desc_info *mpdu_desc_info,
+			    void *link_desc_va,
+			    enum hal_reo_error_code err_code);
+
+/**
+ * dp_rx_err_dup_frame() - record duplicate frame stats if
+ *                         txrx_peer is valid
+ * @soc: core txrx main context
+ * @mpdu_desc_info: pointer to mpdu level description info
+ *
+ * Return: None
+ */
+static inline void
+dp_rx_err_dup_frame(struct dp_soc *soc,
+		    struct hal_rx_mpdu_desc_info *mpdu_desc_info)
+{
+	struct dp_txrx_peer *txrx_peer = NULL;
+	dp_txrx_ref_handle txrx_ref_handle = NULL;
+	uint16_t peer_id;
+
+	peer_id =
+		dp_rx_peer_metadata_peer_id_get(soc,
+						mpdu_desc_info->peer_meta_data);
+	txrx_peer = dp_tgt_txrx_peer_get_ref_by_id(soc, peer_id,
+						   &txrx_ref_handle,
+						   DP_MOD_ID_RX_ERR);
+	if (txrx_peer) {
+		DP_STATS_INC(txrx_peer->vdev, rx.duplicate_count, 1);
+		dp_txrx_peer_unref_delete(txrx_ref_handle, DP_MOD_ID_RX_ERR);
+	}
+}
+
 #ifdef WLAN_DP_LOAD_BALANCE_SUPPORT
 void dp_rx_calculate_per_ring_pkt_avg(struct cdp_soc_t *cdp_soc);
 void dp_rx_get_per_ring_pkt_avg(struct cdp_soc_t *cdp_soc,
@@ -4021,6 +4172,95 @@ dp_rx_buffers_replenish_on_demand(struct cdp_soc_t *cdp_soc,
 				  uint32_t num_buffers, uint32_t pdev_id)
 {
 	return 0;
+}
+#endif
+
+#ifdef DP_FEATURE_RX_BUFFER_RECYCLE
+#if defined(IPA_OFFLOAD) && !defined(DP_RX_BUFFER_OPTIMIZATION)
+static inline void
+dp_rx_page_pool_get_buf_params(size_t *buf_size, int *align)
+{
+	*buf_size = PAGE_SIZE;
+	*align = 0;
+}
+#else
+static inline void
+dp_rx_page_pool_get_buf_params(size_t *buf_size, int *align)
+{
+	if (RX_DATA_BUFFER_OPT_ALIGNMENT)
+		*buf_size += RX_DATA_BUFFER_OPT_ALIGNMENT - 1;
+	*buf_size += QDF_SHINFO_SIZE;
+	*buf_size = QDF_NBUF_ALIGN(*buf_size);
+
+	*align = RX_DATA_BUFFER_OPT_ALIGNMENT;
+}
+#endif
+#endif /* DP_FEATURE_RX_BUFFER_RECYCLE */
+
+#ifdef DRIVER_PASSTHRU_MODE
+/**
+ * dp_rx_err_handle_passthru_msdu_buf() - Process passthru msdu buffers received
+ * on rx err ring
+ * @soc: DP SoC handle
+ * @ring_desc: error ring descriptor
+ *
+ * This function processes passthru msdu buffers received on rx err ring.
+ *
+ * Return: lmac id
+ */
+int dp_rx_err_handle_passthru_msdu_buf(struct dp_soc *soc,
+				       hal_ring_desc_t ring_desc);
+
+/**
+ * dp_rx_deliver_raw_passthru() - Deliver raw passthru packets to stack
+ * @soc: DP SoC handle
+ * @vdev: dp vdev handle
+ * @txrx_peer: txrx peer handle
+ * @nbuf: network buffer
+ * @rx_pkt_tlvs: rx packet tlvs containing valid msdu end tlvs
+ *
+ * This function processes passthru msdu buffers and delivers them to stack
+ *
+ * Return: 0 on success else non-zero value on failure
+ */
+int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
+			       struct dp_txrx_peer *txrx_peer, qdf_nbuf_t nbuf,
+			       uint8_t *rx_pkt_tlvs);
+
+/**
+ * dp_rx_is_passthru_msdu_buf() - check whether the received msdu buffer is
+ *  from a passthru peer or not.
+ * @soc: DP SoC handle
+ * @mpdu_desc_info: mpdu descriptor information
+ *
+ * This function checks whether the received msdu buffer is from a passthru
+ * peer or not.
+ *
+ * Return: true for success else false.
+ */
+bool dp_rx_is_passthru_msdu_buf(struct dp_soc *soc,
+				struct hal_rx_mpdu_desc_info *mpdu_desc_info);
+#else
+static inline
+int dp_rx_err_handle_passthru_msdu_buf(struct dp_soc *soc,
+				       hal_ring_desc_t ring_desc)
+{
+	return MAX_PDEV_CNT;
+}
+
+static inline
+int dp_rx_deliver_raw_passthru(struct dp_soc *soc, struct dp_vdev *vdev,
+			       struct dp_txrx_peer *txrx_peer, qdf_nbuf_t nbuf,
+			       uint8_t *rx_pkt_tlvs)
+{
+	return -EINVAL;
+}
+
+static inline
+bool dp_rx_is_passthru_msdu_buf(struct dp_soc *soc,
+				struct hal_rx_mpdu_desc_info *mpdu_desc_info)
+{
+	return false;
 }
 #endif
 #endif /* _DP_RX_H */

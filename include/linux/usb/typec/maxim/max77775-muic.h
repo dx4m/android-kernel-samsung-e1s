@@ -374,6 +374,7 @@ extern int max77775_muic_remove(struct max77775_usbc_platform_data *usbc_data);
 extern void max77775_muic_shutdown(struct max77775_usbc_platform_data *usbc_data);
 extern int max77775_muic_suspend(struct max77775_usbc_platform_data *usbc_data);
 extern int max77775_muic_resume(struct max77775_usbc_platform_data *usbc_data);
+extern void max77775_muic_set_com_open(struct max77775_muic_data *muic_data);
 #if IS_ENABLED(CONFIG_HV_MUIC_MAX77775_AFC)
 extern bool max77775_muic_check_is_enable_afc(struct max77775_muic_data *muic_data, muic_attached_dev_t new_dev);
 extern void max77775_muic_check_afc_disabled(struct max77775_muic_data *muic_data);

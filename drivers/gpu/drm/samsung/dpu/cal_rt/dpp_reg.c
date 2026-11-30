@@ -1241,7 +1241,7 @@ static int dma_dpp_reg_set_format(u32 id, struct dpp_params_info *p,
 		odma_reg_set_format(id, fmt_info->dma_fmt);
 		if (test_bit(DPP_ATTR_DPP, &attr)) {
 			dpp_reg_set_bpc_mode(id, p->in_bpc);
-			dpp_reg_set_uv_offset(id, 0, 0);
+			dpp_reg_set_uv_offset(id, 0x2, 0x2);
 			dpp_reg_set_alpha_type(id, alpha_type);
 			dpp_reg_set_format(id, fmt_info->dpp_fmt);
 		}

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -659,7 +659,9 @@ static void hif_ipci_ce_irq_set_affinity_hint(struct hif_softc *scn)
 		return;
 	}
 	for (ce_id = 0; ce_id < scn->ce_count; ce_id++) {
-		if (host_ce_conf[ce_id].flags & CE_ATTR_DISABLE_INTR)
+		/* skip affine to perf if the ce is used for datapath */
+		if ((host_ce_conf[ce_id].flags & CE_ATTR_DISABLE_INTR) ||
+		    hif_is_datapath_ce(scn->ce_id_to_state[ce_id]))
 			continue;
 		qdf_cpumask_copy(&updated_mask, &ce_cpu_mask);
 		ret = hif_affinity_mgr_set_ce_irq_affinity(scn, ipci_sc->ce_msi_irq_num[ce_id],
@@ -914,9 +916,14 @@ bool hif_ipci_needs_bmi(struct hif_softc *scn)
 #ifdef FORCE_WAKE
 int hif_force_wake_request(struct hif_opaque_softc *hif_handle)
 {
-	uint32_t timeout = 0;
 	struct hif_softc *scn = (struct hif_softc *)hif_handle;
 	struct hif_ipci_softc *ipci_scn = HIF_GET_IPCI_SOFTC(scn);
+	uint32_t start_time, curr_time, end_time;
+
+	if (qdf_is_fw_down()) {
+		hif_info("F.W is down failed to send force wake request");
+		return -EINVAL;
+	}
 
 	if (pld_force_wake_request(scn->qdf_dev->dev)) {
 		hif_err_rl("force wake request send failed");
@@ -924,19 +931,24 @@ int hif_force_wake_request(struct hif_opaque_softc *hif_handle)
 	}
 
 	HIF_STATS_INC(ipci_scn, mhi_force_wake_request_vote, 1);
+
+	start_time = curr_time = qdf_system_ticks_to_msecs(qdf_system_ticks());
+	end_time = start_time + FORCE_WAKE_DELAY_TIMEOUT_MS;
+
 	while (!pld_is_device_awake(scn->qdf_dev->dev) &&
-	       timeout <= FORCE_WAKE_DELAY_TIMEOUT_MS) {
+	       ((int)(end_time - curr_time) > 0)) {
 		if (qdf_in_interrupt())
 			qdf_mdelay(FORCE_WAKE_DELAY_MS);
 		else
-			qdf_sleep(FORCE_WAKE_DELAY_MS);
+			qdf_sleep_uninterruptible(FORCE_WAKE_DELAY_MS);
 
-		timeout += FORCE_WAKE_DELAY_MS;
+		curr_time = qdf_system_ticks_to_msecs(qdf_system_ticks());
 	}
 
 	if (pld_is_device_awake(scn->qdf_dev->dev) <= 0) {
-		hif_err("Unable to wake up mhi, timeout %d ref count %d",
-			timeout, pld_is_device_awake(scn->qdf_dev->dev));
+		hif_err("Unable to wake up mhi, start time %u end time %u current time %u ref count %d",
+			start_time, end_time, curr_time,
+			pld_is_device_awake(scn->qdf_dev->dev));
 		HIF_STATS_INC(ipci_scn, mhi_force_wake_failure, 1);
 		hif_force_wake_release(hif_handle);
 		return -EINVAL;
@@ -953,6 +965,12 @@ int hif_force_wake_release(struct hif_opaque_softc *hif_handle)
 	int ret;
 	struct hif_softc *scn = (struct hif_softc *)hif_handle;
 	struct hif_ipci_softc *ipci_scn = HIF_GET_IPCI_SOFTC(scn);
+
+	if (qdf_is_fw_down()) {
+		HIF_STATS_INC(ipci_scn, mhi_force_wake_release_failure, 1);
+		hif_info("F.W is recovering/down skip successful force_wake_release");
+		return 0;
+	}
 
 	ret = pld_force_wake_release(scn->qdf_dev->dev);
 	if (ret) {
@@ -1101,5 +1119,61 @@ int hif_ipci_disable_grp_irqs(struct hif_softc *scn)
 		ipci_scn->grp_irqs_disabled = true;
 
 	return status;
+}
+#endif
+#ifdef IPA_OPT_WIFI_DP
+int hif_prevent_l1(struct hif_opaque_softc *hif)
+{
+	int status;
+
+	status = hif_force_wake_request(hif);
+	if (status)
+		hif_err("Force wake request error");
+
+	return status;
+}
+
+void hif_allow_l1(struct hif_opaque_softc *hif)
+{
+	int status;
+
+	status = hif_force_wake_release(hif);
+	if (status)
+		hif_err("Force wake release error");
+}
+
+QDF_STATUS hif_disable_rtpm(struct hif_opaque_softc *hif,
+			    uint32_t id)
+{
+	struct hif_softc *hif_softc = (struct hif_softc *)hif;
+	QDF_STATUS ret;
+
+	ret = hif_rtpm_get(HIF_RTPM_GET_SYNC,
+			   id);
+	if (ret == QDF_STATUS_SUCCESS)
+		qdf_atomic_inc(&hif_softc->opt_wifi_dp_rtpm_cnt);
+
+	hif_info("opt_dp: pcie link up count %d",
+		 qdf_atomic_read(&hif_softc->opt_wifi_dp_rtpm_cnt));
+	return ret;
+}
+
+QDF_STATUS hif_enable_rtpm(struct hif_opaque_softc *hif,
+			   uint32_t id)
+{
+	struct hif_softc *hif_softc = (struct hif_softc *)hif;
+	QDF_STATUS ret = QDF_STATUS_SUCCESS;
+
+	if (qdf_atomic_read(&hif_softc->opt_wifi_dp_rtpm_cnt) > 0) {
+		ret = hif_rtpm_put(HIF_RTPM_PUT_ASYNC,
+				   id);
+		if (ret == QDF_STATUS_SUCCESS)
+			qdf_atomic_dec(&hif_softc->opt_wifi_dp_rtpm_cnt);
+	}
+
+	hif_info("opt_dp: pcie link down count %d",
+		 qdf_atomic_read(&hif_softc->opt_wifi_dp_rtpm_cnt));
+
+	return ret;
 }
 #endif

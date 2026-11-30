@@ -552,3 +552,10 @@ config SLSI_WLAN_STA_W_BRIDGEDAP
         default n
         help
           This option enables STA + bridged AP concurrency mode
+
+config SCSC_WLAN_WONDERTAP
+        bool "Enable wondertap"
+        depends on SOC_S5E9945
+        default n
+        help
+          This option enables wondertap

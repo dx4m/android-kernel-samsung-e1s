@@ -32,6 +32,10 @@
 #include "local_packet_capture.h"
 #endif
 
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+#include <wonder/wondertap.h>
+#endif
+
 #define SUPPORTED_OLD_VERSION   0
 
 static bool invalid_amsdu_panic;
@@ -620,6 +624,106 @@ static struct sk_buff *slsi_parse_and_pull_ma_unitdata_ind_signal(struct slsi_de
 	return skb;
 }
 
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+static int slsi_rx_wondertap_push_msdu_frame(struct net_device *dev, struct ieee80211_hdr *hdr, struct sk_buff **skb_pointer)
+{
+#ifdef CONFIG_SCSC_WLAN_EHT
+	struct netdev_vif *ndev_vif = netdev_priv(dev);
+	int link_id;
+#endif
+	struct sk_buff *skb = *skb_pointer;
+	struct slsi_skb_cb   *skb_cb = (struct slsi_skb_cb *)skb->cb;
+	struct msduhdr *msdu_hdr;
+	int offset = 0;
+	u8 *qc = NULL;
+	const u8 *da;
+
+	if (skb_headroom(skb) < sizeof(struct msduhdr)) {
+		struct sk_buff *skb2 = NULL;
+
+		skb2 = skb_realloc_headroom(skb, sizeof(struct msduhdr));
+		if (!skb2)
+			return -EINVAL;
+		consume_skb(skb);
+		skb = skb2;
+		skb_cb = (struct slsi_skb_cb *)skb->cb;
+		*skb_pointer = skb;
+	}
+
+	skb_push(skb, sizeof(struct msduhdr));
+	msdu_hdr = (struct msduhdr *)skb->data;
+	memset(msdu_hdr, 0, sizeof(struct msduhdr));
+
+	if (ieee80211_has_fromds(hdr->frame_control) || ieee80211_has_tods(hdr->frame_control))
+		skb_cb->is_tdls = false;
+	else
+		skb_cb->is_tdls = true;
+
+	/* 1.get seq control */
+	skb_cb->seq_num = (le16_to_cpu(hdr->seq_ctrl) & IEEE80211_SCTL_SEQ) >> 4;
+
+	/* 2.calc offset & del 80211_hdr */
+	if (ieee80211_has_a4(hdr->frame_control)) {
+		offset += sizeof(struct ieee80211_hdr);
+		SLSI_NET_DBG4(dev, SLSI_RX, "80211 header has 4addr offset:%d\n", offset);
+	} else {
+		offset += sizeof(struct ieee80211_hdr_3addr);
+	}
+
+	if (ieee80211_is_data_qos(hdr->frame_control)) {
+		qc = ieee80211_get_qos_ctl(hdr);
+		offset += IEEE80211_QOS_CTL_LEN;
+		SLSI_NET_DBG4(dev, SLSI_RX, "80211 header has QoS_CTL offset:%d\n", offset);
+		/* save priority from qos_ctl */
+		skb_cb->tid = qc[0] & IEEE80211_QOS_CTL_TID_MASK;
+	} else {
+		/* save priority for non-QoS tid */
+		skb_cb->tid = FAPI_PRIORITY_CONTENTION;
+	}
+
+	if (ieee80211_has_order(hdr->frame_control)) {
+		offset += IEEE80211_HT_CTL_LEN;
+		SLSI_NET_DBG4(dev, SLSI_RX, "80211 header has HT_CTL offset:%d\n", offset);
+	}
+
+	if (qc && (*qc & IEEE80211_QOS_CTL_A_MSDU_PRESENT)) {
+		/* 4.A-MSDU payload  just pull 80211_hdr */
+		skb_cb->is_amsdu = true;
+		/* Check if this is right offset */
+		memcpy(msdu_hdr, skb->data + offset, sizeof(struct msduhdr));
+		SLSI_NET_DBG4(dev, SLSI_RX, "Packet is A-MSDU offset:%d\n", offset);
+	} else {
+		skb_pull(skb, sizeof(struct msduhdr));
+		struct ethhdr *eth_hdr = skb_push(skb, sizeof(struct ethhdr));
+		/* 4.MSDU remove llc and add eth_hdr */
+		SLSI_ETHER_COPY(eth_hdr->h_source, ieee80211_get_SA(hdr));
+#ifdef CONFIG_SCSC_WLAN_EHT
+		for (link_id = 0; link_id < MAX_NUM_MLD_LINKS; link_id++) {
+			if (!(ndev_vif->sta.valid_links & BIT(link_id)))
+				continue;
+
+			if (SLSI_ETHER_EQUAL(ieee80211_get_DA(hdr), ndev_vif->sta.links[link_id].addr))
+				break;
+		}
+		da = (link_id >= MAX_NUM_MLD_LINKS) ? ieee80211_get_DA(hdr) : dev->dev_addr;
+#else
+		da = ieee80211_get_DA(hdr);
+#endif
+		/**
+		 * skb->data[offset - ETH_ALEN] and ieee80211_get_DA(hdr)
+		 * can have memory overlapping which leads to data corruption.
+		 * Especially when addr3 is used for DA.
+		 * We use memmove which considers memory overlapping case.
+		 * https://man7.org/linux/man-pages/man3/memmove.3.html
+		 */
+		SLSI_ETHER_COPY(eth_hdr->h_dest, da);
+		memcpy(&eth_hdr->h_proto, da + ETH_ALEN, sizeof(__be16));
+	}
+	skb->active_extensions = 0;
+	return 0;
+}
+#endif
+
 static int slsi_get_msdu_frame(struct net_device *dev, struct sk_buff *skb)
 {
 #ifdef CONFIG_SCSC_WLAN_EHT
@@ -764,7 +868,11 @@ void slsi_rx_data_deliver_skb(struct slsi_dev *sdev, struct net_device *dev, str
 
 	eth_hdr = (struct ethhdr *)skb->data;
 	peer = slsi_get_peer_from_mac(sdev, dev, eth_hdr->h_source);
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+	if (ndev_vif->vif_type != FAPI_VIFTYPE_RELAY && !peer) {
+#else
 	if (!peer) {
+#endif
 		SLSI_NET_WARN(dev, "Packet dropped (no peer records)\n");
 		kfree_skb(skb);
 		return;
@@ -1041,14 +1149,26 @@ void slsi_rx_data_deliver_skb(struct slsi_dev *sdev, struct net_device *dev, str
 		}
 	}
 #endif
-
-		rx_skb->dev = to_dev;
-		rx_skb->ip_summed = CHECKSUM_NONE;
-		rx_skb->protocol = eth_type_trans(rx_skb, to_dev);
-
 		slsi_traffic_mon_event_rx(sdev, to_dev, rx_skb);
 
 		SLSI_NET_DBG4(to_dev, SLSI_RX, "pass %u bytes to local stack\n", rx_skb->len);
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+		if (ndev_vif->ifnum == SLSI_NET_INDEX_RELAY) {
+			slsi_skb_cb_init(rx_skb);
+			skb_pull(rx_skb, sizeof(struct ethhdr));
+			rx_skb->ip_summed = CHECKSUM_NONE;
+			rx_skb->dev = to_dev;
+			rx_skb->protocol = htons(ETH_P_802_2);
+			rx_skb->pkt_type = PACKET_OTHERHOST;
+			skb_reset_mac_header(rx_skb);
+			netif_receive_skb(rx_skb);
+			slsi_wake_lock_timeout(&sdev->wlan_wl_ma, msecs_to_jiffies(SLSI_RX_WAKELOCK_TIME));
+			return;
+		}
+#endif
+		rx_skb->dev = to_dev;
+		rx_skb->ip_summed = CHECKSUM_NONE;
+		rx_skb->protocol = eth_type_trans(rx_skb, to_dev);
 		slsi_skb_cb_init(rx_skb);
 #ifdef CONFIG_SCSC_WLAN_RX_NAPI
 #ifdef CONFIG_SCSC_WLAN_RX_NAPI_GRO
@@ -1095,6 +1215,56 @@ void slsi_rx_data_deliver_skb(struct slsi_dev *sdev, struct net_device *dev, str
 	}
 }
 
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+#define RADIOTAP_TSFT_LENGTH 8
+#define RADIOTAP_DBM_ANTSIGNAL_LENGTH 1
+#define RADIOTAP_PAD 1
+static int slsi_rx_wondertap_add_radiotap_header(struct net_device *dev, struct sk_buff **skb_pointer, s16 rssi, u32 timestamp)
+{
+	int extra_len = RADIOTAP_TSFT_LENGTH + RADIOTAP_DBM_ANTSIGNAL_LENGTH;
+	int rtap_len = sizeof(struct ieee80211_radiotap_header) + extra_len + RADIOTAP_PAD;
+	struct ieee80211_radiotap_header *rtap;
+	struct sk_buff *skb = *skb_pointer;
+	u8 *rtap_start;
+	u8 *pos;
+
+	if (skb_headroom(skb) < rtap_len) {
+		struct sk_buff *skb2 = NULL;
+
+		skb2 = skb_realloc_headroom(skb, rtap_len);
+		if (!skb2)
+			return -EINVAL;
+		consume_skb(skb);
+		skb = skb2;
+		*skb_pointer = skb;
+	}
+
+	rtap_start = skb_push(skb, rtap_len);
+	memset(rtap_start, 0, rtap_len);
+	rtap = (void *)rtap_start;
+	rtap->it_version = 0;
+	rtap->it_pad = 0;
+	rtap->it_len = cpu_to_le16(rtap_len);
+
+	/* TSFT + RSSI */
+	rtap->it_present = cpu_to_le32(
+		(1 << IEEE80211_RADIOTAP_TSFT) |
+		(1 << IEEE80211_RADIOTAP_DBM_ANTSIGNAL)
+	);
+
+	pos = (u8 *)rtap + sizeof(struct ieee80211_radiotap_header);
+
+	/* TSFT (8 bytes, 8-byte align) */
+	put_unaligned_le64((u64)timestamp, pos);
+	pos += 8;
+
+	/* RSSI (1 byte) */
+	*pos = (s8)rssi;
+
+	return 0;
+}
+#endif
+
 #ifdef CONFIG_SCSC_WLAN_NAPI_PER_NETDEV
 void slsi_rx_data_ind(struct slsi_dev *sdev, struct net_device *dev, struct sk_buff *skb)
 #else
@@ -1107,12 +1277,17 @@ static void slsi_rx_data_ind(struct slsi_dev *sdev, struct net_device *dev, stru
 	struct ethhdr *eth_hdr;
 	bool delayed = (fapi_get_u16(skb, u.ma_unitdata_ind.configuration_option) & FAPI_OPTION_DELAYED);
 	bool last_pkt = (fapi_get_u16(skb, u.ma_unitdata_ind.configuration_option) & FAPI_OPTION_LAST);
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+	s16 rssi = fapi_get_s16(skb, u.ma_unitdata_ind.rssi);
+	u32 timestamp = fapi_get_u32(skb, u.ma_unitdata_ind.timestamp);
+	int radiotap_headroom = sizeof(struct ieee80211_radiotap_header) + RADIOTAP_TSFT_LENGTH + RADIOTAP_DBM_ANTSIGNAL_LENGTH + RADIOTAP_PAD;
+	bool is_wonder_data_frame = false;
+#endif
 
 	skb = slsi_parse_and_pull_ma_unitdata_ind_signal(sdev, skb);
 	if (!skb)
 		return;
 
-	skb_cb = (struct slsi_skb_cb *)skb->cb;
 	/* pass the data up if the VIF type is Monitor */
 	if (ndev_vif->vif_type == FAPI_VIFTYPE_MONITOR) {
 		skb_reset_mac_header(skb);
@@ -1127,11 +1302,74 @@ static void slsi_rx_data_ind(struct slsi_dev *sdev, struct net_device *dev, stru
 		return;
 	}
 
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+	if (ndev_vif->vif_type == FAPI_VIFTYPE_RELAY) {
+		u8 hdr11_buf[sizeof(struct ieee80211_hdr) + IEEE80211_QOS_CTL_LEN];
+		struct ieee80211_hdr *hdr11 = (struct ieee80211_hdr *)hdr11_buf;
+		size_t hdr11_copy_len = min_t(size_t, skb->len, sizeof(hdr11_buf));
+		const u8 *da;
+
+		/* Deep copy the 802.11 header into a local buffer so subsequent skb
+		 * realloc paths (skb_copy_expand below, skb_realloc_headroom inside
+		 * slsi_rx_wondertap_add_radiotap_header / slsi_rx_wondertap_push_msdu_frame)
+		 * cannot leave us with a dangling pointer into the original skb.
+		 */
+		memcpy(hdr11_buf, skb->data, hdr11_copy_len);
+		da = ieee80211_get_DA(hdr11);
+		is_wonder_data_frame = ieee80211_is_data(hdr11->frame_control);
+
+		if (!is_multicast_ether_addr(da) && compare_ether_addr(da, dev->dev_addr)) {
+			SLSI_NET_DBG4(dev, SLSI_RX, "drop packet which is unicast, but not targetting this device.\n");
+			kfree_skb(skb);
+			return;
+		}
+
+		if (skb_headroom(skb) < radiotap_headroom + sizeof(struct msdu_hdr)) {
+			struct sk_buff *skb2 = NULL;
+			skb2 = skb_copy_expand(skb, radiotap_headroom + sizeof(struct msdu_hdr), skb_tailroom(skb), GFP_ATOMIC);
+			if (!skb2) {
+				SLSI_NET_ERR(dev, "skb_copy_expand didn't expand for needed headroom\n");
+				dev_kfree_skb(skb);
+				return;
+			}
+			consume_skb(skb);
+			skb = skb2;
+		}
+		if (rssi > 0)
+			rssi = rssi - 1;
+		else if (rssi < 0)
+			rssi = rssi + 1;
+
+		slsi_rx_wondertap_add_radiotap_header(dev, &skb, rssi, timestamp);
+
+		if (!is_wonder_data_frame) {
+			slsi_skb_cb_init(skb);
+			skb->ip_summed = CHECKSUM_NONE;
+			skb->dev = dev;
+			skb->protocol = htons(ETH_P_802_2);
+			skb->pkt_type = PACKET_OTHERHOST;
+			skb_reset_mac_header(skb);
+			netif_receive_skb(skb);
+			slsi_wake_lock_timeout(&sdev->wlan_wl_ma, msecs_to_jiffies(SLSI_RX_WAKELOCK_TIME));
+			return;
+		}
+
+		if (slsi_rx_wondertap_push_msdu_frame(dev, hdr11, &skb)) {
+			WLBT_WARN_ON(1);
+			kfree_skb(skb);
+			return;
+		}
+	} else {
+#endif
 	if (slsi_get_msdu_frame(dev, skb)) {
 		WLBT_WARN_ON(1);
 		kfree_skb(skb);
 		return;
 	}
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+	}
+#endif
+	skb_cb = (struct slsi_skb_cb *)skb->cb;
 	eth_hdr = (struct ethhdr *)skb->data;
 	/* Populate wake reason stats here */
 	if (unlikely(slsi_skb_cb_get(skb)->wakeup)) {
@@ -1158,6 +1396,11 @@ static void slsi_rx_data_ind(struct slsi_dev *sdev, struct net_device *dev, stru
 		      skb_cb->discard,
 		      skb_cb->is_amsdu,
 		      skb_cb->is_tdls, delayed, last_pkt);
+
+	if (ndev_vif->vif_type == FAPI_VIFTYPE_RELAY) {
+		slsi_rx_data_deliver_skb(sdev, dev, skb, false);
+		return;
+	}
 
 	peer = slsi_get_peer_from_mac(sdev, dev, eth_hdr->h_source);
 	if (!peer) {

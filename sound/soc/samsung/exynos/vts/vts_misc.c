@@ -158,6 +158,12 @@ static unsigned int vts_fio_poll(struct file *file, poll_table *wait)
 	struct vts_data *data = (struct vts_data *)file->private_data;
 	int ret = 0;
 
+	if (data->poll_event_type & (EVENT_RESTART|EVENT_READY)) {
+		data->poll_event_type &= ~EVENT_READY;
+		ret = POLLIN | POLLRDNORM;
+		return ret;
+	}
+
 	poll_wait(file, &data->poll_wait_queue, wait);
 
 	if (data->poll_event_type & EVENT_READY) {

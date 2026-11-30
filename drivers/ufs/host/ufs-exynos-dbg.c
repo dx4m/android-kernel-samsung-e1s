@@ -31,7 +31,7 @@ struct exynos_ufs_memlog {
 };
 
 /* Structure for ufs cmd logging */
-#define MAX_CMD_LOGS    128
+#define MAX_CMD_LOGS    64
 /* Hardware */
 #define UIC_ARG_MIB_SEL(attr, sel)		((((attr) & 0xFFFF) << 16) |\
 						((sel) & 0xFFFF))
@@ -252,18 +252,14 @@ static void __ufs_print_sfr(struct ufs_vs_handle *handle,
 
 	struct ufs_dbg_mgr *mgr = (struct ufs_dbg_mgr *)handle->private;
 
-	pr_memlog(mgr->mem_log, ":---------------------------------------------------\n");
-	pr_memlog(mgr->mem_log, ":\t\tREGISTER\n");
-	pr_memlog(mgr->mem_log, ":---------------------------------------------------\n");
-	pr_memlog(mgr->mem_log, ": %30s\t%12s\t%14s\n",
+	pr_memlog(mgr->mem_log, ":\t\t --- REGISTER --- \n");
+	pr_memlog(mgr->mem_log, ": %s\t%12s\t%14s\n",
 				ufs_sfr_field_name[0],
 				ufs_sfr_field_name[1],
 				ufs_sfr_field_name[2]);
 #if IS_ENABLED(CONFIG_SAMSUNG_PRODUCT_SHIP)
-	dev_err(dev, ":---------------------------------------------------\n");
-	dev_err(dev, ":\t\tREGISTER\n");
-	dev_err(dev, ":---------------------------------------------------\n");
-	dev_err(dev, ": %30s\t%12s\t%14s\n",
+	dev_err(dev, ":\t\t --- REGISTER ---\n");
+	dev_err(dev, ": %s\t%12s\t%14s\n",
 		ufs_sfr_field_name[0],
 		ufs_sfr_field_name[1],
 		ufs_sfr_field_name[2]);
@@ -276,10 +272,10 @@ static void __ufs_print_sfr(struct ufs_vs_handle *handle,
 		/* show */
 		if (cfg->offset >= LOG_STD_HCI_SFR)
 			pr_memlog(mgr->mem_log, "\n");
-		pr_memlog(mgr->mem_log, ": %30s\t%#12x\t%#14x\n",
-				cfg->name, cfg->offset, cfg->val[SFR_VAL_H_0]);
+		pr_memlog(mgr->mem_log, ": %s\t%#12x\t%#14x\n",
+			cfg->name, cfg->offset, cfg->val[SFR_VAL_H_0]);
 #if IS_ENABLED(CONFIG_SAMSUNG_PRODUCT_SHIP)
-		dev_err(dev, ": %30s\t%#12x\t%#14x\n",
+		dev_err(dev, ": %s\t%#12x\t%#14x\n",
 			cfg->name, cfg->offset, cfg->val[SFR_VAL_H_0]);
 #endif
 		if (cfg->offset >= LOG_STD_HCI_SFR)
@@ -296,23 +292,17 @@ static void __ufs_print_attr(struct ufs_vs_handle *handle,
 {
 	struct ufs_dbg_mgr *mgr = (struct ufs_dbg_mgr *)handle->private;
 
-	pr_memlog(mgr->mem_log, ":---------------------------------------------------\n");
-	pr_memlog(mgr->mem_log, ":\t\tATTRIBUTE\n");
-	pr_memlog(mgr->mem_log, ":---------------------------------------------------\n");
-	pr_memlog(mgr->mem_log, ": %-30s\t%-12s%-14s\t%-14s\n",
+	pr_memlog(mgr->mem_log, ":\t\t --- ATTRIBUTE --- \n");
+	pr_memlog(mgr->mem_log, ": %s\t%-12s%-14s\n",
 				ufs_attr_field_name[0],
 				ufs_attr_field_name[1],
-				ufs_attr_field_name[2],
-				ufs_attr_field_name[3]);
+				ufs_attr_field_name[2]);
 #if IS_ENABLED(CONFIG_SAMSUNG_PRODUCT_SHIP)
-	dev_err(dev, ":---------------------------------------------------\n");
-	dev_err(dev, ":\t\tATTRIBUTE\n");
-	dev_err(dev, ":---------------------------------------------------\n");
-	dev_err(dev, ": %-30s\t%-12s%-14s\t%-14s\n",
+	dev_err(dev, ":\t\t --- ATTRIBUTE ---\n");
+	dev_err(dev, ": %s\t%-12s%-14s\n",
 		ufs_attr_field_name[0],
 		ufs_attr_field_name[1],
-		ufs_attr_field_name[2],
-		ufs_attr_field_name[3]);
+		ufs_attr_field_name[2]);
 #endif
 
 	while(cfg) {
@@ -322,13 +312,13 @@ static void __ufs_print_attr(struct ufs_vs_handle *handle,
 		/* show */
 		if (cfg->offset >= DBG_ATTR_UNIPRO)
 			pr_memlog(mgr->mem_log, "\n");
-		pr_memlog(mgr->mem_log, ": %#27x\t%#12x\t%#14x\t%#14x\n",
+		pr_memlog(mgr->mem_log, ": %#x\t%#12x\t%#14x\n",
 				cfg->mib, cfg->offset,
-				cfg->val[ATTR_VAL_H_0_L_0], cfg->val[ATTR_VAL_H_0_L_1]);
+				cfg->val[ATTR_VAL_H_0_L_0]);
 #if IS_ENABLED(CONFIG_SAMSUNG_PRODUCT_SHIP)
-		dev_err(dev, ": %#27x\t%#12x\t%#14x\t%#14x\n",
+		dev_err(dev, ": %#x\t%#12x\t%#14x\n",
 			cfg->mib, cfg->offset,
-			cfg->val[ATTR_VAL_H_0_L_0], cfg->val[ATTR_VAL_H_0_L_1]);
+			cfg->val[ATTR_VAL_H_0_L_0]);
 #endif
 		if (cfg->offset >= DBG_ATTR_UNIPRO)
 			pr_memlog(mgr->mem_log, "\n");
@@ -420,21 +410,15 @@ static void __ufs_print_cport(struct ufs_dbg_mgr *mgr, struct device *dev)
 	ptr = 0;
 
 	pr_memlog(mgr->mem_log, "cport logging finished\n");
-	pr_memlog(mgr->mem_log, ":---------------------------------------------------\n");
-	pr_memlog(mgr->mem_log, ":\t\tCPORT\n");
-	pr_memlog(mgr->mem_log, ":---------------------------------------------------\n");
+	pr_memlog(mgr->mem_log, ":\t\t --- CPORT ---\n");
 #ifdef CONFIG_SCSI_UFS_EXYNOS_DUMP_TO_CONSOLE
 	dev_err(dev, "cport logging finished\n");
-	dev_err(dev, ":---------------------------------------------------\n");
-	dev_err(dev, ":\t\tCPORT\n");
-	dev_err(dev, ":---------------------------------------------------\n");
+	dev_err(dev, ":\t\t --- CPORT --- \n");
 #endif
 	while (cur_ptr < total_size) {
 
 		if (ptr == 0) {
-			pr_memlog(mgr->mem_log, ":---------------------------------------------------\n");
-			pr_memlog(mgr->mem_log, ": \t\t%s \n", cport_ptr->name);
-			pr_memlog(mgr->mem_log, ":---------------------------------------------------\n");
+			pr_memlog(mgr->mem_log, ": \t\t --- %s ---\n", cport_ptr->name);
 
 			if (cport_ptr->mib == DBG_ATTR_CPORT_UTRL ||
 					cport_ptr->mib == DBG_ATTR_CPORT_UCD) {
@@ -494,14 +478,10 @@ static void __ufs_print_cmd_log(struct ufs_dbg_mgr *mgr, struct device *dev) {
 	last = (cmd_info->last + MAX_CMD_LOGS - 1) % MAX_CMD_LOGS;
 	spin_unlock_irqrestore(&mgr->cmd_lock, flags);
 
-	pr_memlog(mgr->mem_log, ":---------------------------------------------------\n");
-	pr_memlog(mgr->mem_log, ":\t\tSCSI CMD(%u)\n", total - 1);
-	pr_memlog(mgr->mem_log, ":---------------------------------------------------\n");
+	pr_memlog(mgr->mem_log, ":\t\t --- SCSI CMD(%u) --- \n", total - 1);
 	pr_memlog(mgr->mem_log, ": OP, TAG, LBA, SCT, RETRIES, STIME, ETIME, REQS\n\n");
 #ifdef CONFIG_SCSI_UFS_EXYNOS_DUMP_TO_CONSOLE
-	dev_err(dev, ":---------------------------------------------------\n");
-	dev_err(dev, ":\t\tSCSI CMD(%u)\n", total - 1);
-	dev_err(dev, ":---------------------------------------------------\n");
+	dev_err(dev, ":\t\t --- SCSI CMD(%u) --- \n", total - 1);
 	dev_err(dev, ": OP, TAG, LBA, SCT, RETRIES, STIME, ETIME, REQS\n\n");
 #endif
 
@@ -630,11 +610,11 @@ void exynos_ufs_dump_info(struct ufs_hba *hba,
 	memcpy(&mgr->ufs_stats, &hba->ufs_stats, sizeof(struct ufs_stats));
 
 	/* show context */
+	__ufs_print_cport(mgr, dev);
+	__ufs_print_evt_hist(mgr);
+	__ufs_print_cmd_log(mgr, dev);
 	__ufs_print_sfr(handle, dev, ufs_sfr);
 	__ufs_print_attr(handle, dev, ufs_log_attr);
-	__ufs_print_cport(mgr, dev);
-	__ufs_print_cmd_log(mgr, dev);
-	__ufs_print_evt_hist(mgr);
 
 	if (mgr->first_time == 0ULL)
 		mgr->first_time = mgr->time;

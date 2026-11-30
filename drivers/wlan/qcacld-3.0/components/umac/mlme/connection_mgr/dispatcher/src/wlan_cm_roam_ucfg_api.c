@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -26,6 +26,7 @@
 #include "../../core/src/wlan_cm_roam_offload.h"
 #include "wlan_reg_ucfg_api.h"
 #include "wlan_mlo_mgr_sta.h"
+#include "../../core/src/wlan_cm_roam_i.h"
 
 bool ucfg_is_rso_enabled(struct wlan_objmgr_pdev *pdev, uint8_t vdev_id)
 {
@@ -72,6 +73,10 @@ ucfg_user_space_enable_disable_rso(struct wlan_objmgr_pdev *pdev,
 	}
 	wlan_mlme_set_usr_disabled_roaming(psoc, !is_fast_roam_enabled);
 
+	if (is_fast_roam_enabled)
+		status = cm_roam_send_disable_config(psoc, vdev_id,
+						     !is_fast_roam_enabled);
+
 	/*
 	 * Supplicant_disabled_roaming flag is only effective for current
 	 * connection, it will be cleared during new connection.
@@ -106,6 +111,18 @@ ucfg_user_space_enable_disable_rso(struct wlan_objmgr_pdev *pdev,
 				      NULL, false);
 
 	return status;
+}
+
+void ucfg_set_roam_policy(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
+			  enum wlan_roam_policy roam_policy)
+{
+	return mlme_set_roam_policy(psoc, vdev_id, roam_policy);
+}
+
+enum wlan_roam_policy
+ucfg_get_roam_policy(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id)
+{
+	return mlme_get_roam_policy(psoc, vdev_id);
 }
 
 void
@@ -546,6 +563,12 @@ ucfg_cm_roam_send_vendor_handoff_param_req(struct wlan_objmgr_psoc *psoc,
 						     vendor_handoff_context);
 }
 
+void ucfg_cm_roam_reset_vendor_handoff_req(struct wlan_objmgr_psoc *psoc,
+					   uint8_t vdev_id)
+{
+	return cm_roam_reset_vendor_handoff_req(psoc, vdev_id);
+}
+
 bool
 ucfg_cm_roam_is_vendor_handoff_control_enable(struct wlan_objmgr_psoc *psoc)
 {
@@ -764,3 +787,10 @@ ucfg_cm_get_empty_scan_refresh_period_global(struct wlan_objmgr_psoc *psoc,
 
 	return QDF_STATUS_SUCCESS;
 }
+
+#ifdef WLAN_FEATURE_11BE_MLO
+void ucfg_cm_delete_crypto_keys_for_all_links(struct wlan_objmgr_vdev *vdev)
+{
+	cm_delete_crypto_keys_for_all_links(vdev);
+}
+#endif /* WLAN_FEATURE_11BE_MLO */

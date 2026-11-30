@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2015, 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -33,6 +33,9 @@
 #include <scheduler_api.h>
 #endif
 #include <wlan_cp_stats_chipset_stats.h>
+
+#define CM_ID_LSWITCH_BIT 0x10000000
+#define CM_ID_LINKADD_BIT 0x20000000
 
 #define CONNECT_REQ_PREFIX          0x0C000000
 #define DISCONNECT_REQ_PREFIX       0x0D000000
@@ -219,7 +222,7 @@ QDF_STATUS cm_try_next_candidate(struct cnx_mgr *cm_ctx,
 QDF_STATUS
 cm_resume_connect_after_peer_create(struct cnx_mgr *cm_ctx, wlan_cm_id *cm_id);
 
-#if defined(CONN_MGR_ADV_FEATURE) && defined(WLAN_FEATURE_11BE_MLO)
+#ifdef WLAN_FEATURE_11BE_MLO
 /**
  * cm_bss_peer_create_resp_mlo_attach() - Create MLO peer and attach objmgr peer
  * @vdev: VDEV object manager pointer
@@ -278,6 +281,25 @@ QDF_STATUS cm_connect_rsp(struct wlan_objmgr_vdev *vdev,
 QDF_STATUS cm_notify_connect_complete(struct cnx_mgr *cm_ctx,
 				      struct wlan_cm_connect_resp *resp,
 				      bool acquire_lock);
+
+#ifdef WLAN_FEATURE_11BE_MLO
+/**
+ * cm_update_link_channel_info - Update channel link info
+ * @vdev: Pointer to vdev object
+ * @mac_addr: Bssid for which channel info needs update
+ * @freq: Frequency of the given bssid
+ *
+ * Return: None
+ */
+void cm_update_link_channel_info(struct wlan_objmgr_vdev *vdev,
+				 struct qdf_mac_addr *mac_addr,
+				 qdf_freq_t freq);
+#else
+static inline void cm_update_link_channel_info(struct wlan_objmgr_vdev *vdev,
+					       struct qdf_mac_addr *mac_addr,
+					       qdf_freq_t freq)
+{}
+#endif
 
 /**
  * cm_update_scan_mlme_info() - This API would be called after connect complete
@@ -371,7 +393,6 @@ bool cm_find_bss_from_candidate_list(qdf_list_t *candidate_list,
 				     struct qdf_mac_addr *bssid,
 				     struct scan_cache_node **entry_found);
 
-#ifdef WLAN_POLICY_MGR_ENABLE
 /**
  * cm_hw_mode_change_resp() - HW mode change response
  * @pdev: pdev pointer
@@ -396,15 +417,6 @@ void cm_hw_mode_change_resp(struct wlan_objmgr_pdev *pdev, uint8_t vdev_id,
 QDF_STATUS cm_ser_connect_after_mode_change_resp(struct cnx_mgr *cm_ctx,
 						wlan_cm_id *cm_id,
 						enum wlan_cm_sm_evt event);
-#else
-static inline
-QDF_STATUS cm_ser_connect_after_mode_change_resp(struct cnx_mgr *cm_ctx,
-						wlan_cm_id *cm_id,
-						enum wlan_cm_sm_evt event)
-{
-	return QDF_STATUS_SUCCESS;
-}
-#endif
 
 /*************** DISCONNECT APIs ****************/
 
@@ -587,17 +599,10 @@ cm_handle_rso_stop_rsp(struct wlan_objmgr_vdev *vdev,
  *
  * Return: bool
  */
-#ifdef CONN_MGR_ADV_FEATURE
 static inline bool cm_ser_get_blocking_cmd(void)
 {
 	return true;
 }
-#else
-static inline bool cm_ser_get_blocking_cmd(void)
-{
-	return false;
-}
-#endif
 
 /**
  * cm_get_cm_id() - Get unique cm id for connect/disconnect request
@@ -642,7 +647,6 @@ cm_ext_t *cm_get_ext_hdl_fl(struct wlan_objmgr_vdev *vdev,
  */
 void cm_reset_active_cm_id(struct wlan_objmgr_vdev *vdev, wlan_cm_id cm_id);
 
-#ifdef CRYPTO_SET_KEY_CONVERGED
 /**
  * cm_set_key() - set wep or fils key on connection completion
  * @cm_ctx: connection manager context
@@ -654,9 +658,7 @@ void cm_reset_active_cm_id(struct wlan_objmgr_vdev *vdev, wlan_cm_id cm_id);
  */
 QDF_STATUS cm_set_key(struct cnx_mgr *cm_ctx, bool unicast,
 		      uint8_t key_idx, struct qdf_mac_addr *bssid);
-#endif
 
-#ifdef CONN_MGR_ADV_FEATURE
 /**
  * cm_store_wep_key() - store wep keys in crypto on connect active
  * @cm_ctx: connection manager context
@@ -707,6 +709,21 @@ QDF_STATUS cm_bss_select_ind_rsp(struct wlan_objmgr_vdev *vdev,
 static inline bool cm_is_link_switch_connect_req(struct cm_connect_req *req)
 {
 	return req->req.source == CM_MLO_LINK_SWITCH_CONNECT;
+}
+
+/**
+ * cm_is_link_add_connect_req() - API to check if connect request
+ * is for link add
+ * @req: connect request
+ *
+ * Return true if the request for connection is due to link add in link
+ * recfg or else return false.
+ *
+ * Return: bool
+ */
+static inline bool cm_is_link_add_connect_req(struct cm_connect_req *req)
+{
+	return req->req.source == CM_MLO_LINK_ADD_CONNECT;
 }
 
 /**
@@ -770,70 +787,47 @@ cm_is_link_switch_connect_resp(struct wlan_cm_connect_resp *resp)
 {
 	return cm_is_link_switch_cmd(resp->cm_id);
 }
-#else
-static inline void cm_store_wep_key(struct cnx_mgr *cm_ctx,
-				    struct wlan_cm_connect_req *req,
-				    wlan_cm_id cm_id)
-{}
 
-static inline QDF_STATUS
-cm_inform_dlm_connect_complete(struct wlan_objmgr_vdev *vdev,
-			       struct wlan_cm_connect_resp *resp)
+/**
+ * cm_is_link_add_cmd() - Check if CM ID is for link add connect request
+ * @cm_id: Connect manager request ID
+ *
+ * Return true if the bit corresponding to link add is set for @cm_id or
+ * else return false;
+ *
+ * Return: bool
+ */
+static inline bool cm_is_link_add_cmd(wlan_cm_id cm_id)
 {
-	return QDF_STATUS_SUCCESS;
+	return cm_id & CM_ID_LINKADD_BIT;
 }
 
 /**
- * cm_peer_create_on_bss_select_ind_resp() - Called to create peer
- * if bss select inidication's resp was success
- * @cm_ctx: connection manager context
- * @cm_id: Connection mgr ID assigned to this connect request.
+ * cm_is_link_add_connect_resp() - API to check if the connect response
+ * is for link add connect
+ * @resp: Connect response
  *
- * Return: QDF status
+ * Return true if connect response is for link add or else return false.
+ *
+ * Return: bool
  */
-QDF_STATUS
-cm_peer_create_on_bss_select_ind_resp(struct cnx_mgr *cm_ctx,
-				      wlan_cm_id *cm_id);
+static inline bool
+cm_is_link_add_connect_resp(struct wlan_cm_connect_resp *resp)
+{
+	return cm_is_link_add_cmd(resp->cm_id);
+}
 
 /**
- * cm_bss_select_ind_rsp() - Connection manager resp for bss
- * select indication
- * @vdev: vdev pointer
- * @status: Status
+ * cm_is_link_add_cmd_active() - API to check if current connect mgr
+ * Active request is link add
+ * @vdev: vdev object
  *
- * Return: QDF_STATUS
+ * Return true if current connection mgr active request is link add or
+ * else return false.
+ *
+ * Return: bool
  */
-QDF_STATUS cm_bss_select_ind_rsp(struct wlan_objmgr_vdev *vdev,
-				 QDF_STATUS status);
-
-static inline bool cm_is_link_switch_connect_req(struct cm_connect_req *req)
-{
-	return false;
-}
-
-static inline bool
-cm_is_link_switch_disconnect_req(struct cm_disconnect_req *req)
-{
-	return false;
-}
-
-static inline bool cm_is_link_switch_cmd(wlan_cm_id cm_id)
-{
-	return false;
-}
-
-static inline bool
-cm_is_link_switch_disconnect_resp(struct wlan_cm_discon_rsp *resp)
-{
-	return false;
-}
-
-static inline bool
-cm_is_link_switch_connect_resp(struct wlan_cm_connect_resp *resp)
-{
-	return false;
-}
-#endif
+bool cm_is_link_add_cmd_active(struct wlan_objmgr_vdev *vdev);
 
 #ifdef WLAN_FEATURE_FILS_SK
 /**
@@ -1120,7 +1114,6 @@ bool cm_is_vdev_disconnecting(struct wlan_objmgr_vdev *vdev);
  */
 bool cm_is_vdev_disconnected(struct wlan_objmgr_vdev *vdev);
 
-#ifdef CONN_MGR_ADV_FEATURE
 /**
  * cm_is_vdev_idle_due_to_link_switch() - Check if VDEV is in
  * IDLE state due to link switch
@@ -1132,13 +1125,6 @@ bool cm_is_vdev_disconnected(struct wlan_objmgr_vdev *vdev);
  * Return: bool
  */
 bool cm_is_vdev_idle_due_to_link_switch(struct wlan_objmgr_vdev *vdev);
-#else
-static inline bool
-cm_is_vdev_idle_due_to_link_switch(struct wlan_objmgr_vdev *vdev)
-{
-	return false;
-}
-#endif
 
 /**
  * cm_is_vdev_roaming() - check if vdev is in roaming state
@@ -1372,12 +1358,13 @@ cm_update_scan_mlme_on_disconnect(struct wlan_objmgr_vdev *vdev,
  * @pdev: Object manager pdev
  * @filter: Scan filter params
  * @list: List of candidates to be scored
+ * @allow_scan: Is scan allowed
  *
  * Return: void
  */
-void cm_calculate_scores(struct cnx_mgr *cm_ctx,
-			 struct wlan_objmgr_pdev *pdev,
-			 struct scan_filter *filter, qdf_list_t *list);
+void cm_calculate_scores(struct cnx_mgr *cm_ctx, struct wlan_objmgr_pdev *pdev,
+			 struct scan_filter *filter, qdf_list_t *list,
+			 bool allow_scan);
 
 /**
  * cm_req_lock_acquire() - Acquire connection manager request lock
@@ -1471,34 +1458,6 @@ static inline void cm_req_history_print(struct cnx_mgr *cm_ctx)
  * Return: QDF_STATUS
  */
 QDF_STATUS cm_activate_cmd_req_flush_cb(struct scheduler_msg *msg);
-#endif
-
-#ifndef CONN_MGR_ADV_FEATURE
-/**
- * cm_set_candidate_advance_filter_cb() - Set CM candidate advance
- * filter cb
- * @vdev: Objmgr vdev
- * @filter_fun: CM candidate advance filter cb
- *
- * Return: void
- */
-void cm_set_candidate_advance_filter_cb(
-		struct wlan_objmgr_vdev *vdev,
-		void (*filter_fun)(struct wlan_objmgr_vdev *vdev,
-				   struct scan_filter *filter));
-
-/**
- * cm_set_candidate_custom_sort_cb() - Set CM candidate custom sort cb
- * @vdev: Objmgr vdev
- * @sort_fun: CM candidate custom sort cb
- *
- * Return: void
- */
-void cm_set_candidate_custom_sort_cb(
-		struct wlan_objmgr_vdev *vdev,
-		void (*sort_fun)(struct wlan_objmgr_vdev *vdev,
-				 qdf_list_t *list));
-
 #endif
 
 /**
@@ -1605,7 +1564,6 @@ void cm_free_connect_req_param(struct wlan_cm_connect_req *req);
  */
 void cm_free_wep_key_params(struct wlan_cm_connect_req *req);
 
-#ifdef CONN_MGR_ADV_FEATURE
 /**
  * cm_store_first_candidate_rsp() - store the connection failure response
  * @cm_ctx: connection manager context
@@ -1648,18 +1606,6 @@ cm_get_first_candidate_rsp(struct cnx_mgr *cm_ctx, wlan_cm_id cm_id,
  * Return: void
  */
 void cm_store_n_send_failed_candidate(struct cnx_mgr *cm_ctx, wlan_cm_id cm_id);
-#else
-static inline
-void cm_store_first_candidate_rsp(struct cnx_mgr *cm_ctx, wlan_cm_id cm_id,
-				  struct wlan_cm_connect_resp *resp)
-{
-}
-
-static inline
-void cm_store_n_send_failed_candidate(struct cnx_mgr *cm_ctx, wlan_cm_id cm_id)
-{
-}
-#endif /* CONN_MGR_ADV_FEATURE */
 
 #ifdef WLAN_FEATURE_11BE_MLO
 /**
@@ -1742,4 +1688,26 @@ cm_cp_stats_cstats_log_connecting_event(struct wlan_objmgr_vdev *vdev,
 {
 }
 #endif /* WLAN_CHIPSET_STATS */
+
+#ifdef WLAN_FEATURE_11BE_MLO
+static inline bool cm_is_nontx_scan_params_valid(struct cm_connect_req *cm_req)
+{
+	return cm_req->nontx_scan_req.is_scan_params_valid;
+}
+#else /* WLAN_FEATURE_11BE_MLO */
+static inline bool cm_is_nontx_scan_params_valid(struct cm_connect_req *cm_req)
+{
+	return false;
+}
+#endif /* WLAN_FEATURE_11BE_MLO */
+
+/**
+ * cm_is_link_switch_connection() - Check whether the connection is
+ * because of link switch or not
+ * @vdev: pointer to vdev
+ *
+ * Return: True/False
+ */
+bool cm_is_link_switch_connection(struct wlan_objmgr_vdev *vdev);
+
 #endif /* __WLAN_CM_MAIN_API_H__ */

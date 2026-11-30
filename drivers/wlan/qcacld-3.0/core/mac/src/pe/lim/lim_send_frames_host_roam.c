@@ -1,6 +1,7 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -67,17 +68,17 @@ void lim_send_reassoc_req_with_ft_ies_mgmt_frame(struct mac_context *mac_ctx,
 {
 	tDot11fReAssocRequest *frm;
 	uint16_t caps;
-	uint8_t *frame;
+	uint8_t *frame, *rsnxe = NULL;
 	uint32_t bytes, payload, status;
 	uint8_t qos_enabled, wme_enabled, wsm_enabled;
 	void *packet;
 	QDF_STATUS qdf_status;
 	uint8_t power_caps_populated = false;
-	uint16_t ft_ies_length = 0;
+	uint16_t ft_ies_length = 0, rsnxe_len = 0;
 	uint8_t *body;
 	uint16_t add_ie_len;
 	uint8_t *add_ie;
-	const uint8_t *wps_ie = NULL;
+	const uint8_t *wps_ie = NULL, *rsnxe_ptr = NULL;
 	uint8_t tx_flag = 0;
 	uint8_t vdev_id = 0;
 	bool vht_enabled = false;
@@ -330,7 +331,7 @@ void lim_send_reassoc_req_with_ft_ies_mgmt_frame(struct mac_context *mac_ctx,
 		populate_dot11f_vht_caps(mac_ctx, pe_session, &frm->VHTCaps);
 		vht_enabled = true;
 		populate_dot11f_ext_cap(mac_ctx, vht_enabled, &frm->ExtCap,
-			pe_session);
+					vdev_id);
 	}
 	if (!vht_enabled &&
 			pe_session->is_vendor_specific_vhtcaps) {
@@ -346,8 +347,9 @@ void lim_send_reassoc_req_with_ft_ies_mgmt_frame(struct mac_context *mac_ctx,
 
 	if (lim_is_session_he_capable(pe_session)) {
 		pe_debug("Populate HE IEs");
-		populate_dot11f_he_caps(mac_ctx, pe_session,
-					&frm->he_cap);
+		populate_dot11f_he_caps(mac_ctx, pe_session, pe_session->opmode,
+					pe_session->curr_op_freq,
+					pe_session->ch_width, &frm->he_cap);
 		populate_dot11f_he_6ghz_cap(mac_ctx, pe_session,
 					    &frm->he_6ghz_band_cap);
 	}
@@ -386,8 +388,20 @@ void lim_send_reassoc_req_with_ft_ies_mgmt_frame(struct mac_context *mac_ctx,
 		 * the bits for TWT are unique to STA and AP and cannot be
 		 * intersected.
 		 */
-		populate_dot11f_twt_extended_caps(mac_ctx, pe_session,
+		populate_dot11f_twt_extended_caps(mac_ctx, vdev_id,
 						  &frm->ExtCap);
+	}
+
+	rsnxe_ptr = wlan_get_ie_ptr_from_eid(WLAN_ELEMID_RSNXE, add_ie,
+					     add_ie_len);
+	if (add_ie_len && rsnxe_ptr) {
+		rsnxe_len = rsnxe_ptr[1] + 2;
+
+		rsnxe = qdf_mem_malloc(rsnxe_len);
+		if (!rsnxe)
+			goto end;
+
+		qdf_mem_copy(rsnxe, rsnxe_ptr, rsnxe_len);
 	}
 
 	/*
@@ -420,7 +434,7 @@ void lim_send_reassoc_req_with_ft_ies_mgmt_frame(struct mac_context *mac_ctx,
 		pe_warn("Warnings in size calculation (0x%08x)", status);
 	}
 
-	bytes = payload + sizeof(tSirMacMgmtHdr);
+	bytes = payload + sizeof(tSirMacMgmtHdr) + rsnxe_len;
 
 	pe_debug("FT IE Reassoc Req %d",
 		 mlme_priv->connect_info.ft_info.reassoc_ie_len);
@@ -462,6 +476,11 @@ void lim_send_reassoc_req_with_ft_ies_mgmt_frame(struct mac_context *mac_ctx,
 		pe_warn("Warnings in pack (0x%08x)", status);
 	}
 
+	if (rsnxe && rsnxe_len) {
+		qdf_mem_copy(frame + sizeof(tSirMacMgmtHdr) + payload,
+			     rsnxe, rsnxe_len);
+		payload += rsnxe_len;
+	}
 	pe_debug("*** Sending Re-Assoc Request length: %d %d to",
 		       bytes, payload);
 
@@ -525,6 +544,8 @@ void lim_send_reassoc_req_with_ft_ies_mgmt_frame(struct mac_context *mac_ctx,
 	}
 
 end:
+	if (rsnxe)
+		qdf_mem_free(rsnxe);
 	qdf_mem_free(frm);
 err:
 	/* Free up buffer allocated for mlmAssocReq */
@@ -788,12 +809,14 @@ void lim_send_reassoc_req_mgmt_frame(struct mac_context *mac,
 		populate_dot11f_vht_caps(mac, pe_session, &frm->VHTCaps);
 		isVHTEnabled = true;
 	}
-	populate_dot11f_ext_cap(mac, isVHTEnabled, &frm->ExtCap, pe_session);
+	populate_dot11f_ext_cap(mac, isVHTEnabled, &frm->ExtCap,
+				pe_session->vdev_id);
 
 	if (lim_is_session_he_capable(pe_session)) {
 		pe_debug("Populate HE IEs");
-		populate_dot11f_he_caps(mac, pe_session,
-					&frm->he_cap);
+		populate_dot11f_he_caps(mac, pe_session, pe_session->opmode,
+					pe_session->curr_op_freq,
+					pe_session->ch_width, &frm->he_cap);
 		populate_dot11f_he_6ghz_cap(mac, pe_session,
 					    &frm->he_6ghz_band_cap);
 	}
@@ -837,7 +860,7 @@ void lim_send_reassoc_req_mgmt_frame(struct mac_context *mac,
 		 * the bits for TWT are unique to STA and AP and cannot be
 		 * intersected.
 		 */
-		populate_dot11f_twt_extended_caps(mac, pe_session,
+		populate_dot11f_twt_extended_caps(mac, pe_session->vdev_id,
 						  &frm->ExtCap);
 	}
 

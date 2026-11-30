@@ -27,6 +27,12 @@
 #include "local_packet_capture.h"
 #endif
 
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+#include <linux/ipv6.h>
+#include <linux/icmpv6.h>
+#include <wonder/wondertap.h>
+#endif
+
 #define SLSI_HOST_TAG_ARP_MASK         BIT(15)
 
 #define LOG_FILTER_Q_STATUS            (0x1)
@@ -1547,6 +1553,12 @@ u16 slsi_tx_select_queue(struct net_device *dev, struct sk_buff *skb, void *acce
 #if (KERNEL_VERSION(5, 2, 0) > LINUX_VERSION_CODE)
 	SLSI_UNUSED_PARAMETER(fallback);
 #endif
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+	if (ndev_vif->ifnum == SLSI_NET_INDEX_RELAY) {
+		skb->priority = FAPI_PRIORITY_QOS_UP0;
+		return SLSI_TRAFFIC_Q_BE;
+	}
+#endif
 
 	/* Defensive check for uninitialized mac header */
 	if (!skb_mac_header_was_set(skb))
@@ -2163,6 +2175,254 @@ static __always_inline int slsi_tx_transmit_nan_multicast(struct slsi_dev *sdev,
 }
 #endif
 
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+/* WONDER LLC */
+static const u8 slsi_wondertap_ipv6_llc_snap[] = {
+       0xAA, 0xAA, 0x03, 0x00, 0x17, 0xf2, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x86, 0xdd
+};
+
+static inline bool slsi_wondertap_is_ll_eui64(const struct in6_addr *a)
+{
+	/* fe80::/10 prefix */
+	if (a->s6_addr[0] != 0xFE || (a->s6_addr[1] & 0xC0) != 0x80)
+		return false;
+	/* EUI-64 marker FF:FE at the middle two bytes of the IID */
+	if (a->s6_addr[11] != 0xFF || a->s6_addr[12] != 0xFE)
+		return false;
+	return true;
+}
+
+static inline void slsi_wondertap_eui64_to_mac(const struct in6_addr *a, u8 *mac)
+{
+	/* Reverse RFC 4291 Appendix A: flip U/L bit and drop the FF:FE filler. */
+	mac[0] = a->s6_addr[8] ^ 0x02;
+	mac[1] = a->s6_addr[9];
+	mac[2] = a->s6_addr[10];
+	mac[3] = a->s6_addr[13];
+	mac[4] = a->s6_addr[14];
+	mac[5] = a->s6_addr[15];
+}
+
+/* Locate the netdev whose IPv6 neighbour table already references @target
+ * (the kernel attaches the INCOMPLETE entry to the netdev that sourced the NS,
+ * which for our path is the wonder vdev, not wondertap0). Walking netdevs
+ * avoids hard-coding the wonder vdev name here.
+ */
+static void slsi_wondertap_update_v6_neigh(const struct in6_addr *target, const u8 *mac)
+{
+	struct net_device *cand;
+	struct neighbour *neigh = NULL;
+
+	rcu_read_lock();
+	for_each_netdev_rcu(&init_net, cand) {
+		struct neighbour *try_neigh = __ipv6_neigh_lookup_noref(cand, target);
+
+		if (try_neigh && refcount_inc_not_zero(&try_neigh->refcnt)) {
+			neigh = try_neigh;
+			break;
+		}
+	}
+	rcu_read_unlock();
+
+	if (!neigh)
+		return;
+
+	neigh_update(neigh, mac, NUD_REACHABLE,
+		     NEIGH_UPDATE_F_OVERRIDE | NEIGH_UPDATE_F_ADMIN, 0);
+	neigh_release(neigh);
+}
+
+/**
+ * slsi_wondertap_try_v6_nd_shortcircuit() - Detect outgoing ICMPv6 Neighbor
+ *    Solicitation targeting an IPv6 link-local address derived from a MAC via
+ *    EUI-64, and short-circuit ND by populating the neighbour table directly.
+ * @dev: netdev for log context.
+ * @skb: outgoing skb; skb->data must point at the 802.11 MAC header
+ *       (after eth_hdr/wonder_txd/radiotap/pad have been stripped).
+ *
+ * Apple's stack skips on-air ND for this case because the MAC is recoverable
+ * from the link-local address. We mirror that here: derive the MAC, update the
+ * neighbour entry the kernel was waiting on, and ask the caller to drop the NS.
+ *
+ * Return: true if the caller should drop @skb (NS handled locally); false to
+ *         continue normal transmission.
+ */
+static bool slsi_wondertap_try_v6_nd_shortcircuit(struct net_device *dev, struct sk_buff *skb)
+{
+	struct ieee80211_hdr *hdr80211;
+	const struct ipv6hdr *ip6h;
+	const struct icmp6hdr *icmp6;
+	const struct in6_addr *target;
+	const u8 *p;
+	size_t min_len;
+	int hdrlen;
+	u8 mac[ETH_ALEN];
+
+	if (skb->len < sizeof(struct ieee80211_hdr_3addr))
+		return false;
+
+	hdr80211 = (struct ieee80211_hdr *)skb->data;
+	if (!ieee80211_is_data(hdr80211->frame_control))
+		return false;
+
+	hdrlen = ieee80211_hdrlen(hdr80211->frame_control);
+	min_len = hdrlen + sizeof(slsi_wondertap_ipv6_llc_snap) +
+		  sizeof(struct ipv6hdr) + sizeof(struct icmp6hdr) +
+		  sizeof(struct in6_addr);
+	if (skb->len < min_len)
+		return false;
+
+	p = skb->data + hdrlen;
+
+	/* Check ipv6 */
+	if (memcmp(p + 14, &slsi_wondertap_ipv6_llc_snap[14], 2))
+		return false;
+
+	p += sizeof(slsi_wondertap_ipv6_llc_snap);
+
+	ip6h = (const struct ipv6hdr *)p;
+	if (ip6h->version != 6 || ip6h->nexthdr != IPPROTO_ICMPV6)
+		return false;
+	p += sizeof(struct ipv6hdr);
+
+	icmp6 = (const struct icmp6hdr *)p;
+	if (icmp6->icmp6_type != NDISC_NEIGHBOUR_SOLICITATION ||
+	    icmp6->icmp6_code != 0)
+		return false;
+
+	/* ICMPv6 NS body: 8B icmp6hdr (type/code/cksum/reserved) + 16B target IPv6. */
+	target = (const struct in6_addr *)(p + sizeof(struct icmp6hdr));
+
+	if (!slsi_wondertap_is_ll_eui64(target))
+		return false;
+
+	slsi_wondertap_eui64_to_mac(target, mac);
+	slsi_wondertap_update_v6_neigh(target, mac);
+
+	SLSI_NET_ERR(dev, "[Wonder] ND shortcircuit: %pI6c -> %pM (NS dropped)\n",
+		      target, mac);
+	return true;
+}
+
+static __always_inline int slsi_tx_transmit_wondertap(struct slsi_dev *sdev, struct net_device *dev, struct sk_buff *skb)
+{
+	struct netdev_vif *ndev_vif = netdev_priv(dev);
+	struct slsi_skb_cb *cb = slsi_skb_cb_get(skb);
+	enum slsi_traffic_q tq;
+	u8 vif;
+	u8 peer_index;
+	u16 peer_id;
+	void *header = NULL;
+	struct wonder_txd txd;
+	u8 da[ETH_ALEN];
+	__le16 configuration_option = 0;
+	u8 tid;
+
+	/**
+	 * Wonder packet passed to slsi_tx_transmit_wondertap() has the following format
+	 *
+                   | 14 Bytes | 4 Bytes |  8 Bytes         | 1 Byte |
+        +----------+----------+---------+------------------+--------+----------------------------
+        |          | eth_hdr  |   tx_d  | Radiotap header  |  pad   |  Payload (802.11 header)
+        +----------+----------+---------+------------------+--------+----------------------------
+        ↑          ↑
+        head       data
+	 */
+
+	/* Get Destination address from pseudo-Ethernet header and remove it */
+	memcpy(da, ((struct ethhdr *)skb->data)->h_dest, ETH_ALEN);
+	skb_pull(skb, sizeof(struct ethhdr));
+
+	/* Get WonderTap TX descriptor from headroom */
+	memcpy(&txd, (struct wonder_txd *)skb->data, sizeof(struct wonder_txd));
+	skb_pull(skb, sizeof(struct wonder_txd));
+
+	/* Remove radiotap header and 1-Byte pad from headroom */
+	skb_pull(skb, sizeof(struct ieee80211_radiotap_header));
+	skb_pull(skb, 1);
+
+	/* If this is an ICMPv6 NS targeting a link-local EUI-64 address, derive the
+	 * MAC locally, update the neighbour table, and drop the NS silently rather
+	 * than putting it on the air.
+	 */
+	if (slsi_wondertap_try_v6_nd_shortcircuit(dev, skb)) {
+		consume_skb(skb);
+		return NETDEV_TX_OK;
+	}
+
+	/* Check for misaligned (oddly aligned) data.
+	 * The f/w requires 16 bit aligned.
+	 * This is a corner case - for example, the kernel can generate BPDU
+	 * that are oddly aligned. Therefore it is acceptable to copy these
+	 * frames to a 16 bit alignment.
+	 */
+	if ((uintptr_t)skb->data & 0x1) {
+		struct sk_buff *skb2 = NULL;
+		u16 needed_tailroom = skb_tailroom(skb);
+		/* Received a socket buffer aligned on an odd address.
+		 * Re-align by asking for headroom.
+		 */
+		skb2 = skb_copy_expand(skb, SLSI_NETIF_SKB_HEADROOM, needed_tailroom, GFP_ATOMIC);
+		if (skb2 && (!(((uintptr_t)skb2->data) & 0x1))) {
+			consume_skb(skb);
+			skb = skb2;
+			SLSI_NET_DBG3(dev, SLSI_TX, "Oddly aligned skb realigned\n");
+		} else {
+			/* Drop the packet if we can't re-align. */
+			SLSI_NET_WARN(dev, "Oddly aligned skb failed realignment, dropping\n");
+			if (skb2) {
+				SLSI_NET_DBG3(dev, SLSI_TX, "skb_copy_expand didn't align for us\n");
+				kfree_skb(skb2);
+			} else {
+				SLSI_NET_DBG3(dev, SLSI_TX, "skb_copy_expand failed when trying to align\n");
+			}
+			return -EFAULT;
+		}
+	}
+
+	/* Create MA_UNITDATA_REQ signal */
+	header = (void *)skb_push(skb, fapi_sig_size(ma_unitdata_req));
+	memset(header, 0, fapi_sig_size(ma_unitdata_req));
+
+	tq = slsi_frame_priority_to_ac_queue(skb->priority);
+	vif = ndev_vif->vifnum;
+
+	/* For WonderTap, we don't have a peer - use VIF index directly */
+	if (txd.frame_type == IEEE80211_FTYPE_DATA)
+		peer_id = 1 << 8;
+	else
+		peer_id = 0;
+	peer_index = 0; /* Not applicable for WonderTap */
+
+	if (txd.is_unicast)
+		configuration_option = FAPI_OPTION_INLINE;
+	else
+		configuration_option = FAPI_OPTION_INLINE | FAPI_OPTION_GROUP;
+
+	tid = txd.tid < 8 ? txd.tid : 0;
+
+	fapi_set_u16(skb, id,           MA_UNITDATA_REQ);
+	fapi_set_u16(skb, receiver_pid, 0);
+	fapi_set_u16(skb, sender_pid,   SLSI_TX_PROCESS_ID_MIN);
+	fapi_set_u32(skb, fw_reference, 0);
+	fapi_set_u16(skb, u.ma_unitdata_req.vif, vif);
+	fapi_set_u16(skb, u.ma_unitdata_req.configuration_option, configuration_option);
+	fapi_set_u16(skb, u.ma_unitdata_req.flow_id, (tid & 0xff) | peer_id & 0xff00);
+	fapi_set_memcpy(skb, u.ma_unitdata_req.address, da);
+
+	/* Get MA_UNITDATA object pointer */
+	cb = slsi_skb_cb_get(skb);
+	cb->peer_idx = peer_index;
+	cb->sig_length = fapi_sig_size(ma_unitdata_req);
+	cb->data_length = skb->len;
+
+	/* Queue to TXBP - send raw 802.11 frame directly */
+	slsi_txbp_enqueue(dev, ndev_vif, skb);
+
+	return NETDEV_TX_OK;
+}
+#endif
+
 /* 2. Unicast Tx */
 static __always_inline int slsi_tx_transmit_normal(struct slsi_dev *sdev, struct net_device *dev, struct sk_buff *skb)
 {
@@ -2275,8 +2535,13 @@ __always_inline int slsi_tx_transmit_data(struct slsi_dev *sdev, struct net_devi
 		return -ENODEV;
 	}
 
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+	if (is_msdu_enable() && ndev_vif->ifnum != SLSI_NET_INDEX_RELAY)
+		ethr_ii_to_subframe_msdu(skb);
+#else
 	if (is_msdu_enable())
 		ethr_ii_to_subframe_msdu(skb);
+#endif
 
 	if ((ndev_vif->vif_type == FAPI_VIFTYPE_AP ||
 	     ndev_vif->iftype == NL80211_IFTYPE_AP_VLAN) && is_mcast)
@@ -2285,6 +2550,10 @@ __always_inline int slsi_tx_transmit_data(struct slsi_dev *sdev, struct net_devi
 	/* For NAN vif_index is set to ndl_vif */
 	else if (ndev_vif->ifnum >= SLSI_NAN_DATA_IFINDEX_START && is_mcast)
 		ret = slsi_tx_transmit_nan_multicast(sdev, dev, skb);
+#endif
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+	else if (ndev_vif->ifnum == SLSI_NET_INDEX_RELAY)
+		ret = slsi_tx_transmit_wondertap(sdev, dev, skb);
 #endif
 	else
 		ret = slsi_tx_transmit_normal(sdev, dev, skb);

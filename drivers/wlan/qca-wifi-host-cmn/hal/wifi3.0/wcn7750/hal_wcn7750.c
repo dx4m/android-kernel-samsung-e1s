@@ -1,5 +1,5 @@
 /* Copyright (c) 2020-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  * SPDX-License-Identifier: ISC
  */
 
@@ -1112,10 +1112,9 @@ static inline uint32_t
 hal_rx_hw_desc_get_ppduid_get_7750(void *rx_tlv_hdr,
 				    void *rxdma_dst_ring_desc)
 {
-	struct rx_pkt_tlvs *rx_pkt_tlvs =
-					(struct rx_pkt_tlvs *)rx_tlv_hdr;
-
-	return HAL_RX_TLV_PHY_PPDU_ID_GET(rx_pkt_tlvs);
+	struct reo_entrance_ring *reo_ent_desc =
+					(struct reo_entrance_ring *)rxdma_dst_ring_desc;
+	return reo_ent_desc->phy_ppdu_id;
 }
 
 /**
@@ -3103,6 +3102,7 @@ struct hal_hw_srng_config hw_srng_table_7750[] = {
 	{ /* TX_MONITOR_DST */ 0},
 	{ /* SW2RXDMA_NEW */ 0},
 	{ /* SW2RXDMA_LINK_RELEASE */ 0},
+	{ /* TQM2SW_RELEASE */ 0},
 };
 
 /**

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -254,6 +254,13 @@ extern const enum policy_mgr_pcl_type
 	[PM_MAX_CONC_PRIORITY_MODE];
 #endif
 
+#ifdef FEATURE_SIXTH_CONNECTION
+extern const enum policy_mgr_pcl_type
+	sixth_connection_pcl_dbs_sbs_table
+	[PM_MAX_FIVE_CONNECTION_MODE][PM_MAX_NUM_OF_MODE]
+	[PM_MAX_CONC_PRIORITY_MODE];
+#endif
+
 extern policy_mgr_next_action_two_connection_table_type
 		*next_action_two_connection_2x2_2g_1x1_5g_table;
 extern policy_mgr_next_action_three_connection_table_type
@@ -295,6 +302,7 @@ extern enum policy_mgr_conc_next_action
  *                       BW when do restart
  * @move_sap_go_1st_on_dfs_sta_csa: Enable/Disable SAP / GO's movement
  *				    to non-DFS channel before STA
+ * @force_sap_20mhz_cc_id: Force SAP on 20Mhz for country ID
  */
 struct policy_mgr_cfg {
 	uint8_t mcc_to_scc_switch;
@@ -325,6 +333,7 @@ struct policy_mgr_cfg {
 #endif
 	bool use_sap_original_bw;
 	bool move_sap_go_1st_on_dfs_sta_csa;
+	bool force_sap_20mhz_cc_id;
 };
 
 /**
@@ -352,13 +361,6 @@ struct policy_mgr_cfg {
  * interaction with Policy Manager
  * @conc_cbacks: callbacks to be registered by lim for
  * interaction with Policy Manager
- * @sap_mandatory_channels: The user preferred master list on
- *                        which SAP can be brought up. This
- *                        mandatory channel freq list would be as per
- *                        OEMs preference & conforming to the
- *                        regulatory/other considerations
- * @sap_mandatory_channels_len: Length of the SAP mandatory
- *                            channel list
  * @do_sap_unsafe_ch_check: whether need check sap unsafe channel
  * @last_disconn_sta_freq: last disconnected sta channel freq
  * @concurrency_mode: active concurrency combination
@@ -418,8 +420,6 @@ struct policy_mgr_psoc_priv_obj {
 	struct policy_mgr_cdp_cbacks cdp_cbacks;
 	struct policy_mgr_dp_cbacks dp_cbacks;
 	struct policy_mgr_conc_cbacks conc_cbacks;
-	uint32_t sap_mandatory_channels[NUM_CHANNELS];
-	uint32_t sap_mandatory_channels_len;
 	qdf_freq_t last_disconn_sta_freq;
 	uint32_t concurrency_mode;
 	uint8_t no_of_open_sessions[QDF_MAX_NO_OF_MODE];
@@ -831,8 +831,28 @@ policy_mgr_allow_non_force_link_bitmap(
 		uint16_t no_forced_bitmap,
 		uint16_t force_inactive_bitmap);
 
+/*
+ * policy_mgr_get_ml_sta_info() - Get number of ML STA vdev ids and freq list
+ * @pm_ctx: pm_ctx ctx
+ * @num_ml_sta: Return number of ML STA present
+ * @num_disabled_ml_sta: Return number of disabled ML STA links
+ * @ml_vdev_lst: Return ML STA vdev id list
+ * @ml_freq_lst: Return ML STA freq list
+ * @num_non_ml: Return number of non-ML STA present
+ * @non_ml_vdev_lst: Return non-ML STA vdev id list
+ * @non_ml_freq_lst: Return non-ML STA freq list
+ *
+ * Return: void
+ */
 void
-policy_mgr_dump_disabled_ml_links(struct policy_mgr_psoc_priv_obj *pm_ctx);
+policy_mgr_get_ml_sta_info(struct policy_mgr_psoc_priv_obj *pm_ctx,
+			   uint8_t *num_ml_sta,
+			   uint8_t *num_disabled_ml_sta,
+			   uint8_t *ml_vdev_lst,
+			   qdf_freq_t *ml_freq_lst,
+			   uint8_t *num_non_ml,
+			   uint8_t *non_ml_vdev_lst,
+			   qdf_freq_t *non_ml_freq_lst);
 
 /**
  * policy_mgr_link_switch_notifier_cb() - link switch notifier callback
@@ -849,9 +869,6 @@ QDF_STATUS
 policy_mgr_link_switch_notifier_cb(struct wlan_objmgr_vdev *vdev,
 				   struct wlan_mlo_link_switch_req *req,
 				   enum wlan_mlo_link_switch_notify_reason notify_reason);
-#else
-static inline void
-policy_mgr_dump_disabled_ml_links(struct policy_mgr_psoc_priv_obj *pm_ctx) {}
 #endif
 
 /**
@@ -1183,7 +1200,7 @@ policy_mgr_2_freq_same_mac_in_dbs(struct wlan_objmgr_psoc *psoc,
  * policy_mgr_2_freq_same_mac_in_sbs() - to check provided frequencies are
  * in sbs freq range or not
  *
- * @pm_ctx: policy mgr psoc priv object
+ * @psoc: PSOC object information
  * @freq_1: first frequency
  * @freq_2: second frequency
  *
@@ -1191,7 +1208,7 @@ policy_mgr_2_freq_same_mac_in_dbs(struct wlan_objmgr_psoc *psoc,
  *
  * Return: true/false.
  */
-bool policy_mgr_2_freq_same_mac_in_sbs(struct policy_mgr_psoc_priv_obj *pm_ctx,
+bool policy_mgr_2_freq_same_mac_in_sbs(struct wlan_objmgr_psoc *psoc,
 				       qdf_freq_t freq_1, qdf_freq_t freq_2);
 
 /**
@@ -1242,11 +1259,11 @@ policy_mgr_set_freq_restriction_mask(struct policy_mgr_psoc_priv_obj *pm_ctx,
 
 /**
  * policy_mgr_dump_sap_mandatory() - Dump mandatory freq list
- * @pm_ctx: pm_ctx
+ * @vdev: vdev_ctx
  *
  * Return: None
  */
-void policy_mgr_dump_sap_mandatory(struct policy_mgr_psoc_priv_obj *pm_ctx);
+void policy_mgr_dump_sap_mandatory(struct wlan_objmgr_vdev *vdev);
 
 /**
  * policy_mgr_get_connection_max_channel_width() - Get max channel width

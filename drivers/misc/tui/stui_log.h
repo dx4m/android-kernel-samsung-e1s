@@ -20,6 +20,11 @@ enum {
 	STUI_LOG_LEVEL_TRACE
 };
 
+static inline const char *tui_effective_log_level(unsigned int lvl)
+{
+	return lvl == STUI_LOG_LEVEL_ERROR ? KERN_ERR : KERN_INFO;
+}
+
 static inline const char *tui_print_prefix(unsigned int lvl)
 {
 	switch (lvl) {
@@ -36,11 +41,12 @@ static inline const char *tui_print_prefix(unsigned int lvl)
 	}
 }
 
-#define tz_print(lvl, param, fmt, ...)			\
-	do {							\
-		if (lvl <= param)				\
-			printk(KERN_ERR "TUIHW %s %s(%d): "fmt,	\
-					tui_print_prefix(lvl),	\
+#define tz_print(lvl, param, fmt, ...)					\
+	do {												\
+		if (lvl <= STUI_LOG_LEVEL_INFO || lvl <= param)	\
+			printk("%s" "TUIHW %s %s(%d): "fmt,			\
+					tui_effective_log_level(lvl),		\
+					tui_print_prefix(lvl),				\
 					__func__, __LINE__, ##__VA_ARGS__);	\
 	} while (0)
 

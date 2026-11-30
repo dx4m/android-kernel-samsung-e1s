@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2020 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -55,6 +55,7 @@ struct scan_dbs {
  * @rx_data: mgmt rx data
  * @psoc: psoc pointer
  * @save_rnr_info: save the RNR entries into RNR db
+ * @is_gen_entry: is generated scan entry
  * @buf: rx frame
  */
 struct scan_bcn_probe_event {
@@ -62,6 +63,7 @@ struct scan_bcn_probe_event {
 	struct mgmt_rx_event_params *rx_data;
 	struct wlan_objmgr_psoc *psoc;
 	bool save_rnr_info;
+	bool is_gen_entry;
 	qdf_nbuf_t buf;
 };
 
@@ -118,18 +120,6 @@ qdf_list_t *scm_get_scan_result(struct wlan_objmgr_pdev *pdev,
  * Return: QDF_STATUS
  */
 QDF_STATUS scm_purge_scan_results(qdf_list_t *scan_result);
-
-/**
- * scm_update_scan_mlme_info() - updates scan entry with mlme data
- * @pdev: pdev object
- * @scan_entry: source scan entry to read mlme info
- *
- * This function updates scan db with scan_entry->mlme_info
- *
- * Return: QDF_STATUS
- */
-QDF_STATUS scm_update_scan_mlme_info(struct wlan_objmgr_pdev *pdev,
-	struct scan_cache_entry *scan_entry);
 
 /**
  * scm_flush_results() - flush scan entries matching the filter
@@ -235,6 +225,9 @@ struct channel_list_db *scm_get_rnr_channel_db(struct wlan_objmgr_psoc *psoc);
  * scm_get_chan_meta() - API to return channel meta
  * @psoc: psoc
  * @chan_freq: channel frequency
+ *
+ * This API needs to be called while holding the mutex lock "rnr_db_lock"
+ * defined in the struct channel_list_db.
  *
  * Return: channel meta information
  */
@@ -380,6 +373,7 @@ scm_scan_get_entry_by_bssid(struct wlan_objmgr_pdev *pdev,
  * @pdev: pdev object
  * @bssid: bssid to be fetched from scan db
  * @vdev_id: vdev id
+ * @ch_freq: channel frequency
  *
  * This API returns the scan entry with proper security_info.
  *
@@ -388,7 +382,8 @@ scm_scan_get_entry_by_bssid(struct wlan_objmgr_pdev *pdev,
 struct scan_cache_entry *
 scm_scan_get_entry_by_bssid_and_security(struct wlan_objmgr_pdev *pdev,
 					 struct qdf_mac_addr *bssid,
-					 uint8_t vdev_id);
+					 uint8_t vdev_id,
+					 qdf_freq_t ch_freq);
 
 #ifdef WLAN_FEATURE_11BE_MLO
 /**
@@ -427,4 +422,21 @@ scm_get_mld_addr_by_link_addr(struct wlan_objmgr_pdev *pdev,
  */
 bool scm_scan_entries_contain_cmn_akm(struct scan_cache_entry *entry1,
 				      struct scan_cache_entry *entry2);
+
+#ifdef CONFIG_BAND_6GHZ
+/**
+ * util_scan_get_he_6g_params() - Function provides HE 6GHz params from HE ops
+ * @he_ops: HE ops
+ *
+ * Return: HE 6GHz params
+ */
+struct he_oper_6g_param *util_scan_get_he_6g_params(uint8_t *he_ops);
+#else
+static inline struct
+he_oper_6g_param *util_scan_get_he_6g_params(uint8_t *he_ops)
+{
+	return NULL;
+}
+#endif
+
 #endif

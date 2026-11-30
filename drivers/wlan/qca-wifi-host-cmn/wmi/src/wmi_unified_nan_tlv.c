@@ -50,7 +50,7 @@ static inline uint16_t wmi_nan_get_tlv_len(uint8_t *ptlv)
 static QDF_STATUS
 extract_nan_event_rsp_tlv(wmi_unified_t wmi_handle, void *evt_buf,
 			  struct nan_event_params *evt_params,
-			  uint8_t **msg_buf)
+			  uint8_t **msg_buf, uint32_t nan_config)
 {
 	WMI_NAN_EVENTID_param_tlvs *event;
 	wmi_nan_event_hdr *nan_rsp_event_hdr;
@@ -60,6 +60,8 @@ extract_nan_event_rsp_tlv(wmi_unified_t wmi_handle, void *evt_buf,
 	tNanEventIndMsg *nan_evt_msg;
 	uint16_t tlv_type;
 	uint16_t tlv_len;
+	tpNanCapabilitiesRspMsg capabilities_rsp_msg;
+	tpNanCapabilitiesRspParams capabilities_rsp;
 
 	/*
 	 * This is how received evt looks like
@@ -172,6 +174,16 @@ extract_nan_event_rsp_tlv(wmi_unified_t wmi_handle, void *evt_buf,
 			wmi_debug("not parsed tlv_type %d", tlv_type);
 			evt_params->evt_type = nan_event_id_generic_rsp;
 			break;
+		}
+		break;
+	case NAN_MSG_ID_CAPABILITIES_RSP:
+		evt_params->evt_type = nan_event_id_generic_rsp;
+		capabilities_rsp_msg = (tNanCapabilitiesRspMsg *)event->data;
+		capabilities_rsp = &capabilities_rsp_msg->capabilitiesRspParams;
+		wmi_debug("NAN pairing support: %d", nan_config);
+		if (!(nan_config & NAN_PARING_BIT)) {
+			capabilities_rsp->nanPairingSupported = 0;
+			wmi_err("NAN pairing support disabled");
 		}
 		break;
 	default:
@@ -737,6 +749,54 @@ static QDF_STATUS nan_ndp_end_req_tlv(wmi_unified_t wmi_handle,
 		wmi_buf_free(buf);
 	}
 
+	return status;
+}
+
+static QDF_STATUS
+nan_ndp_update_config_tlv(wmi_unified_t wmi_handle,
+			  struct nan_datapath_update_config *req)
+{
+	uint16_t len;
+	wmi_buf_t buf;
+	QDF_STATUS status;
+	wmi_ndp_set_latency_tput_fixed_param *cmd;
+	uint32_t vdev_id = 0;
+
+	vdev_id = wlan_vdev_get_id(req->vdev);
+	wmi_debug("vdev_id: %d, ndp_instance_id: %d, latency_ms: %d, tput_mbps: %d",
+		  vdev_id,
+		  req->ndp_instance_id,
+		  req->latency_ms,
+		  req->tput_mbps);
+
+	/* allocated memory for fixed params as well as variable size data  */
+	len = sizeof(*cmd);
+
+	buf = wmi_buf_alloc(wmi_handle, len);
+	if (!buf)
+		return QDF_STATUS_E_NOMEM;
+
+	cmd = (wmi_ndp_set_latency_tput_fixed_param *)wmi_buf_data(buf);
+	WMITLV_SET_HDR(&cmd->tlv_header,
+		       WMITLV_TAG_STRUC_wmi_ndp_set_latency_tput_fixed_param,
+		       WMITLV_GET_STRUCT_TLVLEN(
+			       wmi_ndp_set_latency_tput_fixed_param));
+	cmd->vdev_id = vdev_id;
+	cmd->ndp_instance_id = req->ndp_instance_id;
+	cmd->latency_ms = req->latency_ms;
+	cmd->tput_mbps = req->tput_mbps;
+
+	wmi_debug("latency_ms: %d, tput_mbps: %d",
+		  cmd->latency_ms, cmd->tput_mbps);
+
+	wmi_mtrace(WMI_NDP_SET_LATENCY_TPUT_CMDID, cmd->vdev_id, 0);
+	status = wmi_unified_cmd_send(wmi_handle, buf, len,
+				      WMI_NDP_SET_LATENCY_TPUT_CMDID);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		wmi_err("WMI_NDP_SET_LATENCY_TPUT_CMDID failed, ret: %d",
+			status);
+		wmi_buf_free(buf);
+	}
 	return status;
 }
 
@@ -1333,6 +1393,7 @@ void wmi_nan_attach_tlv(wmi_unified_t wmi_handle)
 	ops->send_ndp_initiator_req_cmd = nan_ndp_initiator_req_tlv;
 	ops->send_ndp_responder_req_cmd = nan_ndp_responder_req_tlv;
 	ops->send_ndp_end_req_cmd = nan_ndp_end_req_tlv;
+	ops->send_ndp_update_config_cmd = nan_ndp_update_config_tlv;
 	ops->extract_ndp_initiator_rsp = extract_ndp_initiator_rsp_tlv;
 	ops->extract_ndp_ind = extract_ndp_ind_tlv;
 	ops->extract_nan_msg = extract_nan_msg_tlv,

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -43,10 +43,9 @@
 #include <wlan_t2lm_api.h>
 
 #ifdef WLAN_FEATURE_11BE_MLO
-static inline bool
-if_mgr_is_assoc_link_of_vdev(struct wlan_objmgr_pdev *pdev,
-			     struct wlan_objmgr_vdev *vdev,
-			     uint8_t cur_vdev_id)
+bool if_mgr_is_assoc_link_of_vdev(struct wlan_objmgr_pdev *pdev,
+				  struct wlan_objmgr_vdev *vdev,
+				  uint8_t cur_vdev_id)
 {
 	struct wlan_objmgr_vdev *cur_vdev, *assoc_vdev;
 
@@ -64,10 +63,9 @@ if_mgr_is_assoc_link_of_vdev(struct wlan_objmgr_pdev *pdev,
 	return false;
 }
 #else
-static inline bool
-if_mgr_is_assoc_link_of_vdev(struct wlan_objmgr_pdev *pdev,
-			     struct wlan_objmgr_vdev *vdev,
-			     uint8_t cur_vdev_id)
+bool if_mgr_is_assoc_link_of_vdev(struct wlan_objmgr_pdev *pdev,
+				  struct wlan_objmgr_vdev *vdev,
+				  uint8_t cur_vdev_id)
 {
 	return false;
 }
@@ -79,6 +77,11 @@ static void if_mgr_enable_roaming_on_vdev(struct wlan_objmgr_pdev *pdev,
 	struct wlan_objmgr_vdev *vdev = (struct wlan_objmgr_vdev *)object;
 	struct change_roam_state_arg *roam_arg = arg;
 	uint8_t vdev_id, curr_vdev_id;
+	struct wlan_objmgr_psoc *psoc;
+
+	psoc = wlan_pdev_get_psoc(pdev);
+	if (!psoc)
+		return;
 
 	vdev_id = wlan_vdev_get_id(vdev);
 	curr_vdev_id = roam_arg->curr_vdev_id;
@@ -94,6 +97,9 @@ static void if_mgr_enable_roaming_on_vdev(struct wlan_objmgr_pdev *pdev,
 	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
 		ifmgr_debug("Enable roaming for vdev_id %d, requestor %d",
 			    vdev_id, roam_arg->requestor);
+		mlme_set_rso_pending_disable_req_bitmap(psoc, vdev_id,
+							roam_arg->requestor,
+							true);
 		wlan_cm_enable_rso(pdev, vdev_id,
 				   roam_arg->requestor,
 				   REASON_DRIVER_ENABLED);
@@ -127,16 +133,38 @@ static void if_mgr_disable_roaming_on_vdev(struct wlan_objmgr_pdev *pdev,
 	struct wlan_objmgr_vdev *vdev = (struct wlan_objmgr_vdev *)object;
 	struct change_roam_state_arg *roam_arg = arg;
 	uint8_t vdev_id, curr_vdev_id;
+	struct wlan_objmgr_psoc *psoc;
+
+	psoc = wlan_pdev_get_psoc(pdev);
+	if (!psoc)
+		return;
 
 	vdev_id = wlan_vdev_get_id(vdev);
 	curr_vdev_id = roam_arg->curr_vdev_id;
 
 	if (curr_vdev_id == vdev_id ||
 	    wlan_vdev_mlme_get_opmode(vdev) != QDF_STA_MODE ||
-	    wlan_cm_is_vdev_roam_sync_inprogress(vdev) ||
 	    vdev->vdev_mlme.mlme_state != WLAN_VDEV_S_UP)
 		return;
 
+	/*
+	 * Host can't send RSO_STOP when roaming(ROAM_START/ROAM_SYNC) is in
+	 * progress or link recfg is in progress as it might cause HO_FAIL.
+	 * The requestor operation(e.g. SAP start) waits till ROAM cmd is
+	 * dequeued from SER queue. The requestor operation starts once the
+	 * current roaming is done and ROAM cmd is dequeued.
+	 * The requestor(e.g. SAP start) operation and next roaming can't run
+	 * in parallel in firmware, which means the request to disable roaming
+	 * can't be dropped. So, cache the request and send RSO_STOP to fw when
+	 * current roaming or link reconfg is done.
+	 */
+	if (wlan_cm_is_vdev_roaming(vdev) ||
+	    mlo_is_link_recfg_in_progress(vdev)) {
+		mlme_set_rso_pending_disable_req_bitmap(psoc, vdev_id,
+							roam_arg->requestor,
+							false);
+		return;
+	}
 	/*
 	 * Disable roaming only for the STA vdev which is not is roam sync state
 	 * and VDEV is in UP state.
@@ -836,8 +864,6 @@ static void if_mgr_update_candidate(struct wlan_objmgr_psoc *psoc,
 {
 	struct scan_cache_entry *scan_entry = candidate_info->scan_entry;
 	struct action_oui_search_attr attr = {0};
-	int8_t i, allowed_partner_links = 0;
-	uint8_t mlo_support_link_num;
 
 	if (!(scan_entry->ie_list.multi_link_bv || scan_entry->ie_list.ehtcap ||
 	      scan_entry->ie_list.ehtop))
@@ -857,30 +883,6 @@ static void if_mgr_update_candidate(struct wlan_objmgr_psoc *psoc,
 		candidate_info->is_mlo = false;
 		return;
 	}
-
-	mlo_support_link_num = wlan_mlme_get_sta_mlo_conn_max_num(psoc);
-
-	if (mlo_support_link_num <= WLAN_MAX_ML_DEFAULT_LINK)
-		return;
-
-	if (!wlan_action_oui_search(psoc, &attr,
-				    ACTION_OUI_RESTRICT_MAX_MLO_LINKS))
-		return;
-
-	for (i = 0; i < scan_entry->ml_info.num_links; i++) {
-		if (i < WLAN_MAX_ML_DEFAULT_LINK - 1) {
-			allowed_partner_links++;
-			continue;
-		}
-
-		scan_entry->ml_info.link_info[i].is_valid_link = false;
-	}
-
-	if (allowed_partner_links != scan_entry->ml_info.num_links)
-		ifmgr_nofl_debug("Downgrade " QDF_MAC_ADDR_FMT " partner links from %d to %d",
-				 QDF_MAC_ADDR_REF(scan_entry->ml_info.mld_mac_addr.bytes),
-				 scan_entry->ml_info.num_links,
-				 allowed_partner_links);
 }
 #else
 static inline QDF_STATUS
@@ -1051,7 +1053,8 @@ QDF_STATUS if_mgr_validate_candidate(struct wlan_objmgr_vdev *vdev,
 		return QDF_STATUS_E_INVAL;
 
 	if (op_mode == QDF_P2P_CLIENT_MODE &&
-	    wlan_reg_is_dfs_for_freq(pdev, chan_freq)) {
+	    wlan_reg_is_dfs_for_freq(pdev, chan_freq) &&
+	    wlan_p2p_is_vdev_wfd_r2_mode(vdev)) {
 		const uint8_t *ie;
 		uint16_t ie_len;
 		bool is_dfs_owner = false, is_valid_ap_assist = false;
@@ -1062,7 +1065,7 @@ QDF_STATUS if_mgr_validate_candidate(struct wlan_objmgr_vdev *vdev,
 						      true, chan_freq, true);
 		wlan_p2p_get_ap_assist_dfs_params(vdev, &is_dfs_owner,
 						  &is_valid_ap_assist,
-						  NULL, NULL, NULL);
+						  NULL, NULL, NULL, NULL);
 		if (is_dfs_owner)
 			goto end;
 

@@ -362,6 +362,34 @@ policy_mgr_get_original_bw_for_sap_restart(struct wlan_objmgr_psoc *psoc,
 					   bool *use_sap_original_bw);
 
 /**
+ * policy_mgr_is_roamed_eapol_in_progress() - Check if STA roam based
+ * EAPOL in progress
+ * @psoc: PSOC object
+ *
+ * This function checks if any STA vdev is currently in
+ * ROAM_IN_PROG or ROAM_SYNCH_IN_PROG state,
+ * which indicates that 4-way handshake is pending after roaming.
+ *
+ * Return: true if any STA is in ROAM_SYNCH_IN_PROG, false otherwise
+ */
+bool policy_mgr_is_roamed_eapol_in_progress(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * policy_mgr_trigger_deferred_sap_restart() - Trigger deferred SAP restart
+ * @psoc: PSOC object
+ * @vdev_id: vdev idx
+ * @is_roam: flag to distinguish between roam and initial connect
+ *
+ * This function checks if SAP restart is deferred, and if so, triggers
+ * the SAP restart and clears the deferral flag. This should be called
+ * after 4-way handshake completion (key installation).
+ *
+ * Return: None
+ */
+void policy_mgr_trigger_deferred_sap_restart(struct wlan_objmgr_psoc *psoc,
+					     uint32_t vdev_id,
+					     bool is_roam);
+/**
  * policy_mgr_get_dfs_sta_sap_go_scc_movement() - returns SAP / GO's movement
  * in STA+SAP DFS SCC concurrency to whether SAP / GO should be moved first
  * or not.
@@ -493,6 +521,27 @@ policy_mgr_get_sta_sap_scc_lte_coex_chnl(struct wlan_objmgr_psoc *psoc,
  */
 QDF_STATUS policy_mgr_get_sap_mandt_chnl(struct wlan_objmgr_psoc *psoc,
 					 uint8_t *sap_mandt_chnl);
+
+/*
+ * policy_mgr_get_sap_force_20mhz_for_country_id() - to find out if SAP
+ * force 20Mhz is enabled and country code is ID
+ * @psoc: pointer to psoc
+ * @freq: freq
+ * @vdev: vdev object pointer to check device mode
+ *
+ * This API is used to find out whether SAP's force 20Mhz support
+ * is enabled. Returns true only when all three conditions are met:
+ * 1. Device mode is SAP (verified via vdev opmode)
+ * 2. Frequency is in 5GHz UNII-3 band
+ * 3. Country code is Indonesia ("ID") and INI gForceSAP20Mhz_cc_id is enabled
+ *
+ * Return: bool
+ */
+bool
+policy_mgr_get_sap_force_20mhz_for_country_id(
+					struct wlan_objmgr_psoc *psoc,
+					struct wlan_objmgr_vdev *vdev,
+					qdf_freq_t freq);
 /**
  * policy_mgr_get_indoor_chnl_marking() - to get if indoor channel can be
  *						marked as disabled
@@ -693,6 +742,34 @@ uint32_t
 policy_mgr_get_connection_count_with_mlo(struct wlan_objmgr_psoc *psoc);
 
 /**
+ * policy_mgr_mode_specific_connection_count_with_mlo() - provides the
+ * count of given connections
+ * @psoc: PSOC object information
+ * @mode: connection mode
+ *
+ * This function provides the count of given connections, MLD dev count
+ * 1 connection no matter how many links connection.
+ *
+ * Return: connection count
+ */
+uint32_t
+policy_mgr_mode_specific_connection_count_with_mlo(
+				struct wlan_objmgr_psoc *psoc,
+				enum policy_mgr_con_mode mode);
+
+/**
+ * policy_mgr_link_reconfig_is_concurrency_present() - provide whether
+ * any concurrency is present or not
+ * @psoc: PSOC object information
+ *
+ * This function provides whether concurrency is present or not.
+ *
+ * Return: bool
+ */
+bool
+policy_mgr_link_reconfig_is_concurrency_present(struct wlan_objmgr_psoc *psoc);
+
+/**
  * policy_mgr_get_concurrency_mode() - return concurrency mode
  * @psoc: PSOC object information
  *
@@ -715,6 +792,19 @@ uint32_t policy_mgr_get_concurrency_mode(struct wlan_objmgr_psoc *psoc);
  */
 bool policy_mgr_is_chnl_in_diff_band(struct wlan_objmgr_psoc *psoc,
 				     uint32_t ch_freq);
+
+/**
+ * policy_mgr_is_mlo_ap() - to check that given vdev id
+ * belongs to an mlo ap vdev or not
+ * @psoc: pointer to psoc
+ * @vdev_id: vdev_id
+ *
+ * This API will check that if the given vdev_id belongs to mlo ap vdev or not.
+ *
+ * Return: true if vdev id belongs to an mlo sap
+ */
+bool policy_mgr_is_mlo_ap(struct wlan_objmgr_psoc *psoc,
+			  uint8_t vdev_id);
 
 /**
  * policy_mgr_is_pcl_weightage_required() - to check that PCL weightage req or
@@ -744,6 +834,18 @@ bool policy_mgr_check_for_session_conc(struct wlan_objmgr_psoc *psoc,
 				       uint8_t vdev_id, uint32_t ch_freq);
 
 /**
+ * policy_mgr_validate_sta_start() - Check if concurrency is
+ * allowed for STA start
+ * @vdev: vdev object information
+ *
+ * some platform STA+SAP+SAP not supported, add check STA starting
+ * allowed or not based on PCL in 3 Vifs case.
+ *
+ * Return: True if the concurrency is allowed for STA start
+ */
+bool policy_mgr_validate_sta_start(struct wlan_objmgr_vdev *vdev);
+
+/**
  * policy_mgr_handle_conc_multiport() - to handle multiport concurrency
  * @psoc: PSOC object information
  * @vdev_id: Vdev ID
@@ -763,6 +865,24 @@ policy_mgr_handle_conc_multiport(struct wlan_objmgr_psoc *psoc,
 				 enum policy_mgr_conn_update_reason reason,
 				 uint32_t request_id);
 
+/**
+ * policy_mgr_is_sta_sap_mcc_weightage_required() - Check that STA+SAP MCC
+ *                                                  weightage is required or
+ *                                                  not
+ * @psoc: Psoc ptr
+ * @sta_pdev: Pdev
+ * @sta_freq: STA freq
+ *
+ * This API will check that whether STA_SAP_MCC weightage need to consider in
+ * best candidate selection or not. If STA and SAP is in MCC, those AP will get
+ * less score.
+ *
+ * Return: True if STA_SAP_MCC weightage is required
+ */
+bool
+policy_mgr_is_sta_sap_mcc_weightage_required(struct wlan_objmgr_psoc *psoc,
+					     struct wlan_objmgr_pdev *sta_pdev,
+					     uint32_t sta_freq);
 #ifdef FEATURE_WLAN_MCC_TO_SCC_SWITCH
 /**
  * policy_mgr_check_concurrent_intf_and_restart_sap() - Check
@@ -1153,6 +1273,8 @@ QDF_STATUS policy_mgr_set_pcl(struct wlan_objmgr_psoc *psoc,
  * @psoc: PSOC object information
  * @mode:	Adapter mode
  * @session_id: session ID for the connection session
+ * @update_flow_pool_map: Is flow pool map update required. false for link
+ * switch.
  *
  * This function increments the number of active sessions maintained per device
  * mode. In the case of STA/P2P CLI/IBSS upon connection indication it is
@@ -1161,7 +1283,8 @@ QDF_STATUS policy_mgr_set_pcl(struct wlan_objmgr_psoc *psoc,
  * Return: None
  */
 void policy_mgr_incr_active_session(struct wlan_objmgr_psoc *psoc,
-		enum QDF_OPMODE mode, uint8_t session_id);
+				    enum QDF_OPMODE mode, uint8_t session_id,
+				    bool update_flow_pool_map);
 
 /**
  * policy_mgr_decr_active_session() - decrements the number of active sessions
@@ -1270,12 +1393,20 @@ bool policy_mgr_is_ml_vdev_id(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id);
  * policy_mgr_get_disabled_ml_links_count() - provides the count of
  * disabled ml links
  * @psoc: PSOC object information
+ * @op_ch_freq_list: home channel list of disabled vdev
+ * @vdev_id_list: disabled vdev id list
+ * @list_max_size: list max number of items
  *
- * This function provides the count of disabled ml links
+ * This function provides the count of disabled ml links, frequency list
+ * vdev id list.
  *
  * Return: disabled ml links count
  */
-uint32_t policy_mgr_get_disabled_ml_links_count(struct wlan_objmgr_psoc *psoc);
+uint32_t
+policy_mgr_get_disabled_ml_links_count(struct wlan_objmgr_psoc *psoc,
+				       qdf_freq_t *op_ch_freq_list,
+				       uint8_t *vdev_id_list,
+				       uint32_t list_max_size);
 
 /**
  * policy_mgr_move_vdev_from_disabled_to_connection_tbl() - re-enable a ml link
@@ -1339,13 +1470,15 @@ QDF_STATUS policy_mgr_wait_for_set_link_update(struct wlan_objmgr_psoc *psoc);
 /**
  * policy_mgr_get_active_vdev_bitmap() - to get active ML STA vdev bitmap
  * @psoc: PSOC object information
+ * @vdev: Vdev object pointer
  *
  * This API will fetch the active ML STA vdev bitmap.
  *
  * Return: vdev bitmap value
  */
 uint32_t
-policy_mgr_get_active_vdev_bitmap(struct wlan_objmgr_psoc *psoc);
+policy_mgr_get_active_vdev_bitmap(struct wlan_objmgr_psoc *psoc,
+				  struct wlan_objmgr_vdev *vdev);
 
 /**
  * policy_mgr_is_emlsr_sta_concurrency_present() - Check whether eMLSR
@@ -1473,7 +1606,8 @@ policy_mgr_wait_for_set_link_update(struct wlan_objmgr_psoc *psoc)
 }
 
 static inline uint32_t
-policy_mgr_get_active_vdev_bitmap(struct wlan_objmgr_psoc *psoc)
+policy_mgr_get_active_vdev_bitmap(struct wlan_objmgr_psoc *psoc,
+				  struct wlan_objmgr_vdev *vdev)
 {
 	return 0;
 }
@@ -1484,6 +1618,21 @@ policy_mgr_is_emlsr_sta_concurrency_present(struct wlan_objmgr_psoc *psoc)
 	return false;
 }
 #endif
+
+/**
+ * policy_mgr_dfs_master_cfg_changed() - dfs master changed notify
+ * event
+ * @psoc: PSOC object information
+ * @dfs_master_capable: dfs master enable or disable
+ *
+ * Change the "sta_sap_scc_on_dfs_chnl" flag as well when dfs master
+ * capability is changed by vendor command.
+ *
+ * Return: void
+ */
+void
+policy_mgr_dfs_master_cfg_changed(struct wlan_objmgr_psoc *psoc,
+				  bool dfs_master_capable);
 
 /**
  * policy_mgr_skip_dfs_ch() - skip dfs channel or not
@@ -1597,6 +1746,8 @@ policy_mgr_get_nondfs_preferred_channel(struct wlan_objmgr_psoc *psoc,
  * channel from conc table
  * @psoc: PSOC object information
  * @ch_freq: pointer to channel frequency which needs to be filled
+ * @exclude_mlo_sap_link: exclude freq of existing SAP link
+ * @sap_vdev_id: SAP vdev_id
  *
  * In-case if any connection is already present whose channel is none dfs then
  * return that channel
@@ -1604,7 +1755,9 @@ policy_mgr_get_nondfs_preferred_channel(struct wlan_objmgr_psoc *psoc,
  * Return: true up-on finding non-dfs channel else false
  */
 bool policy_mgr_is_any_nondfs_chnl_present(struct wlan_objmgr_psoc *psoc,
-					   uint32_t *ch_freq);
+					   uint32_t *ch_freq,
+					   bool exclude_mlo_sap_link,
+					   uint8_t sap_vdev_id);
 
 /**
  * policy_mgr_get_dfs_beaconing_session_id() - to find the
@@ -1657,8 +1810,21 @@ bool policy_mgr_allow_concurrency(struct wlan_objmgr_psoc *psoc,
 				  uint32_t ext_flags, uint8_t vdev_id);
 
 /**
+ * policy_mgr_if_freq_n_inactive_links_freq_same() - API to check if
+ * the given freq and ML connection inactive/standby link are on same
+ * @psoc: psoc
+ * @freq: given freq to check
+ *
+ * Return: True if freq matches one of the ML connection inactive/standby
+ * link freq
+ */
+bool
+policy_mgr_if_freq_n_inactive_links_freq_same(struct wlan_objmgr_psoc *psoc,
+					      uint32_t freq);
+
+/**
  * policy_mgr_check_scc_channel() - Check if SAP/GO freq need to be updated
- * as per exiting concurrency
+ * as per existing concurrency
  * @psoc: PSOC object information
  * @intf_ch_freq: Channel frequency of existing concurrency
  * @sap_ch_freq: Given SAP/GO channel frequency
@@ -1667,7 +1833,7 @@ bool policy_mgr_allow_concurrency(struct wlan_objmgr_psoc *psoc,
  *
  * When SAP/GO is starting or re-starting, check SAP/GO freq need to be
  * aligned with the existing concurrencies. i.e. Forced to be on same freq as
- * exiting concurrency.
+ * existing concurrency.
  *
  * Return: True/False
  */
@@ -1675,6 +1841,21 @@ void policy_mgr_check_scc_channel(struct wlan_objmgr_psoc *psoc,
 				  qdf_freq_t *intf_ch_freq,
 				  qdf_freq_t sap_ch_freq,
 				  uint8_t vdev_id, uint8_t cc_mode);
+
+/**
+ * policy_mgr_promote_best_sap_channel_in_pcl() - promote best channel
+ * from STA scan
+ * @psoc: psoc ctx
+ * @vdev_id: vdev id
+ * @pcl_channels: pcl channels
+ * @len: length
+ *
+ * Return: void
+ */
+void policy_mgr_promote_best_sap_channel_in_pcl(
+				struct wlan_objmgr_psoc *psoc,
+				uint8_t vdev_id, uint32_t *pcl_channels,
+				uint32_t *len);
 
 /**
  * policy_mgr_handle_go_sap_fav_channel() - Get preferred force SCC
@@ -1834,6 +2015,23 @@ enum policy_mgr_four_connection_mode
 		struct wlan_objmgr_psoc *psoc);
 #endif
 
+#ifdef FEATURE_SIXTH_CONNECTION
+/**
+ * policy_mgr_get_sixth_connection_pcl_table_index() - provides the row index
+ * to sixthConnectionPclTable to get to the correct pcl
+ * @psoc: PSOC object information
+ *
+ * This function provides the row index to
+ * sixthConnectionPclTable. The index is derived based on
+ * current connection, band on which it is on & chain mask it is
+ * using, as obtained from pm_conc_connection_list.
+ *
+ * Return: table index
+ */
+enum policy_mgr_five_connection_mode
+policy_mgr_get_sixth_connection_pcl_table_index(struct wlan_objmgr_psoc *psoc);
+#endif
+
 /**
  * policy_mgr_incr_connection_count() - adds the new connection to
  * the current connections list
@@ -1957,20 +2155,6 @@ bool policy_mgr_is_dbs_allowed_for_concurrency(
 bool
 policy_mgr_is_vdev_ll_sap(struct wlan_objmgr_psoc *psoc,
 			  uint32_t vdev_id);
-
-/**
- * policy_mgr_is_vdev_ll_ht_sap() - Check whether given vdev is HT LL SAP or not
- * @psoc: psoc object
- * @vdev_id: vdev id
- *
- * Based on vdev id ap profile set via vendor command is get and compared with
- * ll_ht_type AP type and is return true if profile set is throghput sensitive.
- *
- * Return: true if it's present otherwise false
- */
-bool
-policy_mgr_is_vdev_ll_ht_sap(struct wlan_objmgr_psoc *psoc,
-			     uint32_t vdev_id);
 
 /**
  * policy_mgr_is_vdev_ll_lt_sap() - Check whether given vdev is LL_LT_SAP or not
@@ -2702,19 +2886,19 @@ QDF_STATUS policy_mgr_restart_opportunistic_timer(
  * policy_mgr_modify_sap_pcl_based_on_mandatory_channel() -
  * Modify SAPs PCL based on mandatory channel list
  * @psoc: PSOC object information
+ * @vdev: vdev ctx
  * @pcl_list_org: Pointer to the preferred channel freq list to be trimmed
  * @weight_list_org: Pointer to the weights of the preferred channel list
  * @pcl_len_org: Pointer to the length of the preferred channel list
- * @vdev_id: VDEV ID
  *
  * Modifies the preferred channel list of SAP based on the mandatory channel
  *
  * Return: QDF_STATUS
  */
 QDF_STATUS policy_mgr_modify_sap_pcl_based_on_mandatory_channel(
-		struct wlan_objmgr_psoc *psoc, uint32_t *pcl_list_org,
-		uint8_t *weight_list_org, uint32_t *pcl_len_org,
-		uint8_t vdev_id);
+		struct wlan_objmgr_psoc *psoc, struct wlan_objmgr_vdev *vdev,
+		uint32_t *pcl_list_org,
+		uint8_t *weight_list_org, uint32_t *pcl_len_org);
 
 /**
  * policy_mgr_update_and_wait_for_connection_update() - Update and wait for
@@ -2737,11 +2921,13 @@ QDF_STATUS policy_mgr_update_and_wait_for_connection_update(
  * policy_mgr_is_sap_mandatory_channel_set() - Checks if SAP
  * mandatory channel is set
  * @psoc: PSOC object information
+ * @vdev: vdev ctx
  * Checks if any mandatory channel is set for SAP operation
  *
  * Return: True if mandatory channel is set, false otherwise
  */
-bool policy_mgr_is_sap_mandatory_channel_set(struct wlan_objmgr_psoc *psoc);
+bool policy_mgr_is_sap_mandatory_channel_set(struct wlan_objmgr_psoc *psoc,
+					     struct wlan_objmgr_vdev *vdev);
 
 /**
  * policy_mgr_list_has_24GHz_channel() - Check if list contains 2.4GHz channels
@@ -2820,6 +3006,7 @@ policy_mgr_get_sap_mandatory_channel(struct wlan_objmgr_psoc *psoc,
 /**
  * policy_mgr_set_sap_mandatory_channels() - Set the mandatory channel for SAP
  * @psoc: PSOC object information
+ * @vdev: vdev ctx
  * @ch_freq_list: Channel frequency list to be set
  * @len: Length of the channel list
  *
@@ -2829,6 +3016,7 @@ policy_mgr_get_sap_mandatory_channel(struct wlan_objmgr_psoc *psoc,
  * Return: QDF_STATUS
  */
 QDF_STATUS policy_mgr_set_sap_mandatory_channels(struct wlan_objmgr_psoc *psoc,
+						 struct wlan_objmgr_vdev *vdev,
 						 uint32_t *ch_freq_list,
 						 uint32_t len);
 
@@ -3483,6 +3671,24 @@ policy_mgr_are_3_freq_on_same_mac(struct wlan_objmgr_psoc *psoc,
 				  qdf_freq_t freq_3);
 
 /**
+ * policy_mgr_get_conc_freq_if_ml_sta_in_smm() - Function to get concurrent
+ * frequency for SAP if ML STA is in SMM
+ * @psoc: Pointer to psoc
+ * @sap_ch_freq: User given SAP channel frequency
+ * @ml_sta1_freq: ML STA link 1 frequency
+ * @ml_sta2_freq: ML STA link2 freq
+ *
+ * Return: Interference freq for given SAP channel
+ */
+#ifdef FEATURE_WLAN_MCC_TO_SCC_SWITCH
+qdf_freq_t
+policy_mgr_get_conc_freq_if_ml_sta_in_smm(struct wlan_objmgr_psoc *psoc,
+					  qdf_freq_t sap_ch_freq,
+					  qdf_freq_t ml_sta1_freq,
+					  qdf_freq_t ml_sta2_freq);
+#endif
+
+/**
  * policy_mgr_allow_4th_new_freq() - Function to check whether 4th freq can
  * be allowed with existing 3 vifs
  * @psoc: Pointer to Psoc
@@ -3743,6 +3949,16 @@ policy_mgr_sta_post_disconnect_conc_check(struct wlan_objmgr_psoc *psoc);
  */
 void
 policy_mgr_check_sap_restart(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id);
+
+/**
+ * policy_mgr_trigger_roam_for_sta_sap_mcc_non_dbs() - Trigger roaming in
+ * case of MCC for STA + SAP
+ * @psoc: Pointer to soc
+ *
+ * Return: None
+ */
+void
+policy_mgr_trigger_roam_for_sta_sap_mcc_non_dbs(struct wlan_objmgr_psoc *psoc);
 
 /**
  * policy_mgr_check_sta_ap_concurrent_ch_intf() - Restart SAP in STA-AP case
@@ -4145,7 +4361,7 @@ policy_mgr_restrict_sap_on_unsafe_chan(struct wlan_objmgr_psoc *psoc)
 #endif
 
 /**
- * policy_mgr_is_unsafe_freq_allowed - Check if the channel is allowed
+ * policy_mgr_is_unsafe_freq_allowed - Check if the unsafe channel is allowed
  * @psoc: PSOC object information
  * @vdev_id: vdev id
  * @sap_freq: channel frequency to be checked
@@ -4158,7 +4374,42 @@ policy_mgr_restrict_sap_on_unsafe_chan(struct wlan_objmgr_psoc *psoc)
  * Return: true for allowed, else false
  */
 bool policy_mgr_is_unsafe_freq_allowed(struct wlan_objmgr_psoc *psoc,
-				     uint8_t vdev_id, uint32_t sap_freq);
+				       uint8_t vdev_id, uint32_t sap_freq);
+
+#ifdef FEATURE_WLAN_SAP_COEX_CHECK_BW
+/**
+ * policy_mgr_is_sap_safe_with_bw() - Check if channel with specific bandwidth
+ * is crossing with unsafe channel list
+ * @psoc: PSOC object
+ * @opmode: Operating mode
+ * @acs_enable: ACS enable or not
+ * @sap_freq: SAP's primary channel frequency
+ * @center_freq: Center frequency of operating channel
+ * @bw: bandwidth of operating channel
+ *
+ * Only check SAP operating mode
+ * Only check when ACS mode is enable
+ *
+ * Return: true for safe, else false
+ */
+bool policy_mgr_is_sap_safe_with_bw(struct wlan_objmgr_psoc *psoc,
+				    enum QDF_OPMODE opmode,
+				    bool acs_enable,
+				    uint32_t sap_freq,
+				    uint32_t center_freq,
+				    enum phy_ch_width bw);
+#else
+static inline bool
+policy_mgr_is_sap_safe_with_bw(struct wlan_objmgr_psoc *psoc,
+			       enum QDF_OPMODE opmode,
+			       bool acs_enable,
+			       uint32_t sap_freq,
+			       uint32_t center_freq,
+			       enum phy_ch_width bw)
+{
+	return true;
+}
+#endif
 
 /**
  * policy_mgr_get_ch_width() - Convert hw_mode_bandwidth to phy_ch_width
@@ -4268,6 +4519,7 @@ uint32_t policy_mgr_mode_specific_get_channel(struct wlan_objmgr_psoc *psoc,
  * policy_mgr_add_sap_mandatory_chan() - Add chan to SAP mandatory channel
  * list
  * @psoc: Pointer to soc
+ * @vdev: vdev ctx
  * @ch_freq: Channel frequency to be added
  *
  * Add chan to SAP mandatory channel list
@@ -4275,24 +4527,27 @@ uint32_t policy_mgr_mode_specific_get_channel(struct wlan_objmgr_psoc *psoc,
  * Return: None
  */
 void policy_mgr_add_sap_mandatory_chan(struct wlan_objmgr_psoc *psoc,
+				       struct wlan_objmgr_vdev *vdev,
 				       uint32_t ch_freq);
 
 /**
  * policy_mgr_get_sap_mandatory_chan_list_len() - Return the SAP mandatory
  * channel list len
  * @psoc: Pointer to soc
+ * @vdev: vdev ctx
  *
  * Get the SAP mandatory channel list len
  *
  * Return: Channel list length
  */
 uint32_t policy_mgr_get_sap_mandatory_chan_list_len(
-		struct wlan_objmgr_psoc *psoc);
+		struct wlan_objmgr_psoc *psoc, struct wlan_objmgr_vdev *vdev);
 
 /**
  * policy_mgr_init_sap_mandatory_chan() - Init 2.4G 5G 6G SAP mandatory channel
  * list
  * @psoc: Pointer to soc
+ * @vdev: vdev ctx
  * @org_ch_freq: sap initial channel frequency MHz
  *
  * Initialize the 2.4G 5G 6G SAP mandatory channels
@@ -4300,12 +4555,14 @@ uint32_t policy_mgr_get_sap_mandatory_chan_list_len(
  * Return: None
  */
 void  policy_mgr_init_sap_mandatory_chan(struct wlan_objmgr_psoc *psoc,
+					struct wlan_objmgr_vdev *vdev,
 					 uint32_t org_ch_freq);
 
 /**
  * policy_mgr_remove_sap_mandatory_chan() - Remove channel from SAP mandatory
  * channel list
  * @psoc: Pointer to soc
+ * @vdev: vdev ctx
  * @ch_freq: channel frequency to be removed from mandatory list
  *
  * Remove channel from SAP mandatory channel list
@@ -4313,6 +4570,7 @@ void  policy_mgr_init_sap_mandatory_chan(struct wlan_objmgr_psoc *psoc,
  * Return: None
  */
 void policy_mgr_remove_sap_mandatory_chan(struct wlan_objmgr_psoc *psoc,
+					  struct wlan_objmgr_vdev *vdev,
 					  uint32_t ch_freq);
 
 /*
@@ -4418,6 +4676,7 @@ bool policy_mgr_is_sta_sap_scc_allowed_on_dfs_chan(
  * @pdev: id of objmgr pdev
  * @mode: operating mode of interface to be checked
  * @ch_freq: channel freq
+ * @vdev_id: vdev id
  * This function is used to check if multi sap can be started on the same band
  *
  * Return: true if multi sap is allowed on same band, otherwise false
@@ -4425,7 +4684,17 @@ bool policy_mgr_is_sta_sap_scc_allowed_on_dfs_chan(
 bool policy_mgr_is_multi_sap_allowed_on_same_band(
 					struct wlan_objmgr_pdev *pdev,
 					enum policy_mgr_con_mode mode,
-					qdf_freq_t ch_freq);
+					qdf_freq_t ch_freq,
+					uint8_t vdev_id);
+/**
+ * policy_mgr_is_owe_connection_present() - TO check if owe conn present
+ * @pdev: pdev handle
+ * @vdev_id: vdev id
+ *
+ * Return: true if owe is present
+ */
+bool policy_mgr_is_owe_connection_present(struct wlan_objmgr_pdev *pdev,
+					  uint8_t vdev_id);
 
 /**
  * policy_mgr_is_special_mode_active_5g() - check if given mode active in 5g
@@ -4645,11 +4914,15 @@ bool policy_mgr_is_sap_restart_required_after_sta_disconnect(
  * @psoc: pointer to psoc
  * @sap_ch_freq: operating channel frequency of SAP interface
  * This function checks whether SAP is doing SCC with STA
+ * @check_for_inactive_links: Check for SCC freq in inactive links for non DBS,
+ * need to be set to true while selecting new channel not while checking for
+ * existing channel.
  *
  * Return: true or false
  */
 bool policy_mgr_is_sta_sap_scc(struct wlan_objmgr_psoc *psoc,
-			       uint32_t sap_ch_freq);
+			       uint32_t sap_ch_freq,
+			       bool check_for_inactive_links);
 
 /**
  * policy_mgr_nan_sap_scc_on_unsafe_ch_chk() - check whether SAP is doing SCC
@@ -4802,7 +5075,7 @@ uint32_t policy_mgr_get_mode_specific_conn_info(struct wlan_objmgr_psoc *psoc,
 						enum policy_mgr_con_mode mode);
 
 /*
- * policy_mgr_get_ml_and_non_ml_sta_count() - get ML and non ML STA count
+ * policy_mgr_get_ml_and_non_ml_mode_count() - get ML and non ML mode count
  * also fills the freq and non ML/ML list
  * @psoc: Objmgr psoc
  * @num_ml: num ML as output
@@ -4811,15 +5084,25 @@ uint32_t policy_mgr_get_mode_specific_conn_info(struct wlan_objmgr_psoc *psoc,
  * @non_ml_idx: non ML vdev index as output
  * @freq_list: freq list of each sta vdev
  * @vdev_id_list: vdev id list
+ * @mode: connection mode
  *
  * Return: void
  */
-void policy_mgr_get_ml_and_non_ml_sta_count(struct wlan_objmgr_psoc *psoc,
-					    uint8_t *num_ml, uint8_t *ml_idx,
-					    uint8_t *num_non_ml,
-					    uint8_t *non_ml_idx,
-					    qdf_freq_t *freq_list,
-					    uint8_t *vdev_id_list);
+void policy_mgr_get_ml_and_non_ml_mode_count(struct wlan_objmgr_psoc *psoc,
+					     uint8_t *num_ml, uint8_t *ml_idx,
+					     uint8_t *num_non_ml,
+					     uint8_t *non_ml_idx,
+					     qdf_freq_t *freq_list,
+					     uint8_t *vdev_id_list,
+					     enum policy_mgr_con_mode mode);
+
+/**
+ * policy_mgr_is_dual_sap_active() - check if dual sap active
+ * @psoc: PSOC object information
+ *
+ * Return: true or false
+ */
+bool policy_mgr_is_dual_sap_active(struct wlan_objmgr_psoc *psoc);
 
 /**
  * policy_mgr_is_sap_go_on_2g() - check if sap/go is on 2g
@@ -4855,11 +5138,20 @@ QDF_STATUS policy_mgr_filter_passive_ch(struct wlan_objmgr_pdev *pdev,
 					uint32_t *ch_cnt);
 
 /**
+ * policy_mgr_get_sap_scc_freq_nan_present() - Get NAN SCC freq
+ * @psoc: psoc ctx
+ *
+ * Return: NAN SCC freq
+ */
+uint32_t policy_mgr_get_sap_scc_freq_nan_present(struct wlan_objmgr_psoc *psoc);
+
+/**
  * policy_mgr_is_restart_sap_required() - check whether sap need restart
  * @psoc: psoc pointer
  * @vdev_id: vdev id
  * @freq: sap current freq
  * @scc_mode: mcc to scc switch mode
+ * @mhz_freq_seg1: center frequency for segment 1
  *
  * If there is no STA/P2P CLI on same MAC of SAP/P2P GO,
  * SAP/P2P Go needn't switch channel to force scc.
@@ -4869,7 +5161,8 @@ QDF_STATUS policy_mgr_filter_passive_ch(struct wlan_objmgr_pdev *pdev,
 bool policy_mgr_is_restart_sap_required(struct wlan_objmgr_psoc *psoc,
 					uint8_t vdev_id,
 					qdf_freq_t freq,
-					tQDF_MCC_TO_SCC_SWITCH_MODE scc_mode);
+					tQDF_MCC_TO_SCC_SWITCH_MODE scc_mode,
+					qdf_freq_t mhz_freq_seg1);
 
 /**
  * policy_mgr_get_roam_enabled_sta_session_id() - get the session id of the sta
@@ -5246,6 +5539,23 @@ bool policy_mgr_is_non_ml_sta_present(struct wlan_objmgr_psoc *psoc);
  */
 bool policy_mgr_is_mlo_sta_present(struct wlan_objmgr_psoc *psoc);
 
+/*
+ * policy_mgr_sta_ml_link_enable_allowed() - Check with given ML links and
+ * existing concurrencies, a disabled ml link can be enabled back.
+ * @psoc: psoc ctx
+ * @num_disabled_ml_sta: Number of existing disabled links
+ * @num_ml_sta: Number of total ML STA links
+ * @ml_freq_lst: ML STA freq list
+ * @ml_vdev_lst: ML STA vdev id list
+ *
+ * Return: if link can be enabled or not
+ */
+bool
+policy_mgr_sta_ml_link_enable_allowed(struct wlan_objmgr_psoc *psoc,
+				      uint8_t num_disabled_ml_sta,
+				      uint8_t num_ml_sta,
+				      qdf_freq_t *ml_freq_lst,
+				      uint8_t *ml_vdev_lst);
 /**
  * policy_mgr_is_mlo_in_mode_sbs() - Check whether MLO present is SBS (with both
  * links on 5/6 ghz band)
@@ -5386,14 +5696,17 @@ policy_mgr_clear_ml_links_settings_in_fw_nlink(struct wlan_objmgr_psoc *psoc,
  * @session_id: session id
  * @num_links: number of links to be forced active
  * @active_link_addr: link mac address of links to be forced active
+ * @force_reason: reason to force link(s)
  *
  * This API is used if nlink service is enabled.
  *
  * Return: void
  */
-void policy_mgr_activate_mlo_links_nlink(struct wlan_objmgr_psoc *psoc,
-					 uint8_t session_id, uint8_t num_links,
-					 struct qdf_mac_addr *active_link_addr);
+void
+policy_mgr_activate_mlo_links_nlink(struct wlan_objmgr_psoc *psoc,
+				    uint8_t session_id, uint8_t num_links,
+				    struct qdf_mac_addr *active_link_addr,
+				    enum mlo_link_force_reason force_reason);
 
 /**
  * policy_mgr_activate_mlo_links() - Force active ML links based on user
@@ -5477,6 +5790,17 @@ policy_mgr_update_active_mlo_num_nlink(struct wlan_objmgr_psoc *psoc,
 				       uint8_t vdev_id,
 				       uint8_t force_active_cnt);
 
+/**
+ * policy_mgr_mlo_sap_concurrency_allow() - Check if fw support mlo sap
+ * concurrency.
+ * @psoc: objmgr psoc
+ *
+ * This API is used to check if wlan firmware support mlo sap
+ * concurrency or not.
+ *
+ * Return: True if mlo sap concurrency support from fw, otherwise false.
+ */
+bool policy_mgr_mlo_sap_concurrency_allow(struct wlan_objmgr_psoc *psoc);
 #else
 static inline QDF_STATUS
 policy_mgr_ap_csa_request(struct wlan_objmgr_psoc *psoc,
@@ -5578,6 +5902,12 @@ void policy_mgr_handle_ml_sta_links_on_vdev_down(struct wlan_objmgr_psoc *psoc,
 						 enum QDF_OPMODE mode,
 						 uint8_t vdev_id)
 {
+}
+
+static inline
+bool policy_mgr_mlo_sap_concurrency_allow(struct wlan_objmgr_psoc *psoc)
+{
+	return false;
 }
 #endif
 
@@ -5824,14 +6154,14 @@ bool policy_mgr_get_nan_sap_scc_on_lte_coex_chnl(struct wlan_objmgr_psoc *psoc);
 
 /**
  * policy_mgr_reset_sap_mandatory_channels() - Reset the SAP mandatory channels
- * @psoc: psoc object
+ * @vdev: vdev object
  *
  * Resets the SAP mandatory channel list and the length of the list
  *
  * Return: QDF_STATUS
  */
 QDF_STATUS
-policy_mgr_reset_sap_mandatory_channels(struct wlan_objmgr_psoc *psoc);
+policy_mgr_reset_sap_mandatory_channels(struct wlan_objmgr_vdev *vdev);
 
 /**
  * policy_mgr_get_sap_mode_count() - Get SAP interface counts
@@ -5907,6 +6237,22 @@ bool policy_mgr_is_freq_on_mac_id(struct policy_mgr_freq_range *freq_range,
 bool
 policy_mgr_is_conn_lead_to_dbs_sbs(struct wlan_objmgr_psoc *psoc,
 				   uint8_t vdev_id, qdf_freq_t freq);
+
+/**
+ * policy_mgr_is_conn_lead_to_bw_downgrade() - New freq leads to BW downgrade
+ * @psoc: PSOC object information
+ * @vdev_id: vdev id of the caller
+ * @freq: New connection frequency
+ * @ch_width: Channel width
+ *
+ * This API loops through existing connections from policy_mgr connection table
+ *
+ * Return: True if new frequency causes BW downgrade
+ */
+bool
+policy_mgr_is_conn_lead_to_bw_downgrade(struct wlan_objmgr_psoc *psoc,
+					uint8_t vdev_id, qdf_freq_t freq,
+					enum phy_ch_width ch_width);
 
 /**
  * policy_mgr_sap_ch_width_update() - Update SAP ch_width
@@ -5985,6 +6331,16 @@ policy_mgr_sap_on_non_psc_channel(struct wlan_objmgr_psoc *psoc,
 				  uint8_t sap_vdev_id);
 
 #ifdef WLAN_FEATURE_LL_LT_SAP
+/*
+ * policy_mgr_is_6G_chan_valid_for_ll_sap() - check if 6 Ghz freq allowed for
+ * ll lt SAP
+ * @freq: freq
+ *
+ * Return: true if 6 Ghz freq is allowed for ll lt sap ie unii5.
+ * Otherwise false.
+ */
+bool policy_mgr_is_6G_chan_valid_for_ll_sap(qdf_freq_t freq);
+
 /**
  * policy_mgr_get_pcl_ch_list_for_ll_sap() - Get PCL channel list for LL_LT_SAP
  * @psoc: psoc object
@@ -6002,6 +6358,44 @@ QDF_STATUS policy_mgr_get_pcl_ch_list_for_ll_sap(
 					struct connection_info *info,
 					uint8_t *connection_count);
 #endif
+
+#ifdef WLAN_FEATURE_11BE_MLO
+/**
+ * policy_mgr_get_inact_vdev_present_with_freq() - Get inactive VDEV ID present
+ * with frequency
+ * @psoc: PSOC object information
+ * @freq: Frequency to check
+ * @vdev_id: VDEV ID to check
+ *
+ * This function checks if there is an inactive VDEV ID present with the given
+ * frequency.
+ *
+ * Return: VDEV ID if found, WLAN_UMAC_VDEV_ID_MAX otherwise
+ */
+uint8_t
+policy_mgr_get_inact_vdev_present_with_freq(struct wlan_objmgr_psoc *psoc,
+					    qdf_freq_t freq, uint8_t vdev_id);
+#else
+static inline uint8_t
+policy_mgr_get_inact_vdev_present_with_freq(struct wlan_objmgr_psoc *psoc,
+					    qdf_freq_t freq, uint8_t vdev_id)
+{
+	return WLAN_UMAC_VDEV_ID_MAX;
+}
+#endif
+
+/**
+ * policy_mgr_get_vdev_present_with_freq() - Check if any other  vdev present
+ * with the given freq.
+ * @psoc: pointer to psoc
+ * @freq: given freq
+ * @vdev_id: current vdev id.
+ *
+ * Return: vdev id of the scc vdev
+ */
+uint8_t
+policy_mgr_get_vdev_present_with_freq(struct wlan_objmgr_psoc *psoc,
+				      qdf_freq_t freq, uint8_t vdev_id);
 
 /**
  * policy_mgr_mon_sbs_mac0_freq() - Check if the given frequency is
@@ -6067,6 +6461,19 @@ QDF_STATUS policy_mgr_modify_pcl_for_vlp_channels(struct wlan_objmgr_psoc *psoc,
 						  struct weighed_pcl *pcl,
 						  uint32_t num_pcl);
 
+/**
+ * policy_mgr_is_any_sta_dfs_ap_scc_by_vdev_id() - Check if any STA/P2P ClI
+ * + SAP SCC present on DFS channel with specific STA/P2P CLI vdev id
+ * @psoc: psoc pointer
+ * @vdev_id: STA/P2P CLI vdev id
+ *
+ * Return: true if specific STA/P2P CLI + SAP SCC present on DFS channel,
+ * otherwise false.
+ */
+bool
+policy_mgr_is_any_sta_dfs_ap_scc_by_vdev_id(struct wlan_objmgr_psoc *psoc,
+					    uint8_t vdev_id);
+
 #ifdef AUTO_PLATFORM
 /**
  * policy_mgr_is_3vifs_mcc_to_scc_enabled() - Check if 3vifs mcc to scc is
@@ -6083,6 +6490,41 @@ policy_mgr_is_3vifs_mcc_to_scc_enabled(struct wlan_objmgr_psoc *psoc)
 	return false;
 }
 #endif
+
+/**
+ * policy_mgr_update_flow_pool_map() - Update flow pool map for the given vdev
+ * @psoc: Pointer to PSOC object
+ * @vdev: Pointer to object manager vdev
+ *
+ * Return: None
+ */
+void policy_mgr_update_flow_pool_map(struct wlan_objmgr_psoc *psoc,
+				     struct wlan_objmgr_vdev *vdev);
+/**
+ * policy_mgr_get_conc_ml_sap_link_freq()- Get concurrent ML SAP link frequency
+ * @psoc: Pointer to Psoc
+ * @vdev_id: vdev id
+ * @ml_sap_vdev: ml sap vdev or not
+ *
+ * This API returns concurrent ml sap freq if there are any.
+ * This function can only call when locked by qdf_conc_list_lock.
+ *
+ * Return: Concurrent ml sap freq if present. Otherwise 0.
+ */
+uint32_t policy_mgr_get_conc_ml_sap_link_freq(struct wlan_objmgr_psoc *psoc,
+					      uint8_t vdev_id,
+					      bool *ml_sap_vdev);
+
+/**
+ * policy_mgr_fetch_scc_vdev_id() - Fetch scc vdev id for specific connection
+ * @psoc: Pointer to PSOC object
+ * @vdev_id: vdev id for the specific connection
+ * @freq: freq for the specific connection
+ *
+ * Return: scc vdev id of specific connection
+ */
+uint8_t policy_mgr_fetch_scc_vdev_id(struct wlan_objmgr_psoc *psoc,
+				     uint8_t vdev_id, uint32_t freq);
 
 /**
  * policy_mgr_is_conc_sap_ready_for_mcc_to_scc_trans() - Check if SAP is going

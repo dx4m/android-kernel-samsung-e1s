@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -287,6 +287,10 @@ static inline void __qdf_trace_hexdump_dummy(QDF_MODULE_ID module,
 
 #define QDF_ENABLE_TRACING
 #define qdf_scnprintf scnprintf
+#define qdf_vscnprintf vscnprintf
+#define qdf_va_list va_list
+#define qdf_va_start va_start
+#define qdf_va_end va_end
 
 #ifdef QDF_ENABLE_TRACING
 
@@ -365,6 +369,18 @@ static inline void qdf_vprint(const char *fmt, va_list args)
 }
 #endif
 
+static inline void __qdf_bug_perf(void)
+{
+	BUG();
+}
+
+#define QDF_BUG_ON_ASSERT_PERF(_condition) \
+	do { \
+		if (!(_condition)) { \
+			__qdf_bug_perf(); \
+		} \
+	} while (0)
+
 #ifdef PANIC_ON_BUG
 #ifdef CONFIG_SLUB_DEBUG
 /**
@@ -440,6 +456,8 @@ static inline void __qdf_bug(void)
 		} \
 	} while (0)
 
+#define __QDF_ASSERT_MSG "Assertion failed! %s:%s %s:%d\n"
+
 #define QDF_BUG_ON_ASSERT(_condition) \
 	do { \
 		if (!(_condition)) { \
@@ -465,6 +483,8 @@ static inline void __qdf_bug(void)
 			/* no-op */ \
 		} \
 	} while (0)
+
+#define __QDF_ASSERT_MSG "WARNING!! %s:%s %s:%d\n"
 
 #define QDF_BUG_ON_ASSERT(_condition) \
 	do { \

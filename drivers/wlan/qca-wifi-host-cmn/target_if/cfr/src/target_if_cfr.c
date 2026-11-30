@@ -35,9 +35,7 @@
 #else
 #include <target_if_cfr_dbr.h>
 #endif
-#ifdef DIRECT_BUF_RX_ENABLE
 #include <target_if_direct_buf_rx_api.h>
-#endif
 
 int target_if_cfr_stop_capture(struct wlan_objmgr_pdev *pdev,
 			       struct wlan_objmgr_peer *peer)
@@ -315,6 +313,11 @@ void target_if_cfr_start_lut_age_timer(struct wlan_objmgr_pdev *pdev)
 
 	pcfr = wlan_objmgr_pdev_get_comp_private_obj(pdev,
 						     WLAN_UMAC_COMP_CFR);
+	if (!pcfr) {
+		cfr_err("pdev object for CFR is null");
+		return;
+	}
+
 	if (pcfr->lut_timer_init)
 		qdf_timer_mod(&pcfr->lut_age_timer, LUT_AGE_TIMER);
 }
@@ -331,6 +334,11 @@ void target_if_cfr_stop_lut_age_timer(struct wlan_objmgr_pdev *pdev)
 	struct pdev_cfr *pcfr;
 
 	pcfr = wlan_objmgr_pdev_get_comp_private_obj(pdev, WLAN_UMAC_COMP_CFR);
+	if (!pcfr) {
+		cfr_err("pdev object for CFR is null");
+		return;
+	}
+
 	if (pcfr->lut_timer_init)
 		qdf_timer_stop(&pcfr->lut_age_timer);
 }
@@ -417,7 +425,8 @@ void target_if_cfr_fill_header(struct csi_cfr_header *hdr,
 			 target_type == TARGET_TYPE_PEACH ||
 			 target_type == TARGET_TYPE_WCN6450 ||
 			 target_type == TARGET_TYPE_WCN7750 ||
-			 target_type == TARGET_TYPE_QCC2072)
+			 target_type == TARGET_TYPE_QCC2072 ||
+			 target_type == TARGET_TYPE_FIG)
 			hdr->cmn.cfr_metadata_version = CFR_META_VERSION_7;
 		else if ((target_type == TARGET_TYPE_QCA6018) ||
 			 ((target_type == TARGET_TYPE_QCA5018) && (!is_rcc)))
@@ -455,6 +464,8 @@ void target_if_cfr_fill_header(struct csi_cfr_header *hdr,
 			hdr->cmn.chip_type = CFR_CAPTURE_RADIO_ORNE;
 		else if (target_type == TARGET_TYPE_QCC2072)
 			hdr->cmn.chip_type = CFR_CAPTURE_RADIO_COLOGNE;
+		else if (target_type == TARGET_TYPE_FIG)
+			hdr->cmn.chip_type = CFR_CAPTURE_RADIO_FIG;
 		else
 			hdr->cmn.chip_type = CFR_CAPTURE_RADIO_CYP;
 	}
@@ -535,7 +546,8 @@ static QDF_STATUS target_if_cfr_init_target(struct wlan_objmgr_psoc *psoc,
 		cfr_pdev->chip_type = CFR_CAPTURE_RADIO_ORNE;
 	else if (target == TARGET_TYPE_QCC2072)
 		cfr_pdev->chip_type = CFR_CAPTURE_RADIO_COLOGNE;
-
+	else if (target == TARGET_TYPE_FIG)
+		cfr_pdev->chip_type = CFR_CAPTURE_RADIO_FIG;
 	return status;
 }
 
@@ -580,7 +592,8 @@ target_if_cfr_init_pdev(struct wlan_objmgr_psoc *psoc,
 	    target_type == TARGET_TYPE_PEACH ||
 	    target_type == TARGET_TYPE_WCN6450 ||
 	    target_type == TARGET_TYPE_WCN7750 ||
-	    target_type == TARGET_TYPE_QCC2072) {
+	    target_type == TARGET_TYPE_QCC2072 ||
+	    target_type == TARGET_TYPE_FIG) {
 		status = target_if_cfr_init_target(psoc,
 						   pdev, target_type);
 	} else if (target_type == TARGET_TYPE_ADRASTEA) {
@@ -609,7 +622,8 @@ target_if_cfr_deinit_pdev(struct wlan_objmgr_psoc *psoc,
 	    target_type == TARGET_TYPE_PEACH ||
 	    target_type == TARGET_TYPE_WCN6450 ||
 	    target_type == TARGET_TYPE_WCN7750 ||
-	    target_type == TARGET_TYPE_QCC2072) {
+	    target_type == TARGET_TYPE_QCC2072 ||
+	    target_type == TARGET_TYPE_FIG) {
 		status = target_if_cfr_deinit_target(psoc, pdev);
 	} else if (target_type == TARGET_TYPE_ADRASTEA) {
 		status = cfr_adrastea_deinit_pdev(psoc, pdev);
@@ -938,63 +952,6 @@ void target_if_cfr_set_cfr_support(struct wlan_objmgr_psoc *psoc,
 	}
 	if (rx_ops->cfr_rx_ops.cfr_support_set)
 		rx_ops->cfr_rx_ops.cfr_support_set(psoc, value);
-}
-
-QDF_STATUS
-target_if_cfr_set_capture_count_support(struct wlan_objmgr_psoc *psoc,
-					uint8_t value)
-{
-	struct wlan_lmac_if_rx_ops *rx_ops;
-
-	rx_ops = wlan_psoc_get_lmac_if_rxops(psoc);
-	if (!rx_ops) {
-		cfr_err("rx_ops is NULL");
-		return QDF_STATUS_E_INVAL;
-	}
-
-	if (rx_ops->cfr_rx_ops.cfr_capture_count_support_set)
-		return rx_ops->cfr_rx_ops.cfr_capture_count_support_set(
-						psoc, value);
-
-	return QDF_STATUS_E_INVAL;
-}
-
-QDF_STATUS
-target_if_cfr_set_mo_marking_support(struct wlan_objmgr_psoc *psoc,
-				     uint8_t value)
-{
-	struct wlan_lmac_if_rx_ops *rx_ops;
-
-	rx_ops = wlan_psoc_get_lmac_if_rxops(psoc);
-	if (!rx_ops) {
-		cfr_err("rx_ops is NULL");
-		return QDF_STATUS_E_INVAL;
-	}
-
-	if (rx_ops->cfr_rx_ops.cfr_mo_marking_support_set)
-		return rx_ops->cfr_rx_ops.cfr_mo_marking_support_set(
-						psoc, value);
-
-	return QDF_STATUS_E_INVAL;
-}
-
-QDF_STATUS
-target_if_cfr_set_aoa_for_rcc_support(struct wlan_objmgr_psoc *psoc,
-				      uint8_t value)
-{
-	struct wlan_lmac_if_rx_ops *rx_ops;
-
-	rx_ops = wlan_psoc_get_lmac_if_rxops(psoc);
-	if (!rx_ops) {
-		cfr_err("rx_ops is NULL");
-		return QDF_STATUS_E_INVAL;
-	}
-
-	if (rx_ops->cfr_rx_ops.cfr_aoa_for_rcc_support_set)
-		return rx_ops->cfr_rx_ops.cfr_aoa_for_rcc_support_set(
-						psoc, value);
-
-	return QDF_STATUS_E_INVAL;
 }
 
 void target_if_cfr_info_send(struct wlan_objmgr_pdev *pdev, void *head,

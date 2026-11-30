@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -25,6 +25,8 @@
 		QCA_WLAN_VENDOR_ATTR_FLOW_CLASSIFY_RESULT_FLOW_TUPLE
 #define FLOW_CLASSIFY_RESULT_TRAFFIC_TYPE	\
 		QCA_WLAN_VENDOR_ATTR_FLOW_CLASSIFY_RESULT_TRAFFIC_TYPE
+#define FLOW_CLASSIFY_RESULT_UL_TID		\
+		QCA_WLAN_VENDOR_ATTR_FLOW_CLASSIFY_RESULT_UL_TID
 
 const struct nla_policy
 flow_tuple_policy[QCA_WLAN_VENDOR_ATTR_FLOW_TUPLE_MAX + 1] = {
@@ -43,7 +45,14 @@ const struct nla_policy
 flow_classify_result_policy[QCA_WLAN_VENDOR_ATTR_FLOW_CLASSIFY_RESULT_MAX  + 1] = {
 	[FLOW_CLASSIFY_RESULT_FLOW_TUPLE] = {.type = NLA_NESTED },
 	[FLOW_CLASSIFY_RESULT_TRAFFIC_TYPE] = {.type = NLA_U8},
+	[FLOW_CLASSIFY_RESULT_UL_TID] = {.type = NLA_U8},
 };
+
+#define NS_PER_MS 1000000
+#define NS_PER_US 1000
+
+#define NS_TO_MS(t) ((t) / NS_PER_MS)
+#define NS_TO_US(t) ((t) / NS_PER_US)
 
 QDF_STATUS os_if_dp_flow_classify_result(struct wiphy *wiphy, const void *data,
 					 int data_len)
@@ -139,6 +148,15 @@ QDF_STATUS os_if_dp_flow_classify_result(struct wiphy *wiphy, const void *data,
 	}
 	flow_classify_result.traffic_type = nla_get_u8(tb[attr_id]);
 
+	attr_id = FLOW_CLASSIFY_RESULT_UL_TID;
+	if (tb[attr_id]) {
+		flow_classify_result.ul_tid = nla_get_u8(tb[attr_id]);
+		if (flow_classify_result.ul_tid > DP_MAX_TIDS)
+			flow_classify_result.ul_tid =
+						WLAN_DP_STC_UL_TID_INVALID;
+	} else {
+		flow_classify_result.ul_tid = WLAN_DP_STC_UL_TID_INVALID;
+	}
 	ucfg_dp_flow_classify_result(&flow_classify_result);
 
 	return QDF_STATUS_SUCCESS;
@@ -429,10 +447,12 @@ os_if_dp_print_flow_burst_stats(struct wlan_dp_stc_flow_samples *flow_samples)
 	struct wlan_dp_stc_burst_samples *burst_sample;
 	struct wlan_dp_stc_txrx_samples *txrx_samples;
 
-	burst_sample = &flow_samples->burst_sample;
+	burst_sample =
+	   &flow_samples->burst_sample[flow_samples->curr_stats_stage - 1];
 	txrx_samples = &burst_sample->txrx_samples;
 
 	osif_nofl_debug("STC: Burst TxRx Stats:");
+	osif_nofl_debug("STC: Window duration: %u", txrx_samples->win_size);
 	osif_nofl_debug("STC: %20s %15s %15s", "", "UL", "DL");
 
 	osif_nofl_debug("STC: %20s %15llu\t\t\t%15llu",
@@ -459,19 +479,19 @@ os_if_dp_print_flow_burst_stats(struct wlan_dp_stc_flow_samples *flow_samples)
 
 	osif_nofl_debug("STC: Burst Stats: ");
 	osif_nofl_debug("STC: %20s %15s %15s", "", "UL", "DL");
-	osif_nofl_debug("STC: %20s %15u\t\t\t%15u",
+	osif_nofl_debug("STC: %20s %15llu\t\t\t%15llu",
 			"burst_duration_min: ",
 			burst_sample->tx.burst_duration_min,
 			burst_sample->rx.burst_duration_min);
-	osif_nofl_debug("STC: %20s %15u\t\t\t%15u",
+	osif_nofl_debug("STC: %20s %15llu\t\t\t%15llu",
 			"burst_duration_max: ",
 			burst_sample->tx.burst_duration_max,
 			burst_sample->rx.burst_duration_max);
-	osif_nofl_debug("STC: %20s %15u\t\t\t%15u",
+	osif_nofl_debug("STC: %20s %15llu\t\t\t%15llu",
 			"burst_duration_sum: ",
 			burst_sample->tx.burst_duration_sum,
 			burst_sample->rx.burst_duration_sum);
-	osif_nofl_debug("STC: %20s %15u\t\t\t15%d",
+	osif_nofl_debug("STC: %20s %15u\t\t\t%15u",
 			"burst_size_min: ",
 			burst_sample->tx.burst_size_min,
 			burst_sample->rx.burst_size_min);
@@ -479,7 +499,7 @@ os_if_dp_print_flow_burst_stats(struct wlan_dp_stc_flow_samples *flow_samples)
 			"burst_size_max: ",
 			burst_sample->tx.burst_size_max,
 			burst_sample->rx.burst_size_max);
-	osif_nofl_debug("STC: %20s %15u\t\t\t%15u",
+	osif_nofl_debug("STC: %20s %15llu\t\t\t%15llu",
 			"burst_size_sum: ",
 			burst_sample->tx.burst_size_sum,
 			burst_sample->rx.burst_size_sum);
@@ -496,14 +516,17 @@ os_if_dp_print_flow_burst_stats(struct wlan_dp_stc_flow_samples *flow_samples)
 
 static inline int
 os_if_dp_fill_flow_tuple(struct sk_buff *flow_sample_event,
-			 struct flow_info *flow_tuple)
+			 struct flow_info *flow_tuple, bool is_flow_status)
 {
 	struct nlattr *nla_attr;
 	int len = 0;
 	uint32_t attr_id;
 
 	if (flow_sample_event) {
-		attr_id = QCA_WLAN_VENDOR_ATTR_FLOW_STATS_FLOW_TUPLE;
+		if (is_flow_status)
+			attr_id = QCA_WLAN_VENDOR_ATTR_FLOW_STATUS_TUPLE;
+		else
+			attr_id = QCA_WLAN_VENDOR_ATTR_FLOW_STATS_FLOW_TUPLE;
 		nla_attr = nla_nest_start(flow_sample_event, attr_id);
 		if (!nla_attr) {
 			osif_err("STC: Flow tuple nest start failed");
@@ -643,7 +666,7 @@ os_if_dp_fill_txrx_stats(struct sk_buff *flow_sample_event,
 	attr_id = QCA_WLAN_VENDOR_ATTR_TXRX_STATS_PKT_IAT_MIN;
 	if (flow_sample_event &&
 	    wlan_cfg80211_nla_put_u64(flow_sample_event, attr_id,
-				      txrx_stats->pkt_iat_min)) {
+				      NS_TO_US(txrx_stats->pkt_iat_min))) {
 		osif_err("STC: pkt_iat_min put failed");
 		goto fail;
 	} else {
@@ -653,7 +676,7 @@ os_if_dp_fill_txrx_stats(struct sk_buff *flow_sample_event,
 	attr_id = QCA_WLAN_VENDOR_ATTR_TXRX_STATS_PKT_IAT_MAX;
 	if (flow_sample_event &&
 	    wlan_cfg80211_nla_put_u64(flow_sample_event, attr_id,
-				      txrx_stats->pkt_iat_max)) {
+				      NS_TO_US(txrx_stats->pkt_iat_max))) {
 		osif_err("STC: pkt_iat_max put failed");
 		goto fail;
 	} else {
@@ -663,7 +686,7 @@ os_if_dp_fill_txrx_stats(struct sk_buff *flow_sample_event,
 	attr_id = QCA_WLAN_VENDOR_ATTR_TXRX_STATS_PKT_IAT_SUM;
 	if (flow_sample_event &&
 	    wlan_cfg80211_nla_put_u64(flow_sample_event, attr_id,
-				      txrx_stats->pkt_iat_sum)) {
+				      NS_TO_US(txrx_stats->pkt_iat_sum))) {
 		osif_err("STC: pkt_iat_sum put failed");
 		goto fail;
 	} else {
@@ -745,7 +768,7 @@ os_if_dp_fill_txrx_win_samples(struct sk_buff *flow_sample_event,
 		if (flow_sample_event) {
 			win_attr = nla_nest_start(flow_sample_event, i);
 			if (!win_attr) {
-				osif_err("STC: win array[%] start put failed",
+				osif_err("STC: win array[%d] start put failed",
 					 i);
 				goto fail;
 			}
@@ -836,7 +859,7 @@ os_if_dp_fill_burst_stats(struct sk_buff *flow_sample_event,
 	if (flow_sample_event &&
 	    nla_put_u32(flow_sample_event,
 			QCA_WLAN_VENDOR_ATTR_BURST_STATS_BURST_DURATION_MIN,
-			burst_stats->burst_duration_min)) {
+			NS_TO_MS(burst_stats->burst_duration_min))) {
 		osif_err("STC: burst_duration_min put failed");
 		goto fail;
 	} else {
@@ -846,7 +869,7 @@ os_if_dp_fill_burst_stats(struct sk_buff *flow_sample_event,
 	if (flow_sample_event &&
 	    nla_put_u32(flow_sample_event,
 			QCA_WLAN_VENDOR_ATTR_BURST_STATS_BURST_DURATION_MAX,
-			burst_stats->burst_duration_max)) {
+			NS_TO_MS(burst_stats->burst_duration_max))) {
 		osif_err("STC: burst_duration_max put failed");
 		goto fail;
 	} else {
@@ -856,7 +879,7 @@ os_if_dp_fill_burst_stats(struct sk_buff *flow_sample_event,
 	attr_id = QCA_WLAN_VENDOR_ATTR_BURST_STATS_BURST_DURATION_SUM;
 	if (flow_sample_event &&
 	    wlan_cfg80211_nla_put_u64(flow_sample_event, attr_id,
-				      burst_stats->burst_duration_sum)) {
+				      NS_TO_MS(burst_stats->burst_duration_sum))) {
 		osif_err("STC: burst_duration_sum put failed");
 		goto fail;
 	} else {
@@ -919,7 +942,8 @@ os_if_dp_fill_burst_samples(struct sk_buff *flow_sample_event,
 	int len = 0, ret;
 	uint32_t attr_id;
 
-	burst_sample = &flow_samples->burst_sample;
+	burst_sample =
+	   &flow_samples->burst_sample[flow_samples->curr_stats_stage - 1];
 	txrx_samples = &burst_sample->txrx_samples;
 
 	if (flow_sample_event) {
@@ -1006,7 +1030,7 @@ os_if_dp_flow_stats_update_or_get_len(struct sk_buff *flow_sample_event,
 	int ret;
 
 	ret = os_if_dp_fill_flow_tuple(flow_sample_event,
-				       &flow_samples->flow_tuple);
+				       &flow_samples->flow_tuple, false);
 	if (ret < 0)
 		goto fail;
 	len += ret;
@@ -1137,8 +1161,86 @@ os_if_dp_send_flow_report_event(struct wlan_objmgr_psoc *psoc,
 	return os_if_dp_send_flow_stats(psoc, flow_samples, index, flags);
 }
 
+static int
+os_if_dp_send_flow_status_event(struct wlan_objmgr_psoc *psoc,
+				struct wlan_dp_stc_flow_status *status,
+				uint32_t flags)
+{
+	enum qca_nl80211_vendor_subcmds_index index =
+			QCA_NL80211_VENDOR_SUBCMD_CLASSIFIED_FLOW_STATUS_INDEX;
+	struct sk_buff *flow_status_event;
+	struct wlan_objmgr_pdev *pdev;
+	struct pdev_osif_priv *os_priv;
+	uint32_t event_len = 0;
+	int ret;
+
+	pdev = wlan_objmgr_get_pdev_by_id(psoc, 0, WLAN_DP_ID);
+	if (!pdev)
+		return -EINVAL;
+
+	os_priv = wlan_pdev_get_ospriv(pdev);
+	if (!os_priv) {
+		osif_err("PDEV OS private structure is NULL");
+		wlan_objmgr_pdev_release_ref(pdev, WLAN_DP_ID);
+		return -EINVAL;
+	}
+
+	/* length for flow tuple */
+	event_len = os_if_dp_fill_flow_tuple(NULL, &status->flow_tuple, true);
+	/* length for traffic type*/
+	event_len += nla_total_size(sizeof(u8));
+	/* length for status type*/
+	event_len += nla_total_size(sizeof(u8));
+
+	flow_status_event = wlan_cfg80211_vendor_event_alloc(os_priv->wiphy,
+							     NULL, event_len,
+							     index, GFP_KERNEL);
+	if (!flow_status_event) {
+		osif_err("STC: vendor event alloc failed for flow sample");
+		wlan_objmgr_pdev_release_ref(pdev, WLAN_DP_ID);
+		return -EINVAL;
+	}
+
+	if (flags & WLAN_DP_LOG_ENABLE) {
+		os_if_dp_print_tuple(&status->flow_tuple);
+		osif_nofl_debug("STC: traffic type: %u status: %u",
+				status->traffic_type,
+				status->status);
+	}
+
+	ret = os_if_dp_fill_flow_tuple(flow_status_event,
+				       &status->flow_tuple, true);
+	if (ret < 0)
+		goto fail;
+
+	if (nla_put_u8(flow_status_event,
+		       QCA_WLAN_VENDOR_ATTR_FLOW_STATUS_TRAFFIC_TYPE,
+		       status->traffic_type)) {
+		osif_err("STC: traffic type put failed");
+		goto fail;
+	}
+
+	if (nla_put_u8(flow_status_event,
+		       QCA_WLAN_VENDOR_ATTR_FLOW_STATUS_UPDATE_TYPE,
+		       status->status)) {
+		osif_err("STC: traffic type put failed");
+		goto fail;
+	}
+
+	wlan_cfg80211_vendor_event(flow_status_event, GFP_KERNEL);
+	wlan_objmgr_pdev_release_ref(pdev, WLAN_DP_ID);
+	return event_len;
+
+fail:
+	wlan_objmgr_pdev_release_ref(pdev, WLAN_DP_ID);
+	osif_err("STC: flow status nla_put api failed");
+	wlan_cfg80211_vendor_free_skb(flow_status_event);
+	return -EINVAL;
+}
+
 void osif_dp_register_stc_callbacks(struct wlan_dp_psoc_callbacks *cb_obj)
 {
 	cb_obj->send_flow_stats_event = os_if_dp_send_flow_stats_event;
 	cb_obj->send_flow_report_event = os_if_dp_send_flow_report_event;
+	cb_obj->send_flow_status_event = os_if_dp_send_flow_status_event;
 }

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2015, 2020-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -28,6 +28,7 @@
 #include "wlan_osif_priv.h"
 #include "osif_cm_util.h"
 #include "wlan_mlo_mgr_sta.h"
+#include "wlan_scan_api.h"
 
 #define DRIVER_DISCONNECT_REASON \
 	QCA_WLAN_VENDOR_ATTR_GET_STATION_INFO_DRIVER_DISCONNECT_REASON
@@ -86,7 +87,7 @@ rel_lock:
 
 #if defined(CFG80211_DISCONNECTED_V2) || \
 (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 2, 0))
-#ifdef CONN_MGR_ADV_FEATURE
+
 static void
 osif_cm_indicate_disconnect_result(struct net_device *dev,
 				   enum ieee80211_reasoncode reason,
@@ -97,31 +98,6 @@ osif_cm_indicate_disconnect_result(struct net_device *dev,
 	cfg80211_disconnected(dev, reason, ie,
 			      ie_len, locally_generated, gfp);
 }
-#else
-#ifdef WLAN_SUPPORT_CFG80211_DISCONNECT_LINK_PARAM
-static void
-osif_cm_indicate_disconnect_result(struct net_device *dev,
-				   enum ieee80211_reasoncode reason,
-				   const u8 *ie, size_t ie_len,
-				   bool locally_generated, int link_id,
-				   gfp_t gfp)
-{
-	cfg80211_disconnected(dev, reason, ie,
-			      ie_len, locally_generated, link_id, gfp);
-}
-#else
-static void
-osif_cm_indicate_disconnect_result(struct net_device *dev,
-				   enum ieee80211_reasoncode reason,
-				   const u8 *ie, size_t ie_len,
-				   bool locally_generated, int link_id,
-				   gfp_t gfp)
-{
-	cfg80211_disconnected(dev, reason, ie,
-			      ie_len, locally_generated, gfp);
-}
-#endif /* WLAN_SUPPORT_CFG80211_DISCONNECT_LINK_PARAM */
-#endif
 
 #ifdef WLAN_FEATURE_11BE_MLO
 #ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
@@ -324,7 +300,6 @@ osif_cm_get_disconnect_reason(struct vdev_osif_priv *osif_priv, uint16_t reason)
 	return ieee80211_reason;
 }
 
-#ifdef CONN_MGR_ADV_FEATURE
 static inline bool
 osif_is_disconnect_locally_generated(struct wlan_cm_discon_rsp *rsp)
 {
@@ -333,19 +308,7 @@ osif_is_disconnect_locally_generated(struct wlan_cm_discon_rsp *rsp)
 
 	return true;
 }
-#else
-static inline bool
-osif_is_disconnect_locally_generated(struct wlan_cm_discon_rsp *rsp)
-{
-	if (rsp->req.req.source == CM_PEER_DISCONNECT ||
-	    rsp->req.req.source == CM_SB_DISCONNECT)
-		return false;
 
-	return true;
-}
-#endif
-
-#ifdef CONN_MGR_ADV_FEATURE
 /**
  * osif_cm_indicate_qca_reason: Send driver disconnect reason to user space
  * @osif_priv: osif_priv pointer
@@ -378,13 +341,6 @@ osif_cm_indicate_qca_reason(struct vdev_osif_priv *osif_priv,
 
 	wlan_cfg80211_vendor_event(vendor_event, GFP_KERNEL);
 }
-#else
-static inline void
-osif_cm_indicate_qca_reason(struct vdev_osif_priv *osif_priv,
-			    enum qca_disconnect_reason_codes qca_reason)
-{
-}
-#endif
 
 QDF_STATUS osif_disconnect_handler(struct wlan_objmgr_vdev *vdev,
 				   struct wlan_cm_discon_rsp *rsp)
@@ -395,7 +351,6 @@ QDF_STATUS osif_disconnect_handler(struct wlan_objmgr_vdev *vdev,
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 	enum qca_disconnect_reason_codes qca_reason;
 	int link_id = -1;
-
 	qca_reason = osif_cm_mac_to_qca_reason(rsp->req.req.reason_code);
 	ieee80211_reason =
 		osif_cm_get_disconnect_reason(osif_priv,
@@ -418,6 +373,15 @@ QDF_STATUS osif_disconnect_handler(struct wlan_objmgr_vdev *vdev,
 	if (rsp->req.req.source == CM_PEER_DISCONNECT ||
 	    rsp->req.req.source == CM_SB_DISCONNECT)
 		osif_cm_unlink_bss(vdev, &rsp->req.req.bssid);
+
+	if (!wlan_vdev_mlme_is_mlo_vdev(vdev) ||
+	    (!wlan_vdev_mlme_is_mlo_link_vdev(vdev) &&
+	     rsp->req.req.source != CM_MLO_LINK_SWITCH_DISCONNECT))
+		/*
+		 * Flush all the locally generated entries for the connected
+		 * SSID during the assoc VDEV disconnect.
+		 */
+		mlo_mgr_flush_connected_profile_scan_entry(vdev);
 
 	status = osif_validate_disconnect_and_reset_src_id(osif_priv, rsp);
 	if (QDF_IS_STATUS_ERROR(status)) {

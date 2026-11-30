@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -69,6 +69,8 @@
 #define WLAN_TDLS_MAX_CONCURRENT_VDEV_SUPPORTED      3
 
 #define AC_PRIORITY_NUM                 4
+
+#define WLAN_TDLS_STA_KICKOUT_THRESHOLD 3
 
 /* Default tdls serialize timeout is set to 4 (peer delete) + 1 secs */
 #ifdef FEATURE_RUNTIME_PM
@@ -416,6 +418,18 @@ enum tdls_disable_sources {
 };
 
 /**
+ * enum tdls_enable_support_bit - tdls enable support bit definitation
+ * @TDLS_ENABLE_BIT_FULL: Full enable TDLS
+ * @TDLS_ENABLE_BIT_11AX: Support TDLS upto 11ax.
+ * @TDLS_ENABLE_BIT_11BE: Support TDLS upto 11be.
+ */
+enum tdls_enable_support_bit {
+	TDLS_ENABLE_BIT_FULL,
+	TDLS_ENABLE_BIT_11AX,
+	TDLS_ENABLE_BIT_11BE,
+};
+
+/**
  * struct tdls_osif_indication - tdls indication to os if layer
  * @vdev: vdev object
  * @reason: used with teardown indication
@@ -555,7 +569,7 @@ struct tdls_user_config {
 	bool tdls_implicit_trigger_enable;
 	bool tdls_scan_enable;
 	bool tdls_sleep_sta_enable;
-	bool tdls_support_enable;
+	uint8_t tdls_support_enable;
 	int tdls_link_id;
 };
 

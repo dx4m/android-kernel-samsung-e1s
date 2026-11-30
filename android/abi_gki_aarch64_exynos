@@ -335,6 +335,7 @@
   drm_crtc_vblank_put
   drm_crtc_wait_one_vblank
   ___drm_dbg
+  drm_detect_monitor_audio
   __drm_dev_dbg
   drm_dev_printk
   drm_dev_register
@@ -579,7 +580,6 @@
   kstrdup
   kstrndup
   kstrtobool
-  kstrtobool_from_user
   kstrtoint
   kstrtoint_from_user
   kstrtoll
@@ -625,6 +625,7 @@
   log_read_mmio
   log_write_mmio
   loops_per_jiffy
+  mac_pton
   memchr
   memcmp
   memcpy
@@ -949,6 +950,7 @@
   scnprintf
   scsi_execute_cmd
   scsi_print_sense_hdr
+  seq_hex_dump
   seq_lseek
   seq_printf
   seq_putc
@@ -1370,7 +1372,6 @@
   drm_atomic_get_old_private_obj_state
   drm_crtc_commit_wait
   __drm_debug
-  drm_detect_monitor_audio
   drm_display_mode_from_cea_vic
   drm_edid_duplicate
   drm_mode_object_put
@@ -1432,7 +1433,6 @@
   platform_device_del
   register_kretprobe
   unregister_kretprobe
-  usb_ep_set_halt
   usb_gadget_set_state
   usb_otg_state_string
   usb_role_switch_set_role
@@ -1964,7 +1964,6 @@
   ipv6_skip_exthdr
   ksize
   kstrtos8
-  mac_pton
   napi_disable
   netdev_update_features
   __netif_napi_del
@@ -1988,7 +1987,6 @@
   pci_disable_msi
   register_netevent_notifier
   rtnl_trylock
-  seq_hex_dump
   seq_open
   seq_vprintf
   set_user_nice
@@ -2653,6 +2651,7 @@
   device_store_int
   devm_krealloc
   dma_buf_fd
+  kstrtobool_from_user
   kstrtoull_from_user
   kvasprintf
   pinctrl_get
@@ -2840,6 +2839,7 @@
   usb_speed_string
 
 # required by wonder.ko
+  dev_set_mtu
   netdev_core_stats_alloc
   netdev_rx_handler_register
   netdev_rx_handler_unregister
@@ -3008,6 +3008,7 @@
   tty_unlock
   tty_unregister_ldisc
   ufshcd_mcq_poll_cqe_nolock
+  usb_ep_set_halt
   vb2_prepare_buf
   vprintk_emit
   xhci_check_trb_in_td_math

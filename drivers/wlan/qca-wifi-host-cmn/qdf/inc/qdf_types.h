@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -907,7 +907,8 @@ enum QDF_GLOBAL_MODE {
 
 /**
  * typedef tQDF_MCC_TO_SCC_SWITCH_MODE - MCC to SCC switch mode.
- * @QDF_MCC_TO_SCC_SWITCH_DISABLE: Disable switch
+ * @QDF_MCC_TO_SCC_SWITCH_DISABLE: Disable SCC switch. Should be used only if
+ * the target supports STA + SAP MCC. Currently, there is no support for MCC.
  * @QDF_MCC_TO_SCC_SWITCH_FORCE_WITHOUT_DISCONNECTION: Force switch without
  * restart of SAP
  * @QDF_MCC_TO_SCC_SWITCH_WITH_FAVORITE_CHANNEL: Switch using fav channel(s)
@@ -917,8 +918,24 @@ enum QDF_GLOBAL_MODE {
  *	Exception Case-1: When STA is operating on DFS channel.
  *	Exception Case-2: When STA is operating on LTE-CoEx channel.
  *	Exception Case-3: When STA is operating on AP disabled channel.
- * @QDF_MCC_TO_SCC_WITH_PREFERRED_BAND: Force SCC only in user preferred band.
- * Allow MCC if STA is operating or comes up on other than user preferred band.
+ * @QDF_MCC_TO_SCC_WITH_SAME_LOWER_BAND_MCC_WITH_HIGHER_BAND: Select SCC/MCC
+ *							      based on below
+ *							      cases:
+ *      1. When other interface is in higher band then only MCC is allowed.
+ *	   For Example: If STA is connected on 5 GHz and SAP comes on 2.4 GHz band,
+ *			the SAP can't upgrade the connection to 5 GHz band.
+ *			Consequently, the SAP will come up on 2.4 GHz MCC.
+ *      2. When other interface is in lower band then SCC is allowed.
+ *	   For Example: If STA is connected on 2.4 GHz and SAP comes on 5 GHz band,
+ *			the SAP can downgrade the connection to 2.4 GHz.
+ *			Consequently, the SAP will come up on 2.4 GHz SCC.
+ *      3. When other interface is in DFS/Indoor freq and SAP is not allowed
+ *	   then MCC is allowed.
+ *      4. When other interface is in 6 Ghz and SAP is not 6 Ghz capable then
+ *	   MCC is allowed.
+ * In case of MCC, host will initiate roam invoke to FW and try to move to SCC
+ * candidate if possible.
+ * This enum is applicable for Non-DBS targets only.
  *
  * @QDF_MCC_TO_SCC_SWITCH_MAX: max switch
  */
@@ -927,7 +944,7 @@ typedef enum {
 	QDF_MCC_TO_SCC_SWITCH_FORCE_WITHOUT_DISCONNECTION = 3,
 	QDF_MCC_TO_SCC_SWITCH_WITH_FAVORITE_CHANNEL,
 	QDF_MCC_TO_SCC_SWITCH_FORCE_PREFERRED_WITHOUT_DISCONNECTION,
-	QDF_MCC_TO_SCC_WITH_PREFERRED_BAND,
+	QDF_MCC_TO_SCC_WITH_SAME_LOWER_BAND_MCC_WITH_HIGHER_BAND,
 	QDF_MCC_TO_SCC_SWITCH_MAX
 } tQDF_MCC_TO_SCC_SWITCH_MODE;
 #endif
@@ -1108,6 +1125,7 @@ struct qdf_mac_addr {
  * @QDF_PROTO_ICMPV6_RA: icmpv6 ra packet
  * @QDF_PROTO_ICMPV6_NS: icmpv6 ns packet
  * @QDF_PROTO_ICMPV6_NA: icmpv6 na packet
+ * @QDF_PROTO_ICMPV6_MLQ: icmpv6 Multicast Listener Query packet
  * @QDF_PROTO_IPV4_UDP: ipv4 udp
  * @QDF_PROTO_IPV4_TCP: ipv4 tcp
  * @QDF_PROTO_IPV6_UDP: ipv6 udp
@@ -1173,6 +1191,7 @@ enum qdf_proto_subtype {
 	QDF_PROTO_ICMPV6_RA,
 	QDF_PROTO_ICMPV6_NS,
 	QDF_PROTO_ICMPV6_NA,
+	QDF_PROTO_ICMPV6_MLQ,
 	QDF_PROTO_IPV4_UDP,
 	QDF_PROTO_IPV4_TCP,
 	QDF_PROTO_IPV6_UDP,
@@ -1625,6 +1644,7 @@ enum qdf_suspend_type {
 
 /**
  * enum qdf_hang_reason - host hang/ssr reason
+ * @QDF_PCI_LINK_DOWN_BT_EN_DOWN: PCIe link down and BT_EN down notify
  * @QDF_REASON_UNSPECIFIED: Unspecified reason
  * @QDF_RX_HASH_NO_ENTRY_FOUND: No Map for the MAC entry for the received frame
  * @QDF_PEER_DELETION_TIMEDOUT: peer deletion timeout happened
@@ -1679,8 +1699,12 @@ enum qdf_suspend_type {
  * @QDF_DIRECT_LINK_ADSP_NMI_CRASH: ADSP NMI crash in the context of direct link
  * @QDF_ENABLE_IRQ_FAILURE: Failed to enable IRQs
  * @QDF_VDEV_LINK_MISMATCH: Vdev link info mismatch
+ * @QDF_DP_PEER_ID_DUPLICATE_USE: DP peer ID duplicate used
  */
 enum qdf_hang_reason {
+#if defined(SEC_CONFIG_FORCE_CHANGE_BT_EN)
+	QDF_PCI_LINK_DOWN_BT_EN_DOWN = -1,
+#endif /* SEC_CONFIG_FORCE_CHANGE_BT_EN */
 	QDF_REASON_UNSPECIFIED,
 	QDF_RX_HASH_NO_ENTRY_FOUND,
 	QDF_PEER_DELETION_TIMEDOUT,
@@ -1726,6 +1750,7 @@ enum qdf_hang_reason {
 	QDF_DIRECT_LINK_ADSP_NMI_CRASH,
 	QDF_ENABLE_IRQ_FAILURE,
 	QDF_VDEV_LINK_MISMATCH,
+	QDF_DP_PEER_ID_DUPLICATE_USE,
 };
 
 /**
@@ -1909,6 +1934,7 @@ enum qdf_iommu_attr {
  *  pages
  * @QDF_DP_TX_DIRECT_LINK_BUF_TYPE: DP tx direct link buffer pages
  * @QDF_DP_RX_DIRECT_LINK_CE_BUF_TYPE: DP RX direct link CE dest ring buf pages
+ * @QDF_DP_RX_IPA_MAP_REFCNT_TYPE: DP RX IPA IOMMU refcnt for page pool buffers
  * @QDF_DP_DESC_TYPE_MAX: DP max desc type
  */
 enum qdf_dp_desc_type {
@@ -1930,6 +1956,7 @@ enum qdf_dp_desc_type {
 	QDF_DP_TX_DIRECT_LINK_BUF_TYPE,
 	QDF_DP_RX_DIRECT_LINK_CE_BUF_TYPE,
 #endif
+	QDF_DP_RX_IPA_MAP_REFCNT_TYPE,
 	QDF_DP_DESC_TYPE_MAX
 };
 

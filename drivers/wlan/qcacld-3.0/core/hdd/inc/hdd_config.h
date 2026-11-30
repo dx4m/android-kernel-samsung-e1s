@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -283,6 +283,33 @@ enum hdd_dot11_mode {
 			CFG_INTERFACE_CHANGE_WAIT_DEFAULT, \
 			CFG_VALUE_OR_DEFAULT, \
 			"Interface change wait")
+
+#define CFG_IDLESHUTDOWN_BOOTSKIP_DEFAULT 0
+/*
+ * <ini>
+ * gInterfaceChangeWait_BootSkip  - Whether to skip idle shutdown
+ * during load phase.
+ * @Min: 0
+ * @Max: 1
+ * @Default: 0
+ *
+ * This ini is used to decide whether skip idle shutdown or not during
+ * driver load phase.
+ *
+ * Value 1 can be used to skip idle shutdown during driver loading phase.
+ *
+ * Related: gInterfaceChangeWait
+ *
+ * Supported Feature: All
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_INTERFACE_CHANGE_WAIT_BOOT_SKIP CFG_INI_BOOL( \
+		"gInterfaceChangeWait_BootSkip", \
+		CFG_IDLESHUTDOWN_BOOTSKIP_DEFAULT, \
+		"Idle shutdown skip during boot")
 
 #ifdef QCA_WIFI_EMULATION
 #define CFG_TIMER_MULTIPLIER_DEFAULT	100
@@ -617,7 +644,8 @@ enum hdd_runtime_pm_cfg {
  * @Max: 2
  * @Default: 0
  *
- * This ini is used to enable runtime PM
+ * This ini is used to enable runtime PM, but it doesn't take effect
+ * in single MSI mode, RTPM is always off in single MSI mode.
  *
  * 0: RTPM disabled, so CxPC aware RTPM will be disabled as well
  * 1: RTPM enabled, but CxPC aware RTPM disabled
@@ -1384,25 +1412,6 @@ enum host_log_level {
 
 /*
  * <ini>
- * exclude_selftx_from_cca_busy_time - Exclude self tx time from cca busy time
- * @Default: false
- *
- * This ini is used to exclude self tx time from cca busy time.
- *
- * false: Don't exclude self tx time from cca busy time.
- * true: Deduct tx time from cca busy time.
- *
- * Usage: External
- *
- * </ini>
- */
-#define CFG_EXCLUDE_SELFTX_FROM_CCA_BUSY_TIME CFG_INI_BOOL( \
-	"exclude_selftx_from_cca_busy_time", \
-	false, \
-	"This ini is used to exclude self tx time from CCA busy time")
-
-/*
- * <ini>
  * gEnableSmemMailbox - enable shared memory mailbox
  * @Min: 0
  * @Max: 1
@@ -1479,7 +1488,7 @@ enum host_log_level {
  * g_sap_sap_sta_concurrency  - enable SAP-SAP-STA concurrency
  * @Min: 0
  * @Max: 1
- * @Default: 0
+ * @Default: 1
  *
  * This ini will not allow SAP-SAP-STA concurrency to be included in the
  * iface combinations.
@@ -1496,7 +1505,7 @@ enum host_log_level {
  */
 #define CFG_SAP_SAP_STA_CONCURRENCY CFG_INI_BOOL( \
 		"g_sap_sap_sta_concurrency", \
-		0, \
+		1, \
 		"This ini is used to enable SAP-SAP-STA concurrency")
 
 /*
@@ -1669,6 +1678,55 @@ enum host_log_level {
 			CFG_VALUE_OR_DEFAULT, \
 			"User delay interval")
 
+#ifdef FEATURE_WLAN_TX_POWERBOOST
+/*
+ * <ini>
+ * tx_powerboost - Control Tx Powerboost feature
+ * @Min: 0
+ * @Max: 1
+ * @Default: 0
+ *
+ * This ini is used to Control Tx Powerboost feature
+ *
+ * Supported Feature: FEATURE_WLAN_TX_POWERBOOST
+ *
+ * Usage: Internal/External
+ *
+ * </ini>
+ */
+#define CFG_TX_POWERBOOST \
+	CFG_INI_BOOL("tx_powerboost", 0, \
+		     "Enable/Disable Tx Powerboost")
+
+#define CFG_TX_POWERBOOST_ALL \
+	CFG(CFG_TX_POWERBOOST)
+#else
+#define CFG_TX_POWERBOOST_ALL
+#endif
+
+/*
+ * <ini>
+ * gForceSAP20Mhz_cc_id - Force SAP to 20MHz bandwidth for country Indonesia
+ * @Min: 0
+ * @Max: 1
+ * @Default: 0
+ *
+ * This ini is used to force the SAP to operate in 20MHz bandwidth for
+ * country Indonesia regardless of other configurations.
+ *
+ * Related: None
+ *
+ * Supported Feature: SAP
+ *
+ * Usage: External
+ *
+ * </ini>
+ */
+#define CFG_FORCE_SAP_20MHZ_CC_ID_ENABLE CFG_INI_BOOL( \
+			"gForceSAP20Mhz_cc_id", \
+			0, \
+			"Force SAP to 20MHz bandwidth")
+
 #define CFG_HDD_ALL \
 	CFG_DYNAMIC_MAC_ADDR_UPDATE_SUPPORTED_ALL \
 	CFG_ENABLE_PACKET_LOG_ALL \
@@ -1691,6 +1749,7 @@ enum host_log_level {
 	CFG(CFG_ENABLE_RAMDUMP_COLLECTION) \
 	CFG(CFG_ENABLE_UNIT_TEST_FRAMEWORK) \
 	CFG(CFG_INTERFACE_CHANGE_WAIT) \
+	CFG(CFG_INTERFACE_CHANGE_WAIT_BOOT_SKIP) \
 	CFG(CFG_INFORM_BSS_RSSI_RAW) \
 	CFG(CFG_MULTICAST_HOST_FW_MSGS) \
 	CFG(CFG_NUM_VDEV_ENABLE) \
@@ -1707,7 +1766,6 @@ enum host_log_level {
 	SAR_SAFETY_FEATURE_ALL \
 	CFG_GET_WIFI_FEATURES_ALL \
 	CFG_CPU_CXPC_THRESHOLD_ALL \
-	CFG(CFG_EXCLUDE_SELFTX_FROM_CCA_BUSY_TIME) \
 	CFG_LINK_STATE_CACHE_EXPIRY_ALL \
 	CFG(CFG_ENABLE_SMEM_MAILBOX) \
 	CFG(CFG_SAP_STA_NDP_CONCURRENCY) \
@@ -1721,5 +1779,7 @@ enum host_log_level {
 	CFG_EPM_VALUE_ALL \
 	CFG_MAX_CHIPSET_LOG_SIZE_ENABLE_ALL \
 	CFG(CFG_CHIPSET_STATS_PUSH_RBS_DELAY_VAL_MS) \
-	CFG(CFG_CHIPSET_STATS_PUSH_RBS_DELAY_INTERVAL)
+	CFG(CFG_CHIPSET_STATS_PUSH_RBS_DELAY_INTERVAL) \
+	CFG_TX_POWERBOOST_ALL \
+	CFG(CFG_FORCE_SAP_20MHZ_CC_ID_ENABLE)
 #endif

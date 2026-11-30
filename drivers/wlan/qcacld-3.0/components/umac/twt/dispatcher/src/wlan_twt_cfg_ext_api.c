@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -27,15 +27,23 @@ wlan_twt_cfg_get_req_flag(struct wlan_objmgr_psoc *psoc, bool *val)
 }
 
 QDF_STATUS
-wlan_twt_cfg_get_res_flag(struct wlan_objmgr_psoc *psoc, bool *val)
+wlan_twt_cfg_get_res_flag(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
+			  bool *val)
 {
-	return wlan_twt_cfg_get_responder_flag(psoc, val);
+	return wlan_twt_cfg_get_responder_flag(psoc, vdev_id, val);
 }
 
 QDF_STATUS
-wlan_twt_cfg_get_support_in_11n(struct wlan_objmgr_psoc *psoc, bool *val)
+wlan_twt_cfg_get_twt_dis_on_scan(struct wlan_objmgr_psoc *psoc, bool *val)
 {
-	return wlan_twt_cfg_get_support_in_11n_mode(psoc, val);
+	return wlan_twt_cfg_get_twt_disabled_on_scan(psoc, val);
+}
+
+QDF_STATUS
+wlan_twt_cfg_get_req_support_for_ht_vht(struct wlan_objmgr_psoc *psoc,
+					bool *val)
+{
+	return wlan_twt_get_requestor_support_for_ht_vht_mode(psoc, val);
 }
 
 QDF_STATUS
@@ -45,7 +53,7 @@ wlan_twt_get_requestor_cfg(struct wlan_objmgr_psoc *psoc, bool *val)
 }
 
 QDF_STATUS
-wlan_twt_get_responder_cfg(struct wlan_objmgr_psoc *psoc, bool *val)
+wlan_twt_get_responder_cfg(struct wlan_objmgr_psoc *psoc, uint8_t *val)
 {
 	return wlan_twt_cfg_get_responder(psoc, val);
 }

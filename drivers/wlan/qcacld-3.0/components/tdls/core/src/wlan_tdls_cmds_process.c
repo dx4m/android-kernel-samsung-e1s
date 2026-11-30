@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -90,6 +90,9 @@ void tdls_set_mlme_ch_power(struct wlan_objmgr_vdev *vdev,
 	if (REG_VERY_LOW_POWER_AP == reg_power_info->power_type_6g)
 		tx_power = tdls_get_6g_pwr_for_power_type(vdev, freq,
 							  REG_CLI_DEF_VLP);
+	else if (REG_INDOOR_ENABLED_AP == reg_power_info->power_type_6g)
+		tx_power = tdls_get_6g_pwr_for_power_type(vdev, freq,
+							  REG_CLI_DEF_C2C);
 	else
 		tx_power = tdls_soc_obj->bss_sta_power;
 
@@ -152,18 +155,24 @@ void tdls_update_6g_power(struct wlan_objmgr_vdev *vdev,
 	}
 
 	if (enable_link) {
-		tdls_soc_obj->bss_sta_power_type = REG_VERY_LOW_POWER_AP;
-		/*
-		 * No need to update power if BSS-STA link is already configured
-		 * as VLP
-		 */
-		if (tdls_soc_obj->bss_sta_power_type ==
-		    mlme_obj->reg_tpc_obj.power_type_6g)
-			return;
-
 		tdls_soc_obj->bss_sta_power_type =
 					mlme_obj->reg_tpc_obj.power_type_6g;
-		mlme_obj->reg_tpc_obj.power_type_6g = REG_VERY_LOW_POWER_AP;
+
+		/*
+		 * No need to update power if BSS-STA link is already configured
+		 * as VLP or indoor enabled AP power
+		 */
+		if (tdls_soc_obj->bss_sta_power_type == REG_VERY_LOW_POWER_AP ||
+		    tdls_soc_obj->bss_sta_power_type == REG_INDOOR_ENABLED_AP)
+			return;
+
+
+		if (wlan_reg_is_indoor_ap_detected(pdev))
+			mlme_obj->reg_tpc_obj.power_type_6g =
+						REG_INDOOR_ENABLED_AP;
+		else
+			mlme_obj->reg_tpc_obj.power_type_6g =
+						REG_VERY_LOW_POWER_AP;
 		tdls_soc_obj->bss_sta_power = tdls_get_mlme_ch_power(mlme_obj,
 								     freq);
 		tdls_debug("Updated power_type from %d to %d bss link power %d",
@@ -171,7 +180,8 @@ void tdls_update_6g_power(struct wlan_objmgr_vdev *vdev,
 			   mlme_obj->reg_tpc_obj.power_type_6g,
 			   tdls_soc_obj->bss_sta_power);
 	} else {
-		if (REG_VERY_LOW_POWER_AP == tdls_soc_obj->bss_sta_power_type)
+		if (tdls_soc_obj->bss_sta_power_type == REG_VERY_LOW_POWER_AP ||
+		    tdls_soc_obj->bss_sta_power_type == REG_INDOOR_ENABLED_AP)
 			return;
 
 		tdls_debug("Updated power_type_6g from %d to %d",
@@ -183,6 +193,9 @@ void tdls_update_6g_power(struct wlan_objmgr_vdev *vdev,
 	tdls_set_mlme_ch_power(vdev, mlme_obj, tdls_soc_obj, freq);
 
 	tx_ops = wlan_reg_get_tx_ops(psoc);
+	if (!tx_ops)
+		return;
+
 	if (tx_ops->set_tpc_power)
 		tx_ops->set_tpc_power(psoc,
 				      wlan_vdev_get_id(vdev),
@@ -836,6 +849,41 @@ int tdls_set_cap(struct tdls_vdev_priv_obj *tdls_vdev, const uint8_t *mac,
 	return 0;
 }
 
+/**
+ * tdls_validate_discovery_request() - validate TDLS discovery request
+ * @tdls_vdev: tdls vdev object
+ * @peer_mac: peer MAC address
+ *
+ * This function validates if discovery request should be allowed based on
+ * discovery attempt counter. It checks if the peer has exceeded the maximum
+ * allowed discovery attempts (unless it's a forced peer).
+ *
+ * Return: 0 if discovery is allowed, -EPERM if discovery attempts exceeded
+ */
+static int tdls_validate_discovery_request(struct tdls_vdev_priv_obj *tdls_vdev,
+					   const uint8_t *peer_mac)
+{
+	struct tdls_peer *curr_peer;
+
+	curr_peer = tdls_find_peer(tdls_vdev, peer_mac);
+	if (!curr_peer)
+		return 0;
+
+	/* Allow discovery for forced peers or if attempts not exceeded */
+	if (curr_peer->is_forced_peer ||
+	    curr_peer->discovery_attempt <
+	    tdls_vdev->threshold_config.discovery_tries_n)
+		return 0;
+
+	tdls_err("Discovery attempts exceeded for peer " QDF_MAC_ADDR_FMT
+		 " attempts:%d threshold:%d",
+		 QDF_MAC_ADDR_REF(peer_mac),
+		 curr_peer->discovery_attempt,
+		 tdls_vdev->threshold_config.discovery_tries_n);
+
+	return -EPERM;
+}
+
 static int tdls_validate_setup_frames(struct tdls_soc_priv_obj *tdls_soc,
 				struct tdls_validate_action_req *tdls_validate)
 {
@@ -889,8 +937,7 @@ int tdls_validate_mgmt_request(struct tdls_action_frame_request *tdls_mgmt_req)
 	 * STA or P2P client should be connected and authenticated before
 	 *  sending any TDLS frames
 	 */
-	if ((wlan_vdev_is_up(vdev) != QDF_STATUS_SUCCESS) ||
-	    !tdls_is_vdev_authenticated(vdev)) {
+	if (!tdls_is_vdev_allowed_to_tx(vdev)) {
 		tdls_err("STA is not connected or not authenticated.");
 		return -EAGAIN;
 	}
@@ -1023,6 +1070,12 @@ int tdls_validate_mgmt_request(struct tdls_action_frame_request *tdls_mgmt_req)
 			tdls_set_cap(tdls_vdev, tdls_validate->peer_mac,
 					      TDLS_CAP_SUPPORTED);
 	}
+
+	/* Validate discovery counter for TDLS_DISCOVERY_REQUEST */
+	if (TDLS_DISCOVERY_REQUEST == tdls_validate->action_code)
+		return tdls_validate_discovery_request(tdls_vdev,
+						       tdls_validate->peer_mac);
+
 	return 0;
 }
 
@@ -1264,6 +1317,18 @@ QDF_STATUS tdls_process_update_peer(struct tdls_update_peer_request *req)
 	}
 
 	vdev = req->vdev;
+	if (!tdls_check_is_tdls_allowed(vdev)) {
+		tdls_err("TDLS not allowed, reject update station for vdev: %d",
+			 wlan_vdev_get_id(vdev));
+		goto error;
+	}
+
+	if (mlo_mgr_is_link_switch_in_progress(vdev)) {
+		tdls_err("Link Switch in progress, reject update sta for vdev: %d",
+			 wlan_vdev_get_id(vdev));
+		goto error;
+	}
+
 	cmd.cmd_type = WLAN_SER_CMD_TDLS_ADD_PEER;
 	cmd.cmd_id = 0;
 	cmd.cmd_cb = tdls_update_peer_serialize_callback;
@@ -1779,6 +1844,19 @@ QDF_STATUS tdls_process_del_peer_rsp(struct tdls_del_sta_rsp *rsp)
 				tdls_decrement_peer_count(vdev, soc_obj);
 		}
 		tdls_reset_peer(vdev_obj, macaddr);
+		/*
+		 * Avoid TDLS with peer if STA kickout threshold is reached.
+		 * Some IOT devices establish TDLS but immediately teardown.
+		 * To avoid that set the tdls_support as not supported for that
+		 * peer
+		 */
+		if (curr_peer &&
+		    curr_peer->sta_kickout_count >=
+					WLAN_TDLS_STA_KICKOUT_THRESHOLD) {
+			curr_peer->tdls_support = TDLS_CAP_NOT_SUPPORTED;
+			tdls_debug("Sta Kickout Threshold reached, set cap to unsupported");
+		}
+
 		conn_rec[sta_idx].valid_entry = false;
 		conn_rec[sta_idx].session_id = 0xff;
 		conn_rec[sta_idx].index = INVALID_TDLS_PEER_INDEX;

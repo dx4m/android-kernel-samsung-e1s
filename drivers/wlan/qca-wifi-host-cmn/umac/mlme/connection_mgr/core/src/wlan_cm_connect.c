@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2015, 2020-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -23,19 +23,16 @@
 #include "wlan_scan_api.h"
 #include "wlan_cm_roam.h"
 #include "wlan_cm_sm.h"
-#ifdef WLAN_POLICY_MGR_ENABLE
 #include "wlan_policy_mgr_api.h"
 #include "wlan_policy_mgr_ucfg.h"
-#endif
 #include <wlan_serialization_api.h>
-#ifdef CONN_MGR_ADV_FEATURE
 #include "wlan_dlm_api.h"
 #include "wlan_cm_roam_api.h"
 #include "wlan_tdls_api.h"
 #include "wlan_mlo_t2lm.h"
 #include "wlan_t2lm_api.h"
-#endif
 #include <wlan_utility.h>
+#include<wlan_action_oui_main.h>
 #ifdef WLAN_FEATURE_11BE_MLO
 #include <wlan_mlo_mgr_peer.h>
 #endif
@@ -63,6 +60,16 @@ cm_fill_failure_resp_from_cm_id(struct cnx_mgr *cm_ctx,
 	resp->cm_id = cm_id;
 	resp->vdev_id = wlan_vdev_get_id(cm_ctx->vdev);
 	resp->reason = reason;
+	/*
+	 * If no candidate found in scan cache, set status code to
+	 * STATUS_NO_NETWORK_FOUND (65528, maps to framework vendor status
+	 * 1025) so that framework handles it as a temporary failure
+	 * (AP not found) rather than permanently disabling the network.
+	 * This aligns the behavior with the CM_JOIN_TIMEOUT path which
+	 * already reports STATUS_NO_NETWORK_FOUND correctly.
+	 */
+	if (reason == CM_NO_CANDIDATE_FOUND)
+		resp->status_code = STATUS_NO_NETWORK_FOUND;
 	/* Get bssid and ssid and freq for the cm id from the req list */
 	cm_fill_bss_info_in_connect_rsp_by_cm_id(cm_ctx, cm_id, resp);
 }
@@ -250,10 +257,13 @@ static QDF_STATUS cm_ser_connect_req(struct wlan_objmgr_pdev *pdev,
 	QDF_STATUS status;
 	uint8_t vdev_id = wlan_vdev_get_id(cm_ctx->vdev);
 
-	if (cm_is_link_switch_connect_req(cm_req)) {
+	if (cm_is_link_switch_connect_req(cm_req) ||
+	    cm_is_link_add_connect_req(cm_req)) {
 		/*
 		 * For link switch, connect serialization is not required as
 		 * link switch is already serialized.
+		 * For link Add connect request, serialization is not
+		 * required as link recfg is already serialized.
 		 */
 		return cm_sm_deliver_event_sync(cm_ctx,
 						WLAN_CM_SM_EV_CONNECT_ACTIVE,
@@ -348,7 +358,6 @@ cm_send_connect_start_fail(struct cnx_mgr *cm_ctx,
 	return status;
 }
 
-#ifdef WLAN_POLICY_MGR_ENABLE
 static void
 cm_cont_connect_for_event(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 			  wlan_cm_id cm_id, enum wlan_cm_sm_evt event)
@@ -448,15 +457,6 @@ static QDF_STATUS cm_check_for_hw_mode_change(struct wlan_objmgr_psoc *psoc,
 	return policy_mgr_change_hw_mode_sta_connect(psoc, scan_list, vdev_id,
 						     connect_id);
 }
-#else
-static inline
-QDF_STATUS cm_check_for_hw_mode_change(struct wlan_objmgr_psoc *psoc,
-				       qdf_list_t *scan_list, uint8_t vdev_id,
-				       uint8_t connect_id)
-{
-	return QDF_STATUS_E_ALREADY;
-}
-#endif /* WLAN_POLICY_MGR_ENABLE */
 
 #ifdef WLAN_FEATURE_LL_LT_SAP
 void cm_bearer_switch_resp(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
@@ -547,6 +547,8 @@ bool cm_is_ml_connection(struct wlan_objmgr_vdev *vdev,
 	mld_mac = (struct qdf_mac_addr *)wlan_vdev_mlme_get_mldaddr(vdev);
 
 	if (eht_capab && !qdf_is_macaddr_zero(mld_mac) &&
+	    IS_WLAN_PHYMODE_EHT(req->cur_candidate->entry->phy_mode) &&
+	    req->cur_candidate->entry->ie_list.ehtop &&
 	    req->cur_candidate->entry->ie_list.multi_link_bv &&
 	    wlan_cm_is_eht_allowed_for_current_security(wlan_vdev_get_psoc(vdev),
 							req->cur_candidate->entry,
@@ -718,7 +720,6 @@ static void cm_create_bss_peer(struct cnx_mgr *cm_ctx,
 							req->cur_candidate->entry,
 							true)) {
 		cm_set_vdev_link_id(cm_ctx, req);
-		wlan_mlo_init_cu_bpcc(vdev);
 		mld_mac = cm_get_bss_peer_mld_addr(req);
 		mlo_set_sta_ctx_bss_mld_addr(vdev, mld_mac);
 		is_assoc_link = cm_bss_peer_is_assoc_peer(req);
@@ -767,7 +768,6 @@ QDF_STATUS cm_if_mgr_validate_candidate(struct cnx_mgr *cm_ctx,
 				    &event_data);
 }
 
-#ifdef CONN_MGR_ADV_FEATURE
 #ifdef WLAN_FEATURE_FILS_SK
 /*
  * cm_create_fils_realm_hash: API to create hash using realm
@@ -981,6 +981,54 @@ cm_inform_dlm_connect_complete(struct wlan_objmgr_vdev *vdev,
 	return QDF_STATUS_SUCCESS;
 }
 
+#define JOIN_TIMEOUT_INCREASE_RETRY 2
+
+static uint8_t cm_increase_retry_by_scan_age(
+			struct wlan_objmgr_psoc *psoc,
+			struct wlan_objmgr_pdev *pdev,
+			struct cm_connect_req *req,
+			struct wlan_cm_connect_resp *resp)
+{
+	struct wlan_mlme_psoc_ext_obj *mlme_obj;
+	struct qdf_mac_addr *bssid = &req->cur_candidate->entry->bssid;
+	struct scan_filter *scan_filter;
+	qdf_list_t *list;
+	uint8_t inc_retry = 0;
+
+	mlme_obj = mlme_get_psoc_ext_obj(psoc);
+	if (!mlme_obj) {
+		mlme_err(CM_PREFIX_FMT " psoc mlme obj is NULL ",
+			 CM_PREFIX_REF(resp->vdev_id, resp->cm_id));
+		return 0;
+	}
+
+	scan_filter = qdf_mem_malloc(sizeof(*scan_filter));
+	if (!scan_filter)
+		return 0;
+
+	scan_filter->num_of_bssid = 1;
+	qdf_mem_copy(scan_filter->bssid_list[0].bytes,
+		     bssid, sizeof(struct qdf_mac_addr));
+	scan_filter->age_threshold =
+			mlme_obj->cfg.timeouts.join_failure_timeout;
+	list = scm_get_scan_result(pdev, scan_filter);
+	qdf_mem_free(scan_filter);
+
+	if (list && qdf_list_size(list)) {
+		inc_retry = JOIN_TIMEOUT_INCREASE_RETRY;
+		mlme_debug(CM_PREFIX_FMT " increase try num %d," QDF_MAC_ADDR_FMT " age < %d ms",
+			   CM_PREFIX_REF(resp->vdev_id, resp->cm_id),
+			   JOIN_TIMEOUT_INCREASE_RETRY,
+			   QDF_MAC_ADDR_REF(bssid->bytes),
+			   mlme_obj->cfg.timeouts.join_failure_timeout);
+	}
+
+	if (list)
+		scm_purge_scan_results(list);
+
+	return inc_retry;
+}
+
 /**
  * cm_is_retry_with_same_candidate() - This API check if reconnect attempt is
  * required with the same candidate again
@@ -1013,25 +1061,35 @@ static bool cm_is_retry_with_same_candidate(struct cnx_mgr *cm_ctx,
 	is_mlo_vdev = wlan_vdev_mlme_is_mlo_vdev(cm_ctx->vdev);
 	mlo_link_num = wlan_mlme_get_sta_mlo_conn_max_num(psoc);
 
-	/* Try once again for the invalid PMKID case without PMKID or
-	 * Association request rejected temporarily; try again later
-	*/
-	if (resp->status_code == STATUS_INVALID_PMKID ||
-	    resp->status_code == STATUS_ASSOC_REJECTED_TEMPORARILY)
-		goto use_same_candidate;
-
-	sae_connection = key_mgmt & (1 << WLAN_CRYPTO_KEY_MGMT_SAE |
-				     1 << WLAN_CRYPTO_KEY_MGMT_FT_SAE |
-				     1 << WLAN_CRYPTO_KEY_MGMT_SAE_EXT_KEY |
-				     1 << WLAN_CRYPTO_KEY_MGMT_FT_SAE_EXT_KEY);
-
+	sae_connection = WLAN_CRYPTO_IS_AKM_SAE(key_mgmt);
 	/* For SAE use max retry count from INI */
 	if (sae_connection)
 		wlan_mlme_get_sae_assoc_retry_count(psoc, &max_retry_count);
+	/*
+	 * Try once again for the invalid PMKID case
+	 * without PMKID or Association request rejected temporarily;
+	 * try again later
+	 */
+	if (resp->status_code == STATUS_INVALID_PMKID &&
+	    !req->inval_pmkid_retry_cnt) {
+		/*
+		 * allow one extra retry for INVALID_PMKID by incrementing
+		 * max_retry_count when this status code is encountered and
+		 * the retry count has reached the current maximum.
+		 */
+		req->inval_pmkid_retry_cnt++;
+		if (req->cur_candidate_retries >= max_retry_count)
+			max_retry_count++;
+		goto use_same_candidate;
+	}
+
+	if (resp->status_code == STATUS_ASSOC_REJECTED_TEMPORARILY)
+		goto use_same_candidate;
 
 	/* Try again for the JOIN timeout if only one candidate */
 	if (resp->reason == CM_JOIN_TIMEOUT &&
-	    qdf_list_size(req->candidate_list) == 1) {
+	    (qdf_list_size(req->candidate_list) == 1 ||
+	     req->num_bss == 1)) {
 		/*
 		 * If there is a interface connected which can lead to MCC,
 		 * do not retry as it can lead to beacon miss on that interface.
@@ -1040,6 +1098,18 @@ static bool cm_is_retry_with_same_candidate(struct cnx_mgr *cm_ctx,
 		 */
 		if (policy_mgr_will_freq_lead_to_mcc(psoc, freq))
 			return false;
+
+		/* For some MLO AP, we receive beacon during join time, but
+		 * AP didn't send probe response, and AP sends probe response
+		 * after multiple retry. For such AP, add additional retry
+		 * for join timeout if scan entry age is less than Join timeout
+		 * value.
+		 */
+		max_retry_count +=
+		 cm_increase_retry_by_scan_age(
+				psoc,
+				wlan_vdev_get_pdev(cm_ctx->vdev),
+				req, resp);
 
 		goto use_same_candidate;
 	}
@@ -1065,11 +1135,11 @@ use_same_candidate:
 	if (QDF_IS_STATUS_ERROR(status))
 		return false;
 
-	mlme_info(CM_PREFIX_FMT "Retry again with " QDF_MAC_ADDR_FMT ", status code %d reason %d key_mgmt 0x%x retry count %d max retry %d",
+	mlme_info(CM_PREFIX_FMT "Retry again with " QDF_MAC_ADDR_FMT ", status code %d reason %d key_mgmt 0x%x retry count %d inval_pmkid retry %d max retry %d",
 		  CM_PREFIX_REF(resp->vdev_id, resp->cm_id),
 		  QDF_MAC_ADDR_REF(resp->bssid.bytes), resp->status_code,
 		  resp->reason, key_mgmt, req->cur_candidate_retries,
-		  max_retry_count);
+		  req->inval_pmkid_retry_cnt, max_retry_count);
 
 	req->cur_candidate_retries++;
 
@@ -1206,23 +1276,6 @@ static QDF_STATUS
 cm_handle_connect_start_req(struct wlan_objmgr_vdev *vdev,
 			    struct wlan_cm_connect_req *req)
 {
-	struct wlan_objmgr_psoc *psoc;
-
-	psoc = wlan_vdev_get_psoc(vdev);
-	if (!psoc)
-		return QDF_STATUS_E_INVAL;
-
-	if (req->source == CM_OSIF_CONNECT &&
-	    !req->is_non_assoc_link &&
-	    wlan_vdev_mlme_get_opmode(vdev) == QDF_STA_MODE &&
-	    policy_mgr_get_connection_count(psoc) > 1 &&
-	    !policy_mgr_allow_concurrency(psoc, PM_STA_MODE,
-					  0, HW_MODE_BW_NONE,
-					  0, wlan_vdev_get_id(vdev))) {
-		mlme_debug("sta 3 port conc check fail, can't allow sta");
-		return QDF_STATUS_E_FAILURE;
-	}
-
 	if (!wlan_vdev_mlme_is_mlo_link_vdev(vdev))
 		cm_teardown_tdls(vdev);
 
@@ -1231,149 +1284,6 @@ cm_handle_connect_start_req(struct wlan_objmgr_vdev *vdev,
 
 	return QDF_STATUS_SUCCESS;
 }
-#else
-static inline bool
-cm_is_any_other_vdev_connecting_disconnecting(struct cnx_mgr *cm_ctx,
-					      struct cm_req *cm_req)
-{
-	return false;
-}
-
-static inline
-bool cm_is_retry_with_same_candidate(struct cnx_mgr *cm_ctx,
-				     struct cm_connect_req *req,
-				     struct wlan_cm_connect_resp *resp)
-{
-	return false;
-}
-
-static inline
-bool cm_is_time_allowed_for_connect_attempt(struct cnx_mgr *cm_ctx,
-					    struct cm_connect_req *req)
-{
-	return true;
-}
-
-static inline void cm_update_advance_filter(struct wlan_objmgr_pdev *pdev,
-					    struct cnx_mgr *cm_ctx,
-					    struct scan_filter *filter,
-					    struct cm_connect_req *cm_req)
-{
-	struct wlan_objmgr_vdev *vdev = cm_ctx->vdev;
-
-	if (cm_ctx->cm_candidate_advance_filter)
-		cm_ctx->cm_candidate_advance_filter(vdev, filter);
-}
-
-static void cm_update_security_filter(struct scan_filter *filter,
-				      struct wlan_cm_connect_req *req)
-{
-	if (!QDF_HAS_PARAM(req->crypto.auth_type, WLAN_CRYPTO_AUTH_WAPI) &&
-	    !QDF_HAS_PARAM(req->crypto.auth_type, WLAN_CRYPTO_AUTH_RSNA) &&
-	    !QDF_HAS_PARAM(req->crypto.auth_type, WLAN_CRYPTO_AUTH_WPA)) {
-		filter->ignore_auth_enc_type = 1;
-		return;
-	}
-
-	filter->authmodeset = req->crypto.auth_type;
-	filter->ucastcipherset = req->crypto.ciphers_pairwise;
-	filter->key_mgmt = req->crypto.akm_suites;
-	filter->mcastcipherset = req->crypto.group_cipher;
-	filter->mgmtcipherset = req->crypto.mgmt_ciphers;
-	cm_set_pmf_caps(req, filter);
-}
-
-static inline void cm_set_fils_wep_key(struct cnx_mgr *cm_ctx,
-				       struct wlan_cm_connect_resp *resp)
-{}
-
-QDF_STATUS
-cm_peer_create_on_bss_select_ind_resp(struct cnx_mgr *cm_ctx, wlan_cm_id *cm_id)
-{
-	struct cm_req *cm_req;
-
-	cm_req = cm_get_req_by_cm_id(cm_ctx, *cm_id);
-	if (!cm_req)
-		return QDF_STATUS_E_FAILURE;
-
-	/* Update vdev mlme mac address based on connection type */
-	cm_update_vdev_mlme_macaddr(cm_ctx, &cm_req->connect_req);
-
-	cm_create_bss_peer(cm_ctx, &cm_req->connect_req);
-
-	return QDF_STATUS_SUCCESS;
-}
-
-QDF_STATUS cm_bss_select_ind_rsp(struct wlan_objmgr_vdev *vdev,
-				 QDF_STATUS status)
-{
-	struct cnx_mgr *cm_ctx;
-	QDF_STATUS qdf_status;
-	wlan_cm_id cm_id;
-	uint32_t prefix;
-	struct wlan_cm_connect_resp *resp;
-
-	cm_ctx = cm_get_cm_ctx(vdev);
-	if (!cm_ctx)
-		return QDF_STATUS_E_INVAL;
-
-	cm_id = cm_ctx->active_cm_id;
-	prefix = CM_ID_GET_PREFIX(cm_id);
-
-	if (prefix != CONNECT_REQ_PREFIX) {
-		mlme_err(CM_PREFIX_FMT "active req is not connect req",
-			 CM_PREFIX_REF(wlan_vdev_get_id(cm_ctx->vdev), cm_id));
-		return QDF_STATUS_E_INVAL;
-	}
-
-	if (QDF_IS_STATUS_SUCCESS(status)) {
-		qdf_status =
-			cm_sm_deliver_event(vdev,
-				WLAN_CM_SM_EV_BSS_SELECT_IND_SUCCESS,
-				sizeof(wlan_cm_id), &cm_id);
-		if (QDF_IS_STATUS_SUCCESS(qdf_status))
-			return qdf_status;
-
-		goto post_err;
-	}
-
-	/* In case of failure try with next candidate */
-	resp = qdf_mem_malloc(sizeof(*resp));
-	if (!resp) {
-		qdf_status = QDF_STATUS_E_NOMEM;
-		goto post_err;
-	}
-
-	cm_fill_failure_resp_from_cm_id(cm_ctx, resp, cm_id,
-					CM_BSS_SELECT_IND_FAILED);
-	qdf_status =
-		cm_sm_deliver_event(vdev,
-				    WLAN_CM_SM_EV_CONNECT_GET_NEXT_CANDIDATE,
-				    sizeof(*resp), resp);
-	qdf_mem_free(resp);
-	if (QDF_IS_STATUS_SUCCESS(qdf_status))
-		return qdf_status;
-
-post_err:
-	/*
-	 * If there is a event posting error it means the SM state is not in
-	 * JOIN ACTIVE (some new cmd has changed the state of SM), so just
-	 * complete the connect command.
-	 */
-	cm_connect_handle_event_post_fail(cm_ctx, cm_id);
-	return qdf_status;
-}
-
-static inline void cm_teardown_tdls(struct wlan_objmgr_vdev *vdev) {}
-
-static inline QDF_STATUS
-cm_handle_connect_start_req(struct wlan_objmgr_vdev *vdev,
-			    struct wlan_cm_connect_req *req)
-{
-	return QDF_STATUS_SUCCESS;
-}
-
-#endif /* CONN_MGR_ADV_FEATURE */
 
 static void cm_connect_prepare_scan_filter(struct wlan_objmgr_pdev *pdev,
 					   struct cnx_mgr *cm_ctx,
@@ -1466,66 +1376,179 @@ static QDF_STATUS cm_update_mlo_filter(struct wlan_objmgr_pdev *pdev,
 	return QDF_STATUS_SUCCESS;
 }
 
-static QDF_STATUS cm_remove_mbssid_links_without_scan_entry(
-						qdf_list_t *candidate_list)
+static QDF_STATUS
+cm_fill_nontx_scan_params(struct cm_nontx_mbssid_scan_params *req,
+			  struct qdf_mac_addr *bssid, uint32_t short_ssid,
+			  qdf_freq_t freq)
 {
-	struct scan_cache_node *scan_node = NULL;
-	struct scan_cache_entry *partner_entry = NULL, *scan_entry = NULL;
-	qdf_list_node_t *cur_node = NULL, *next_node = NULL;
-	struct partner_link_info *partner_info;
-	struct qdf_mac_addr *mld_addr;
-	uint8_t i = 0;
+	uint8_t idx;
+	struct chan_list *chan_list = &req->chan_list;
+	struct qdf_mac_addr *bssid_list = &req->bssid_list[0];
 
-	if (qdf_list_peek_front(candidate_list,
-				&cur_node) != QDF_STATUS_SUCCESS) {
-		mlme_err("Failed to dequeue");
-		return QDF_STATUS_E_FAILURE;
+	if (wlan_reg_is_6ghz_chan_freq(freq)) {
+		uint8_t num_bss = req->num_hint_bssid;
+		struct hint_bssid *bssid_hint = &req->hint_bssid[0];
+
+		if (num_bss >= WLAN_SCAN_MAX_HINT_BSSID)
+			return QDF_STATUS_E_RESOURCES;
+
+		for (idx = 0; idx < num_bss; idx++)
+			if (qdf_is_macaddr_equal(bssid,
+						 &bssid_hint[idx].bssid))
+				return QDF_STATUS_E_ALREADY;
+
+		qdf_copy_macaddr(&bssid_hint[num_bss].bssid, bssid);
+		bssid_hint[num_bss].freq_flags = freq << 16;
+		req->num_hint_bssid++;
+
+		req->hint_s_ssid[num_bss].short_ssid = short_ssid;
+		req->hint_s_ssid[num_bss].freq_flags = freq << 16;
+		req->num_hint_s_ssid++;
+
+		goto fill_chan;
 	}
 
-	while (cur_node) {
-		qdf_list_peek_next(candidate_list, cur_node, &next_node);
-		scan_node = qdf_container_of(cur_node, struct scan_cache_node,
-					     node);
-		scan_entry = scan_node->entry;
-		mld_addr = util_scan_entry_mldaddr(scan_entry);
+	if (req->num_bssid >= WLAN_SCAN_MAX_NUM_BSSID)
+		return QDF_STATUS_E_RESOURCES;
 
-		if (!scan_entry->mbssid_info.profile_num || !mld_addr)
-			goto next_entry;
+	for (idx = 0; idx < req->num_bssid; idx++)
+		if (qdf_is_macaddr_equal(bssid, &bssid_list[idx]))
+			return QDF_STATUS_E_ALREADY;
 
-		/*
-		 *  Mark the links of an MBSSID partner as invalid if there
-		 *  is no scan entry for the link at the time of the candidate
-		 *  selection.
-		 *
-		 *  For MBSSID candidates, ML-probe request would not be sent,
-		 *  during join phase, therefore the scan entry would not be
-		 *  created anytime before the association.
-		 *
-		 */
-		for (i = 0; i < scan_entry->ml_info.num_links; i++) {
-			if (!scan_entry->ml_info.link_info[i].is_valid_link)
-				continue;
+	qdf_copy_macaddr(&bssid_list[req->num_bssid], bssid);
+	req->num_bssid++;
 
-			partner_info = &scan_entry->ml_info.link_info[i];
-			partner_entry = cm_get_entry(candidate_list,
-						     &partner_info->link_addr);
+fill_chan:
+	for (idx = 0; idx < chan_list->num_chan; idx++)
+		if (chan_list->chan[idx].freq == freq)
+			return QDF_STATUS_SUCCESS;
 
-			if (!partner_entry ||
-			    !qdf_is_macaddr_equal(mld_addr,
-						  &partner_entry->ml_info.mld_mac_addr)) {
-				scan_entry->ml_info.link_info[i].is_valid_link = false;
-				mlme_debug("Scan entry is not present for link idx %d, drop the link",
-					   scan_entry->ml_info.link_info[i].link_id);
-			}
-		}
-next_entry:
-		cur_node = next_node;
-		next_node = NULL;
-	}
-
+	chan_list->chan[chan_list->num_chan++].freq = freq;
 	return QDF_STATUS_SUCCESS;
 }
 
+static void cm_prepare_scan_params_for_nontx(struct wlan_objmgr_pdev *pdev,
+					     qdf_list_t *candidate_list,
+					     struct cm_connect_req *cm_req)
+{
+	QDF_STATUS status;
+	struct qdf_mac_addr *mld_addr;
+	qdf_list_node_t *cur_node = NULL, *next_node = NULL;
+	struct scan_cache_node *scan_node;
+	struct scan_cache_entry *scan_entry;
+	struct rnr_bss_info *rnr;
+	struct partner_link_info *link_info;
+	struct wlan_objmgr_psoc *psoc;
+	struct scoring_cfg *score_config;
+	struct psoc_mlme_obj *mlme_psoc_obj;
+	uint8_t idx, cur_cnt = 0;
+	uint32_t short_ssid = 0x0;
+
+	psoc = wlan_pdev_get_psoc(pdev);
+	if (!psoc)
+		return;
+
+	mlme_psoc_obj = wlan_psoc_mlme_get_cmpt_obj(psoc);
+	if (!mlme_psoc_obj)
+		return;
+
+	score_config = &mlme_psoc_obj->psoc_cfg.score_config;
+
+	/**
+	 * Skip preparing scan request params on:
+	 *     1) If no candidates are to be checked via user configuration.
+	 *             Missing partner links are expected to in invalid state
+	 *             in this case.
+	 *     2) If scan is already performed.
+	 *             This is re-entry of this API when update previous scan
+	 *             is already done and candidate list is re-fetched.
+	 *     3) If candidate list is already present.
+	 *             This is re-entry of this API when update candidate list
+	 *             API calls to find new candidates, by this time the
+	 *             connection request is already active.
+	 *     4) If the params are already filled.
+	 */
+	if (!score_config->scan_nontx_search_thresh || cm_req->scan_id ||
+	    cm_req->candidate_list ||
+	    cm_is_nontx_scan_params_valid(cm_req))
+		return;
+
+	qdf_list_peek_front(candidate_list, &cur_node);
+	while (cur_node) {
+		qdf_list_peek_next(candidate_list, cur_node, &next_node);
+		scan_node = qdf_container_of(cur_node,
+					     struct scan_cache_node, node);
+		scan_entry = scan_node->entry;
+		mld_addr = util_scan_entry_mldaddr(scan_entry);
+		if (!scan_entry->mbssid_info.profile_num || !mld_addr)
+			goto next;
+
+		/* Determine the short SSID from RNR */
+		if (!short_ssid) {
+			for (idx = 0; idx < scan_entry->rnr.count; idx++) {
+				rnr = &scan_entry->rnr.bss_info[idx];
+				if (!rnr->mld_info_valid ||
+				    (rnr->mld_info.mld_id == UNKNOWN_MLD_ID) ||
+				    (rnr->mld_info.mld_id &&
+				     (rnr->mld_info.mld_id !=
+				      scan_entry->mbssid_info.profile_num)))
+					continue;
+				short_ssid = rnr->short_ssid;
+				break;
+			}
+
+			if (!short_ssid)
+				goto next;
+		}
+
+		/**
+		 * If any link is invalid or if it is valid and has a scan
+		 * entry no need to scan for that link.
+		 *
+		 * If the current candidate is beyond the configured threshold
+		 * to scan in the filtered candidate list then mark it as
+		 * invalid as scan will not be done for those.
+		 */
+
+		for (idx = 0; idx < scan_entry->ml_info.num_links; idx++) {
+			link_info = &scan_entry->ml_info.link_info[idx];
+			if (!link_info->is_valid_link ||
+			    cm_get_entry(candidate_list, &link_info->link_addr,
+					 mld_addr)) {
+				continue;
+			} else if (cur_cnt >=
+				   score_config->scan_nontx_search_thresh) {
+				link_info->is_valid_link = false;
+				continue;
+			}
+
+			status = cm_fill_nontx_scan_params(&cm_req->nontx_scan_req,
+							   &link_info->link_addr,
+							   short_ssid,
+							   link_info->freq);
+			if (QDF_IS_STATUS_ERROR(status) &&
+			    status != QDF_STATUS_E_ALREADY)
+				return;
+
+			if (!cm_req->nontx_scan_req.is_scan_params_valid)
+				cm_req->nontx_scan_req.is_scan_params_valid =
+									true;
+		}
+
+		status = cm_fill_nontx_scan_params(&cm_req->nontx_scan_req,
+						   &scan_entry->bssid,
+						   short_ssid,
+						   scan_entry->channel.chan_freq);
+		if (QDF_IS_STATUS_ERROR(status) &&
+		    status != QDF_STATUS_E_ALREADY)
+			return;
+
+next:
+		cur_node = next_node;
+		next_node = NULL;
+		cur_cnt++;
+	}
+}
 #else
 static QDF_STATUS cm_update_mlo_filter(struct wlan_objmgr_pdev *pdev,
 				       struct cm_connect_req *cm_req,
@@ -1534,10 +1557,11 @@ static QDF_STATUS cm_update_mlo_filter(struct wlan_objmgr_pdev *pdev,
 	return QDF_STATUS_SUCCESS;
 }
 
-static QDF_STATUS cm_remove_mbssid_links_without_scan_entry(
-						qdf_list_t *candidate_list)
+static inline void
+cm_prepare_scan_params_for_nontx(struct wlan_objmgr_pdev *pdev,
+				 qdf_list_t *candidate_list,
+				 struct cm_connect_req *cm_req)
 {
-	return QDF_STATUS_SUCCESS;
 }
 #endif
 
@@ -1593,13 +1617,14 @@ cm_connect_fetch_candidates(struct wlan_objmgr_pdev *pdev,
 	}
 	*num_bss_found = num_bss;
 
-	if (num_bss && !wlan_vdev_mlme_is_mlo_link_vdev(cm_ctx->vdev))
-		cm_remove_mbssid_links_without_scan_entry(candidate_list);
 
 	op_mode = wlan_vdev_mlme_get_opmode(cm_ctx->vdev);
 	if (num_bss && op_mode == QDF_STA_MODE &&
-	    !cm_req->req.is_non_assoc_link)
-		cm_calculate_scores(cm_ctx, pdev, filter, candidate_list);
+	    !cm_req->req.is_non_assoc_link) {
+		cm_calculate_scores(cm_ctx, pdev, filter, candidate_list,
+				    !cm_req->scan_id);
+		cm_prepare_scan_params_for_nontx(pdev, candidate_list, cm_req);
+	}
 	qdf_mem_free(filter);
 
 	if (!candidate_list || !qdf_list_size(candidate_list)) {
@@ -1623,19 +1648,30 @@ static QDF_STATUS cm_connect_get_candidates(struct wlan_objmgr_pdev *pdev,
 
 	status = cm_connect_fetch_candidates(pdev, cm_ctx, cm_req,
 					     &candidate_list, &num_bss);
-	if (QDF_IS_STATUS_ERROR(status)) {
+	if (QDF_IS_STATUS_ERROR(status) ||
+	    (!cm_req->scan_id && cm_is_nontx_scan_params_valid(cm_req))) {
 		if (candidate_list)
 			wlan_scan_purge_results(candidate_list);
-		mlme_info(CM_PREFIX_FMT "no valid candidate found, num_bss %d scan_id %d",
-			  CM_PREFIX_REF(vdev_id, cm_req->cm_id), num_bss,
-			  cm_req->scan_id);
 
-		/*
+		if (cm_is_nontx_scan_params_valid(cm_req))
+			mlme_debug(CM_PREFIX_FMT " Do scan for ssid for nontx profiles",
+				   CM_PREFIX_REF(vdev_id, cm_req->cm_id));
+		else
+			mlme_info(CM_PREFIX_FMT "no valid candidate found, num_bss %d scan_id %d",
+				  CM_PREFIX_REF(vdev_id, cm_req->cm_id),
+				  num_bss, cm_req->scan_id);
+
+		/**
 		 * If connect scan was already done OR candidate were found
 		 * but none of them were valid OR if ML link connection
 		 * return QDF_STATUS_E_EMPTY.
+		 *
+		 * If candidates are found and any of the candidates need the
+		 * scan for partner links as it is non-tx MBSSID, then trigger
+		 * scan in that case.
 		 */
-		if (cm_req->scan_id || num_bss ||
+		if (cm_req->scan_id ||
+		    (num_bss && !cm_is_nontx_scan_params_valid(cm_req)) ||
 		    QDF_IS_STATUS_ERROR(cm_is_scan_support(cm_req)))
 			return QDF_STATUS_E_EMPTY;
 
@@ -1652,11 +1688,11 @@ static QDF_STATUS cm_connect_get_candidates(struct wlan_objmgr_pdev *pdev,
 		return status;
 	}
 	cm_req->candidate_list = candidate_list;
+	cm_req->num_bss = num_bss;
 
 	return status;
 }
 
-#ifdef CONN_MGR_ADV_FEATURE
 static void cm_update_candidate_list(struct cnx_mgr *cm_ctx,
 				     struct cm_connect_req *cm_req,
 				     struct scan_cache_node *prev_candidate,
@@ -1666,10 +1702,10 @@ static void cm_update_candidate_list(struct cnx_mgr *cm_ctx,
 	uint32_t num_bss = 0;
 	qdf_list_t *candidate_list = NULL;
 	uint8_t vdev_id = wlan_vdev_get_id(cm_ctx->vdev);
-	QDF_STATUS status;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
 	struct scan_cache_node *scan_entry;
 	qdf_list_node_t *cur_node = NULL, *next_node = NULL;
-	struct qdf_mac_addr *bssid;
+	struct qdf_mac_addr *bssid, self_mac;
 	bool found;
 
 	pdev = wlan_vdev_get_pdev(cm_ctx->vdev);
@@ -1694,6 +1730,8 @@ static void cm_update_candidate_list(struct cnx_mgr *cm_ctx,
 		goto free_list;
 	}
 
+	qdf_mem_copy(&self_mac, wlan_vdev_mlme_get_macaddr(cm_ctx->vdev),
+		     sizeof(struct qdf_mac_addr));
 	while (cur_node) {
 		qdf_list_peek_next(candidate_list, cur_node, &next_node);
 
@@ -1715,9 +1753,15 @@ static void cm_update_candidate_list(struct cnx_mgr *cm_ctx,
 			goto free_list;
 		}
 
-		status = qdf_list_insert_after(cm_req->candidate_list,
-					       &scan_entry->node,
-					       &prev_candidate->node);
+		if (QDF_IS_LAST_3_BYTES_OF_MAC_SAME(&self_mac, bssid) ||
+		    cm_is_better_bss(scan_entry->entry, prev_candidate->entry))
+			status = qdf_list_insert_after(cm_req->candidate_list,
+						       &scan_entry->node,
+						       &prev_candidate->node);
+		else
+			cm_list_insert_sorted(cm_req->candidate_list,
+					      scan_entry);
+
 		if (QDF_IS_STATUS_ERROR(status)) {
 			mlme_err(CM_PREFIX_FMT "failed to insert node for " QDF_MAC_ADDR_FMT " to candidate list",
 				 CM_PREFIX_REF(vdev_id, cm_req->cm_id),
@@ -1739,15 +1783,6 @@ free_list:
 	if (candidate_list)
 		wlan_scan_purge_results(candidate_list);
 }
-#else
-static inline void
-cm_update_candidate_list(struct cnx_mgr *cm_ctx,
-			 struct cm_connect_req *cm_req,
-			 struct scan_cache_node *prev_candidate,
-			 bool *new_entry_added)
-{
-}
-#endif
 
 QDF_STATUS cm_if_mgr_inform_connect_complete(struct wlan_objmgr_vdev *vdev,
 					     QDF_STATUS connect_status)
@@ -1801,7 +1836,8 @@ cm_handle_connect_req_in_non_init_state(struct cnx_mgr *cm_ctx,
 	}
 
 	/* Reject any link switch connect request while in non-init state */
-	if (cm_is_link_switch_connect_req(cm_req)) {
+	if (cm_is_link_switch_connect_req(cm_req) ||
+	    cm_is_link_add_connect_req(cm_req)) {
 		mlme_info(CM_PREFIX_FMT "Ignore connect req from source %d state %d",
 			  CM_PREFIX_REF(vdev_id, cm_req->cm_id),
 			  cm_req->req.source, cm_state_substate);
@@ -1974,22 +2010,18 @@ connect_err:
 	return cm_send_connect_start_fail(cm_ctx, cm_req, reason);
 }
 
-#if defined(CONN_MGR_ADV_FEATURE) && defined(WLAN_FEATURE_11BE_MLO)
+#ifdef WLAN_FEATURE_11BE_MLO
 static void
-cm_modify_partner_info_based_on_dbs_or_sbs_mode(struct wlan_objmgr_vdev *vdev,
+cm_modify_partner_info_based_on_dbs_or_sbs_mode(struct wlan_objmgr_psoc *psoc,
 						wlan_cm_id cm_id,
 						struct scan_cache_entry *scan_entry,
 						struct mlo_partner_info *partner_info)
 {
-	struct wlan_objmgr_psoc *psoc = NULL;
 	uint16_t i;
 	qdf_freq_t assoc_freq, partner_freq;
 	struct mlo_link_info tmp_link_info;
 	uint8_t best_partner_idx, best_partner_idx_2g, best_partner_idx_5g;
-
-	psoc = wlan_vdev_get_psoc(vdev);
-	if (!psoc)
-		return;
+	uint16_t vdev_id = CM_ID_GET_VDEV_ID(cm_id);
 
 	assoc_freq = scan_entry->channel.chan_freq;
 	best_partner_idx_2g = partner_info->num_partner_links;
@@ -1997,8 +2029,12 @@ cm_modify_partner_info_based_on_dbs_or_sbs_mode(struct wlan_objmgr_vdev *vdev,
 
 	for (i = 0; i < partner_info->num_partner_links; i++) {
 		partner_freq = partner_info->partner_link_info[i].chan_freq;
-		if (!policy_mgr_2_freq_always_on_same_mac(psoc, assoc_freq,
-							  partner_freq)) {
+		if (!policy_mgr_is_hw_dbs_capable(psoc) &&
+		    !wlan_reg_is_24ghz_ch_freq(partner_freq)) {
+			/* prefer non 2.4 Ghz link for non DBS */
+			best_partner_idx_5g = i;
+		} else if (!policy_mgr_2_freq_always_on_same_mac(psoc,
+						assoc_freq, partner_freq)) {
 			if (wlan_reg_is_24ghz_ch_freq(partner_freq))
 				best_partner_idx_2g = i;
 			else
@@ -2029,15 +2065,43 @@ cm_modify_partner_info_based_on_dbs_or_sbs_mode(struct wlan_objmgr_vdev *vdev,
 	partner_info->partner_link_info[best_partner_idx] = tmp_link_info;
 
 	mlme_debug(CM_PREFIX_FMT "Updated no. of partner links: %d",
-		   CM_PREFIX_REF(wlan_vdev_get_id(vdev), cm_id),
+		   CM_PREFIX_REF(vdev_id, cm_id),
 		   partner_info->num_partner_links);
 
 	for (i = 0; i < partner_info->num_partner_links; i++)
 		mlme_debug(CM_PREFIX_FMT "Partner link id: %d mac:" QDF_MAC_ADDR_FMT " freq: %d",
-			   CM_PREFIX_REF(wlan_vdev_get_id(vdev), cm_id),
+			   CM_PREFIX_REF(vdev_id, cm_id),
 			   partner_info->partner_link_info[i].link_id,
 			   QDF_MAC_ADDR_REF(partner_info->partner_link_info[i].link_addr.bytes),
 			   partner_info->partner_link_info[i].chan_freq);
+}
+
+static void
+cm_adjust_partner_links_based_on_oui(struct wlan_objmgr_psoc *psoc,
+				     struct scan_cache_entry *scan_entry,
+				     struct mlo_partner_info *partner_info,
+				     struct cm_req *cm_req)
+{
+	struct action_oui_search_attr attr = {0};
+	uint8_t max_def_link = WLAN_MAX_ML_DEFAULT_LINK - 1;
+
+	attr.ie_data = util_scan_entry_ie_data(scan_entry);
+	attr.ie_length = util_scan_entry_ie_len(scan_entry);
+
+	if (!wlan_action_oui_search(psoc, &attr,
+				    ACTION_OUI_RESTRICT_MAX_MLO_LINKS))
+		return;
+
+	mlme_debug(CM_PREFIX_FMT "Downgrade " QDF_MAC_ADDR_FMT " partner links from %d to %d",
+		   CM_PREFIX_REF(cm_req->connect_req.req.vdev_id, cm_req->cm_id),
+		   QDF_MAC_ADDR_REF(scan_entry->ml_info.mld_mac_addr.bytes),
+		   partner_info->num_partner_links, max_def_link);
+
+	qdf_mem_zero(&partner_info->partner_link_info[max_def_link],
+		     sizeof(struct mlo_link_info) *
+		     (partner_info->num_partner_links - max_def_link));
+
+	partner_info->num_partner_links = max_def_link;
 }
 
 static void
@@ -2047,26 +2111,34 @@ cm_connect_req_update_ml_partner_info(struct cnx_mgr *cm_ctx,
 {
 	bool eht_capable = false;
 	struct cm_connect_req *conn_req = &cm_req->connect_req;
-	struct wlan_objmgr_pdev *pdev;
-	uint8_t cur_vdev_id = wlan_vdev_get_id(cm_ctx->vdev);
+	struct wlan_objmgr_psoc *psoc;
+	uint8_t mlo_support_link_num;
+	struct scan_cache_entry *scan_entry = conn_req->cur_candidate->entry;
+	struct mlo_partner_info *partner_info = &conn_req->req.ml_parnter_info;
 
-	pdev = wlan_vdev_get_pdev(cm_ctx->vdev);
-	if (!pdev) {
-		mlme_err(CM_PREFIX_FMT "Failed to find pdev",
-			 CM_PREFIX_REF(cur_vdev_id, cm_req->cm_id));
+	psoc = wlan_vdev_get_psoc(cm_ctx->vdev);
+	if (!psoc) {
+		mlme_err("psoc is NULL");
 		return;
 	}
 
-	wlan_psoc_mlme_get_11be_capab(wlan_vdev_get_psoc(cm_ctx->vdev),
-				      &eht_capable);
-	if (!same_candidate_used && eht_capable &&
-	    cm_bss_peer_is_assoc_peer(conn_req)) {
-		cm_get_ml_partner_info(pdev, conn_req);
-		cm_modify_partner_info_based_on_dbs_or_sbs_mode(
-						cm_ctx->vdev, cm_req->cm_id,
-						conn_req->cur_candidate->entry,
-						&conn_req->req.ml_parnter_info);
-	}
+	wlan_psoc_mlme_get_11be_capab(psoc, &eht_capable);
+	if (same_candidate_used || !eht_capable ||
+	    !cm_bss_peer_is_assoc_peer(conn_req))
+		return;
+
+	mlo_support_link_num = wlan_mlme_get_sta_mlo_conn_max_num(psoc);
+	cm_get_ml_partner_info(psoc, conn_req, mlo_support_link_num);
+	cm_modify_partner_info_based_on_dbs_or_sbs_mode(psoc, cm_req->cm_id,
+							scan_entry,
+							partner_info);
+	if (mlo_support_link_num <= WLAN_MAX_ML_DEFAULT_LINK ||
+	    conn_req->req.ml_parnter_info.num_partner_links <
+	    WLAN_MAX_ML_DEFAULT_LINK)
+		return;
+
+	cm_adjust_partner_links_based_on_oui(psoc, scan_entry, partner_info,
+					     cm_req);
 }
 #else
 static void
@@ -2266,6 +2338,7 @@ static QDF_STATUS cm_get_valid_candidate(struct cnx_mgr *cm_ctx,
 
 	/* Reset current candidate retries when a new candidate is tried */
 	cm_req->connect_req.cur_candidate_retries = 0;
+	cm_req->connect_req.inval_pmkid_retry_cnt = 0;
 
 try_same_candidate:
 	cm_req->connect_req.connect_attempts++;
@@ -2452,7 +2525,7 @@ QDF_STATUS cm_connect_active(struct cnx_mgr *cm_ctx, wlan_cm_id *cm_id)
 	QDF_STATUS status;
 	struct wlan_cm_connect_req *req;
 
-	cm_if_mgr_inform_connect_active(cm_ctx->vdev);
+	status = cm_if_mgr_inform_connect_active(cm_ctx->vdev);
 
 	cm_ctx->active_cm_id = *cm_id;
 	cm_req = cm_get_req_by_cm_id(cm_ctx, *cm_id);
@@ -2469,6 +2542,8 @@ QDF_STATUS cm_connect_active(struct cnx_mgr *cm_ctx, wlan_cm_id *cm_id)
 		cm_remove_cmd_from_serialization(cm_ctx, *cm_id);
 		return QDF_STATUS_E_INVAL;
 	}
+	if (QDF_IS_STATUS_ERROR(status))
+		goto connect_err;
 
 	cm_req->connect_req.connect_active_time =
 				qdf_mc_timer_get_system_time();
@@ -2480,6 +2555,7 @@ QDF_STATUS cm_connect_active(struct cnx_mgr *cm_ctx, wlan_cm_id *cm_id)
 	 */
 	if (!wlan_vdev_mlme_is_mlo_link_vdev(cm_ctx->vdev)) {
 		mlme_cm_osif_connect_active_notify(wlan_vdev_get_id(cm_ctx->vdev));
+		mlo_sta_set_all_vdevs_connect_req_bmap(cm_ctx->vdev);
 		if (!wlan_cm_check_mlo_roam_auth_status(cm_ctx->vdev))
 			wlan_crypto_free_vdev_key(cm_ctx->vdev);
 	}
@@ -3000,7 +3076,6 @@ static bool cm_is_connect_id_reassoc_in_non_init(struct cnx_mgr *cm_ctx,
 	return is_reassoc;
 }
 
-#ifdef CONN_MGR_ADV_FEATURE
 /**
  * cm_osif_connect_complete() - This API will send the response to osif layer
  * @cm_ctx: connection manager context
@@ -3037,17 +3112,11 @@ static void cm_osif_connect_complete(struct cnx_mgr *cm_ctx,
 	}
 
 	mlme_cm_osif_connect_complete(cm_ctx->vdev, connect_rsp);
+	mlme_cm_osif_roam_connect_complete(cm_ctx->vdev);
 
 	if (QDF_IS_STATUS_SUCCESS(status))
 		cm_free_connect_rsp_ies(connect_rsp);
 }
-#else
-static void cm_osif_connect_complete(struct cnx_mgr *cm_ctx,
-				     struct wlan_cm_connect_resp *resp)
-{
-	mlme_cm_osif_connect_complete(cm_ctx->vdev, resp);
-}
-#endif
 
 QDF_STATUS cm_notify_connect_complete(struct cnx_mgr *cm_ctx,
 				      struct wlan_cm_connect_resp *resp,
@@ -3090,7 +3159,7 @@ QDF_STATUS cm_notify_connect_complete(struct cnx_mgr *cm_ctx,
 	return QDF_STATUS_SUCCESS;
 }
 
-#ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
+#ifdef WLAN_FEATURE_11BE_MLO
 static enum phy_ch_width
 cm_get_ch_width_from_phymode(enum wlan_phymode phy_mode)
 {
@@ -3110,7 +3179,6 @@ cm_get_ch_width_from_phymode(enum wlan_phymode phy_mode)
 	return ch_width;
 }
 
-static
 void cm_update_link_channel_info(struct wlan_objmgr_vdev *vdev,
 				 struct qdf_mac_addr *mac_addr,
 				 qdf_freq_t freq)
@@ -3119,8 +3187,21 @@ void cm_update_link_channel_info(struct wlan_objmgr_vdev *vdev,
 	uint8_t link_id;
 	struct scan_cache_entry *cache_entry;
 	struct wlan_channel channel = {0};
+	struct mlme_legacy_priv *mlme_priv;
+	struct assoc_channel_info *assoc_chan_info;
+
+	mlme_priv = wlan_vdev_mlme_get_ext_hdl(vdev);
+	if (!mlme_priv) {
+		mlme_err("mlme_priv is NULL");
+		return;
+	}
 
 	pdev = wlan_vdev_get_pdev(vdev);
+	if (!pdev) {
+		mlme_err("pdev is NULL");
+		return;
+	}
+
 	cache_entry = wlan_scan_get_scan_entry_by_mac_freq(pdev, mac_addr,
 							   freq);
 	if (!cache_entry) {
@@ -3129,7 +3210,6 @@ void cm_update_link_channel_info(struct wlan_objmgr_vdev *vdev,
 	}
 
 	link_id = cache_entry->ml_info.self_link_id;
-
 	channel.ch_freq = cache_entry->channel.chan_freq;
 	channel.ch_ieee = wlan_reg_freq_to_chan(pdev, channel.ch_freq);
 	channel.ch_phymode = cache_entry->phy_mode;
@@ -3144,15 +3224,15 @@ void cm_update_link_channel_info(struct wlan_objmgr_vdev *vdev,
 	if (channel.ch_width == CH_WIDTH_20MHZ)
 		channel.ch_cfreq1 = channel.ch_freq;
 
+	if (wlan_reg_is_24ghz_ch_freq(channel.ch_freq) &&
+	    channel.ch_width == CH_WIDTH_40MHZ) {
+		assoc_chan_info = &mlme_priv->connect_info.assoc_chan_info;
+		assoc_chan_info->sec_2g_freq = channel.ch_cfreq1;
+	}
+
 	util_scan_free_cache_entry(cache_entry);
 	mlo_mgr_update_ap_channel_info(vdev, link_id, (uint8_t *)mac_addr,
 				       channel);
-}
-#else
-static void cm_update_link_channel_info(struct wlan_objmgr_vdev *vdev,
-					struct qdf_mac_addr *mac_addr,
-					qdf_freq_t freq)
-{
 }
 #endif
 
@@ -3226,12 +3306,8 @@ QDF_STATUS cm_connect_complete(struct cnx_mgr *cm_ctx,
 		   CM_PREFIX_REF(wlan_vdev_get_id(cm_ctx->vdev),
 				 resp->cm_id));
 	cm_remove_cmd(cm_ctx, &resp->cm_id);
-
-	if (cm_is_link_switch_connect_resp(resp)) {
-		cm_reset_active_cm_id(cm_ctx->vdev, resp->cm_id);
-		mlo_mgr_link_switch_connect_done(cm_ctx->vdev,
-						 resp->connect_status);
-	}
+	mlo_mgr_link_switch_connect_done_notify(cm_ctx->vdev,
+						resp);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -3332,7 +3408,7 @@ post_err:
 	return qdf_status;
 }
 
-#if defined(CONN_MGR_ADV_FEATURE) && defined(WLAN_FEATURE_11BE_MLO)
+#ifdef WLAN_FEATURE_11BE_MLO
 QDF_STATUS cm_bss_peer_create_resp_mlo_attach(struct wlan_objmgr_vdev *vdev,
 					      struct qdf_mac_addr *peer_mac)
 {
@@ -3370,7 +3446,6 @@ QDF_STATUS cm_bss_peer_create_resp_mlo_attach(struct wlan_objmgr_vdev *vdev,
 }
 #endif
 
-#ifdef CONN_MGR_ADV_FEATURE
 static inline
 QDF_STATUS cm_bss_peer_delete_for_new_req(struct wlan_objmgr_vdev *vdev,
 					  struct cnx_mgr *cm_ctx,
@@ -3378,18 +3453,6 @@ QDF_STATUS cm_bss_peer_delete_for_new_req(struct wlan_objmgr_vdev *vdev,
 {
 	return mlme_cm_force_bss_peer_delete_req(vdev);
 }
-#else
-static inline
-QDF_STATUS cm_bss_peer_delete_for_new_req(struct wlan_objmgr_vdev *vdev,
-					  struct cnx_mgr *cm_ctx,
-					  wlan_cm_id cm_id)
-{
-	mlme_cm_bss_peer_delete_req(vdev);
-	cm_connect_handle_event_post_fail(cm_ctx, cm_id);
-
-	return QDF_STATUS_SUCCESS;
-}
-#endif
 
 QDF_STATUS cm_bss_peer_create_rsp(struct wlan_objmgr_vdev *vdev,
 				  QDF_STATUS status,
@@ -3506,7 +3569,8 @@ cm_set_crypto_params_from_ie(struct wlan_cm_connect_req *req)
 
 	status = wlan_get_crypto_params_from_rsn_ie(&crypto_params,
 						    req->assoc_ie.ptr,
-						    req->assoc_ie.len);
+						    req->assoc_ie.len,
+						    NULL);
 	if (QDF_IS_STATUS_SUCCESS(status)) {
 		cm_copy_crypto_prarams(&req->crypto, &crypto_params);
 		return;
@@ -3514,7 +3578,8 @@ cm_set_crypto_params_from_ie(struct wlan_cm_connect_req *req)
 
 	status = wlan_get_crypto_params_from_wpa_ie(&crypto_params,
 						    req->assoc_ie.ptr,
-						    req->assoc_ie.len);
+						    req->assoc_ie.len,
+						    NULL);
 	if (QDF_IS_STATUS_SUCCESS(status)) {
 		cm_copy_crypto_prarams(&req->crypto, &crypto_params);
 		return;

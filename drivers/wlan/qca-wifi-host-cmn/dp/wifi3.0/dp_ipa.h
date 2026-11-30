@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -19,6 +19,11 @@
 #define _DP_IPA_H_
 
 #include "wlan_ipa_public_struct.h"
+#ifdef CONFIG_BORON
+/* Assign last ring to IPA */
+#define IPA_TCL_DATA_RING_IDX	5
+#define IPA_TX_COMP_RING_IDX IPA_TCL_DATA_RING_IDX
+#else
 #if defined(QCA_WIFI_KIWI) || defined(QCA_WIFI_KIWI_V2) || \
     defined(QCA_WIFI_WCN7750) || defined(QCA_WIFI_QCC2072)
 /* Index into soc->tcl_data_ring[] */
@@ -28,17 +33,34 @@
 #endif
 /* Index into soc->tx_comp_ring[] */
 #define IPA_TX_COMP_RING_IDX IPA_TCL_DATA_RING_IDX
+#endif /* CONFIG_BORON */
 
 #ifdef IPA_OFFLOAD
-
 #define DP_IPA_MAX_IFACE	3
+
+#ifdef MDM_PLATFORM
+#define IPA_ALT_REO_DEST_RING_IDX	2
 #define IPA_REO_DEST_RING_IDX	3
-#define IPA_REO_DEST_RING_IDX_2	7
+#elif defined(CONFIG_BORON)
+/* REO2SW9 */
+#define IPA_REO_DEST_RING_IDX	8
+#else
+#define IPA_REO_DEST_RING_IDX	3
+#endif /* MDM_PLATFORM */
 
 #define IPA_RX_REFILL_BUF_RING_IDX	2
 
-#define IPA_ALT_REO_DEST_RING_IDX	2
 #define IPA_RX_ALT_REFILL_BUF_RING_IDX	3
+
+#if defined(MDM_PLATFORM) && defined(IPA_WDI3_VLAN_SUPPORT)
+/* Remove the IPA REO2SW rings from REO destination remap */
+#define DP_REO_DST_REMAP_REMOVE_IPA(_reo_config) \
+	((_reo_config) &= ~((1 << (IPA_REO_DEST_RING_IDX)) | \
+			    (1 << (IPA_ALT_REO_DEST_RING_IDX))))
+#else
+#define DP_REO_DST_REMAP_REMOVE_IPA(_reo_config) \
+	((_reo_config) &= ~(1 << (IPA_REO_DEST_RING_IDX)))
+#endif
 
 /* Adding delay before disabling ipa pipes if any Tx Completions are pending */
 #define TX_COMP_DRAIN_WAIT_MS	50
@@ -393,6 +415,9 @@ QDF_STATUS dp_ipa_set_perf_level(int client, uint32_t max_supported_bw_mbps,
 QDF_STATUS dp_ipa_rx_super_rule_setup(struct cdp_soc_t *soc_hdl,
 				      void *flt_params);
 
+void dp_ipa_print_opt_dp_log(struct cdp_soc_t *soc_hdl,
+			     bool is_opt_dp_flt_active,
+			     void *flt_params);
 /**
  * dp_ipa_tx_super_rule_setup() - TX super rule setup
  * @soc_hdl: handle to the soc
@@ -421,6 +446,15 @@ bool dp_ipa_get_opt_dp_ctrl_refill_cap(struct cdp_soc_t *soc_hdl);
 
 int dp_ipa_pcie_link_up(struct cdp_soc_t *soc_hdl);
 void dp_ipa_pcie_link_down(struct cdp_soc_t *soc_hdl);
+
+/**
+ * dp_ipa_dump_ring_hp_tp() - dump hp-tp of IPA and error rings
+ * @soc_hdl: handle to the soc
+ *
+ * Return:
+ */
+void dp_ipa_dump_ring_hp_tp(struct cdp_soc_t *soc_hdl);
+
 #ifdef IPA_OPT_WIFI_DP_CTRL
 /**
  * dp_ipa_wdi_opt_dpath_ctrl_notify_flt_install() - send tx super rule filter
@@ -444,7 +478,17 @@ void dp_ipa_wdi_opt_dpath_ctrl_notify_flt_install(struct filter_response
 void dp_ipa_wdi_opt_dpath_ctrl_notify_flt_delete(struct filter_response
 						 *flt_resp_params);
 #endif
-
+#ifdef IPA_WDI3_PENDING_BUFF_REPORT
+/**
+ * dp_ipa_is_completion_pending() - Check for pending packets in completion ring
+ *
+ * @soc_hdl: DP SOC handle
+ *
+ * Return: True if entries are pending in completion ring, false otherwise
+ *
+ */
+bool dp_ipa_is_completion_pending(struct cdp_soc_t *soc_hdl);
+#endif /* IPA_WDI3_PENDING_BUFF_REPORT */
 #endif
 
 #ifdef QCA_SUPPORT_WDS_EXTENDED
@@ -578,6 +622,7 @@ QDF_STATUS dp_ipa_tx_buf_smmu_unmapping(struct cdp_soc_t *soc_hdl,
 					uint32_t line);
 QDF_STATUS dp_ipa_rx_buf_pool_smmu_mapping(struct cdp_soc_t *soc_hdl,
 					   uint8_t pdev_id,
+					   bool is_ipa_deinit,
 					   bool create,
 					   const char *func,
 					   uint32_t line);
@@ -620,6 +665,20 @@ dp_ipa_ast_notify_cb(qdf_ipa_wdi_conn_in_params_t *pipe_in,
 #endif
 
 #ifdef IPA_OPT_WIFI_DP
+#ifdef CONFIG_BORON
+static inline void dp_ipa_opt_dp_ixo_remap(uint8_t *ix0_map)
+{
+	ix0_map[0] = REO_REMAP_SW0;
+	ix0_map[1] = REO_REMAP_SW1;
+	ix0_map[2] = REO_REMAP_SW2;
+	ix0_map[3] = REO_REMAP_SW3;
+	ix0_map[4] = REO_REMAP_SW9;
+	ix0_map[5] = REO_REMAP_RELEASE;
+	ix0_map[6] = REO_REMAP_FW;
+	ix0_map[7] = REO_REMAP_FW;
+}
+
+#else
 static inline void dp_ipa_opt_dp_ixo_remap(uint8_t *ix0_map)
 {
 	ix0_map[0] = REO_REMAP_SW1;
@@ -631,6 +690,7 @@ static inline void dp_ipa_opt_dp_ixo_remap(uint8_t *ix0_map)
 	ix0_map[6] = REO_REMAP_FW;
 	ix0_map[7] = REO_REMAP_FW;
 }
+#endif
 #else
 static inline void dp_ipa_opt_dp_ixo_remap(uint8_t *ix0_map)
 {
@@ -675,10 +735,11 @@ dp_ipa_txrx_get_peer_stats_based_on_peer_type(struct cdp_soc_t *soc,
  * @buf: buffer to hold vdev stats
  * @is_aggregate: for aggregation
  *
- * Return: int
+ * Return: status success/failure
  */
-int dp_ipa_txrx_get_vdev_stats(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
-			       void *buf, bool is_aggregate);
+QDF_STATUS
+dp_ipa_txrx_get_vdev_stats(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
+			   void *buf, bool is_aggregate);
 
 /**
  * dp_ipa_txrx_get_pdev_stats() - fetch pdev stats
@@ -733,7 +794,9 @@ bool dp_ipa_is_ring_ipa_tx(struct dp_soc *soc, uint8_t ring_id);
  * Return: true if ring is used by IPA, else return false
  */
 bool dp_ipa_is_ring_ipa_rx(struct cdp_soc_t *soc_hdl, uint8_t ring_id);
-#else
+#else /* IPA_OFFLOAD */
+#define DP_REO_DST_REMAP_REMOVE_IPA(_reo_config) /* no operation */
+
 static inline int dp_ipa_uc_detach(struct dp_soc *soc, struct dp_pdev *pdev)
 {
 	return QDF_STATUS_SUCCESS;
@@ -807,6 +870,7 @@ static inline QDF_STATUS dp_ipa_tx_buf_smmu_unmapping(struct cdp_soc_t *soc_hdl,
 static inline QDF_STATUS dp_ipa_rx_buf_pool_smmu_mapping(
 						      struct cdp_soc_t *soc_hdl,
 						      uint8_t pdev_id,
+						      bool is_ipa_deinit,
 						      bool create,
 						      const char *func,
 						      uint32_t line)

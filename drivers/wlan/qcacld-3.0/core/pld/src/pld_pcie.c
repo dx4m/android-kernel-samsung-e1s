@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -99,6 +99,8 @@ static void pld_pcie_remove(struct pci_dev *pdev)
 	int errno;
 	struct osif_psoc_sync *psoc_sync = NULL;
 
+	cds_set_driver_loaded(false);
+	cds_set_unload_in_progress(true);
 	if (!cds_is_pcie_link_resume_fail()) {
 		errno = osif_psoc_sync_trans_start_wait(&pdev->dev, &psoc_sync);
 		if (errno)
@@ -286,7 +288,8 @@ static void pld_pcie_notify_handler(struct pci_dev *pdev, int state)
  *
  * Return: void
  */
-static void pld_pcie_uevent(struct pci_dev *pdev, uint32_t status)
+static void pld_pcie_uevent(struct pci_dev *pdev,
+			    enum cnss_driver_status status)
 {
 	struct pld_context *pld_context;
 	struct pld_uevent_data data = {0};
@@ -301,9 +304,6 @@ static void pld_pcie_uevent(struct pci_dev *pdev, uint32_t status)
 		break;
 	case CNSS_FW_DOWN:
 		data.uevent = PLD_FW_DOWN;
-		break;
-	case CNSS_SYS_REBOOT:
-		data.uevent = PLD_SYS_REBOOT;
 		break;
 	default:
 		goto out;
@@ -704,7 +704,9 @@ static struct pci_device_id pld_pcie_id_table[] = {
 #elif defined(QCA_WIFI_QCA6490)
 	{ 0x17cb, 0x1103, PCI_ANY_ID, PCI_ANY_ID },
 #elif defined(QCA_WIFI_KIWI)
-#if defined(QCA_WIFI_PEACH)
+#if defined(QCA_WIFI_FIG)
+	{ 0x17cb, 0x1111, PCI_ANY_ID, PCI_ANY_ID },
+#elif defined(QCA_WIFI_PEACH)
 	{ 0x17cb, 0x110E, PCI_ANY_ID, PCI_ANY_ID },
 #elif defined(QCA_WIFI_MANGO)
 	{ 0x17cb, 0x110A, PCI_ANY_ID, PCI_ANY_ID },
@@ -889,6 +891,22 @@ int pld_pcie_wlan_disable(struct device *dev, enum pld_driver_mode mode)
 	return cnss_wlan_disable(dev, CNSS_OFF);
 }
 
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0))
+int pld_pcie_get_tsf_gpio(struct device *dev)
+{
+#if defined(CONFIG_CNSS_EXYNOS)
+	return -EINVAL;
+#else
+	return cnss_get_wlan_tsf_gpio(dev);
+#endif
+}
+#else
+int pld_pcie_get_tsf_gpio(struct device *dev)
+{
+	return -EINVAL;
+}
+#endif
+
 int pld_pcie_get_fw_files_for_target(struct device *dev,
 				     struct pld_fw_files *pfw_files,
 				     u32 target_type, u32 target_version)
@@ -1010,6 +1028,17 @@ void pld_pcie_device_self_recovery(struct device *dev,
 	}
 	cnss_self_recovery(dev, cnss_reason);
 }
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0))
+int pld_pcie_set_host_param(struct device *dev, const char *chip_name)
+{
+	struct cnss_wlan_host_param param;
+
+	param.chip_name = chip_name;
+
+	return cnss_set_host_param(dev, &param);
+}
+#endif
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
 int pld_pcie_set_wfc_mode(struct device *dev,

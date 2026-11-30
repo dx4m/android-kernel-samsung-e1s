@@ -173,7 +173,7 @@ static QDF_STATUS p2p_vdev_check_valid(struct tx_action_context *tx_ctx)
 	if ((mode == QDF_STA_MODE &&
 	     tx_ctx->frame_info.sub_type == P2P_MGMT_PROBE_RSP &&
 	     (!(tx_ctx->opmode == QDF_P2P_DEVICE_MODE &&
-	      ucfg_p2p_is_sta_vdev_usage_allowed_for_p2p_dev(psoc)))) ||
+	      p2p_is_sta_vdev_usage_allowed_for_p2p_dev(psoc)))) ||
 	    ((mode == QDF_SAP_MODE || mode == QDF_P2P_GO_MODE) &&
 	     ((tx_ctx->frame_info.sub_type == P2P_MGMT_PROBE_RSP) ||
 	     (tx_ctx->frame_info.sub_type == P2P_MGMT_DISASSOC) ||
@@ -1948,7 +1948,7 @@ static QDF_STATUS p2p_execute_tx_action_frame(
 			p2p_move_tx_context_to_ack_queue(tx_ctx);
 		}
 	} else {
-		p2p_err("failed to tx mgmt frame");
+		p2p_err_rl("failed to tx mgmt frame");
 		qdf_nbuf_free(packet);
 	}
 
@@ -3156,7 +3156,7 @@ void p2p_rand_mac_tx(struct wlan_objmgr_pdev *pdev,
 	 */
 	is_vdev_up = QDF_IS_STATUS_SUCCESS(wlan_vdev_is_up(vdev));
 	is_p2p_dev_frame = (tx_action->opmode == QDF_P2P_DEVICE_MODE &&
-		 ucfg_p2p_is_sta_vdev_usage_allowed_for_p2p_dev(soc));
+		 p2p_is_sta_vdev_usage_allowed_for_p2p_dev(soc));
 	if ((!tx_action->no_ack || is_p2p_dev_frame) && tx_action->chan_freq &&
 	    tx_action->buf_len > MIN_MAC_HEADER_LEN &&
 	    p2p_is_vdev_support_rand_mac_by_id(soc, tx_action->vdev_id) &&
@@ -3302,7 +3302,7 @@ QDF_STATUS p2p_process_mgmt_tx(struct tx_action_context *tx_ctx)
 		}
 		status = p2p_execute_tx_action_frame(tx_ctx);
 		if (status != QDF_STATUS_SUCCESS) {
-			p2p_err("execute tx fail");
+			p2p_err_rl("execute tx fail");
 			goto fail;
 		} else
 			return QDF_STATUS_SUCCESS;

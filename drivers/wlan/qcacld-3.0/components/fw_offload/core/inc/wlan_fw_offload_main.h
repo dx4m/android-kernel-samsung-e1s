@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012 - 2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -69,7 +69,10 @@ enum wlan_fwol_southbound_event {
  * struct wlan_fwol_coex_config - BTC config items
  * @btc_mode: Config BTC mode
  * @antenna_isolation: Antenna isolation
- * @max_tx_power_for_btc: Max wlan tx power in co-ex scenario
+ * @max_tx_power_for_btc: Max wlan tx power for both WLAN and BT in
+ *                        co-ex scenario.
+ *                        byte0 - WLAN Max Tx power. Min: 0, Max: 0x64
+ *                        byte1 -  BT  Max Tx power. Min: 0, Max: 0x64
  * @wlan_low_rssi_threshold: Wlan low rssi threshold for BTC mode switching
  * @bt_low_rssi_threshold: BT low rssi threshold for BTC mode switching
  * @bt_interference_low_ll: Lower limit of low level BT interference
@@ -91,7 +94,7 @@ enum wlan_fwol_southbound_event {
 struct wlan_fwol_coex_config {
 	uint8_t btc_mode;
 	uint8_t antenna_isolation;
-	uint8_t max_tx_power_for_btc;
+	uint16_t max_tx_power_for_btc;
 	int16_t wlan_low_rssi_threshold;
 	int16_t bt_low_rssi_threshold;
 	int16_t bt_interference_low_ll;
@@ -144,6 +147,22 @@ struct wlan_fwol_thermal_temp {
 	uint8_t therm_stats_offset;
 #endif
 };
+
+#ifdef WLAN_DDR_BW_MITIGATION
+/**
+ * struct wlan_fwol_bwm_params - BW mitigation related config items
+ * @bw_mitigation_enable: To control bw mitigation feature
+ * @throttle_dutycycle_level: Array of throttle duty cycle levels
+ * @bw_sampling_time: sampling time for bw mitigation in ms
+ * @priority_bwm: priority of the bw mitigation to consider by fw
+ */
+struct wlan_fwol_bwm_params {
+	bool bw_mitigation_enable;
+	uint32_t throttle_dutycycle_level[FWOL_THERMAL_THROTTLE_LEVEL_MAX];
+	uint16_t bw_sampling_time;
+	uint8_t priority_bwm;
+};
+#endif
 
 /**
  * struct wlan_fwol_ie_allowlist - Probe request IE allowlist config items
@@ -218,6 +237,7 @@ struct wlan_fwol_tsf_accuracy_configs {
  * struct wlan_fwol_cfg - fwol config items
  * @coex_config: coex config items
  * @thermal_temp_cfg: Thermal temperature related config items
+ * @bwm_params_cfg: BW mitigation related config items
  * @ie_allowlist_cfg: IE Allowlist related config items
  * @neighbor_report_cfg: 11K neighbor report config
  * @ani_enabled: ANI enable/disable
@@ -242,11 +262,11 @@ struct wlan_fwol_tsf_accuracy_configs {
  * @sap_xlna_bypass: bypass SAP xLNA
  * @is_rate_limit_enabled: Enable/disable RA rate limited
  * @tsf_gpio_pin: TSF GPIO Pin config
- * @tsf_irq_host_gpio_pin: TSF GPIO Pin config
- * @tsf_sync_host_gpio_pin: TSF Sync GPIO Pin config
  * @tsf_ptp_options: TSF Plus feature options config
  * @tsf_sync_enable: TSF sync feature enable/disable
  * @tsf_accuracy_configs: TSF Accuracy feature config parameters
+ * @tsf_irq_host_gpio_pin: TSF GPIO Pin config
+ * @tsf_sync_host_gpio_pin: TSF Sync GPIO Pin config
  * @sae_enable: SAE feature enable config
  * @gcmp_enable: GCMP feature enable config
  * @enable_tx_sch_delay: Enable TX SCH delay value config
@@ -263,6 +283,9 @@ struct wlan_fwol_cfg {
 	/* Add CFG and INI items here */
 	struct wlan_fwol_coex_config coex_config;
 	struct wlan_fwol_thermal_temp thermal_temp_cfg;
+#ifdef WLAN_DDR_BW_MITIGATION
+	struct wlan_fwol_bwm_params bwm_params_cfg;
+#endif
 	struct wlan_fwol_ie_allowlist ie_allowlist_cfg;
 	struct wlan_fwol_neighbor_report_cfg neighbor_report_cfg;
 	bool ani_enabled;
@@ -288,9 +311,8 @@ struct wlan_fwol_cfg {
 #ifdef FEATURE_WLAN_RA_FILTERING
 	bool is_rate_limit_enabled;
 #endif
-#ifdef WLAN_FEATURE_TSF
-	uint32_t tsf_gpio_pin;
 #ifdef WLAN_FEATURE_TSF_PLUS
+	uint32_t tsf_gpio_pin;
 	uint32_t tsf_ptp_options;
 	bool tsf_sync_enable;
 #ifdef WLAN_FEATURE_TSF_ACCURACY
@@ -301,7 +323,6 @@ struct wlan_fwol_cfg {
 #endif
 #ifdef WLAN_FEATURE_TSF_PLUS_EXT_GPIO_SYNC
 	uint32_t tsf_sync_host_gpio_pin;
-#endif
 #endif
 #endif
 #ifdef WLAN_FEATURE_SAE

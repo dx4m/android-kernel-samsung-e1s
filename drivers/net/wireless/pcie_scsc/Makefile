@@ -134,6 +134,11 @@ ifeq ($(CONFIG_SCSC_WLAN_TRACEPOINT_DEBUG),y)
 scsc_wlan-$(CONFIG_SCSC_WLAN) += slsi_tracepoint_debug.o
 endif
 
+ifeq ($(CONFIG_SCSC_WLAN_WONDERTAP),y)
+ccflags-y += -I$(srctree)/drivers/wlan/wonder/include
+scsc_wlan-$(CONFIG_SCSC_WLAN) += slsi_wondertap.o
+endif
+
 # ----------------------------------------------------------------------------
 # CPU Hotplug Monitor
 # ----------------------------------------------------------------------------

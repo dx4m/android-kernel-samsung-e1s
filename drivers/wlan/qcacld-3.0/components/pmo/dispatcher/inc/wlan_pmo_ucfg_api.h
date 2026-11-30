@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -63,6 +63,36 @@ QDF_STATUS ucfg_pmo_psoc_close(struct wlan_objmgr_psoc *psoc);
  * Return: APF instruction size
  */
 uint32_t ucfg_pmo_get_apf_instruction_size(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_pmo_store_apf_mode() - store the APF mode
+ * @psoc: pointer to psoc object
+ * @apf_mode: apf mode
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS ucfg_pmo_store_apf_mode(struct wlan_objmgr_psoc *psoc,
+				   uint32_t apf_mode);
+
+/**
+ * ucfg_pmo_set_apf_mode() - set the APF mode
+ * @psoc: pointer to psoc object
+ * @apf_mode: apf mode
+ * @vdev_id: vdev id
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS ucfg_pmo_set_apf_mode(struct wlan_objmgr_psoc *psoc,
+				 uint32_t apf_mode,
+				 uint32_t vdev_id);
+
+/**
+ * ucfg_pmo_get_apf_mode() - get the APF mode
+ * @psoc: pointer to psoc object
+ *
+ * Return: QDF_STATUS
+ */
+uint32_t ucfg_pmo_get_apf_mode(struct wlan_objmgr_psoc *psoc);
 
 /**
  * ucfg_pmo_get_num_wow_filters() - get the supported number of WoW filters
@@ -173,15 +203,6 @@ ucfg_pmo_set_igmp_offload_enabled(struct wlan_objmgr_psoc *psoc,
 void
 ucfg_pmo_set_arp_offload_enabled(struct wlan_objmgr_psoc *psoc,
 				 bool val);
-
-/**
- * ucfg_pmo_is_ssdp_enabled() - Get ssdp enable or not
- * @psoc: pointer to psoc object
- *
- * Return: enable/disable ssdp
- */
-bool
-ucfg_pmo_is_ssdp_enabled(struct wlan_objmgr_psoc *psoc);
 
 /**
  * ucfg_pmo_is_ns_offloaded() - Get ns offload support or not
@@ -541,15 +562,6 @@ QDF_STATUS ucfg_pmo_disable_hw_filter_in_fwr(struct wlan_objmgr_vdev *vdev);
 uint8_t ucfg_pmo_max_mc_addr_supported(struct wlan_objmgr_psoc *psoc);
 
 /**
- * ucfg_pmo_rate_limit_needed() -  check allow or not to set mc addr list
- * wmi cmd to fw based on pending cmds
- * @psoc: objmgr psoc
- *
- * Return: bool
- */
-bool ucfg_pmo_rate_limit_needed(struct wlan_objmgr_psoc *psoc);
-
-/**
  * ucfg_pmo_cache_mc_addr_list(): API to cache mc addr list in pmo vdev priv obj
  * @mc_list_config: list configuration
  *
@@ -591,6 +603,15 @@ ucfg_pmo_enhanced_mc_filter_disable(struct wlan_objmgr_vdev *vdev)
 {
 	return pmo_core_enhanced_mc_filter_disable(vdev);
 }
+
+/**
+ * ucfg_pmo_tgt_psoc_get_runtime_pm_in_progress() - get runtime status
+ * @psoc: objmgr psoc
+ *
+ * Return: true if runtime pm is in progress else false
+ */
+bool
+ucfg_pmo_tgt_psoc_get_runtime_pm_in_progress(struct wlan_objmgr_psoc *psoc);
 
 #ifdef FEATURE_WLAN_DYNAMIC_ARP_NS_OFFLOAD
 /**
@@ -1368,6 +1389,22 @@ bool ucfg_pmo_is_apf_enabled(struct wlan_objmgr_psoc *psoc);
  */
 bool ucfg_pmo_is_configure_apf_per_screen_state(
 					struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_pmo_get_apfv6_offload_bitmap() - to get APFv6 offload bitmap
+ * @psoc: objmgr psoc handle
+ *
+ * Return: Offload bitmap in APFv6 mode
+ */
+uint32_t ucfg_pmo_get_apfv6_offload_bitmap(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_pmo_is_apf_mode_enabled() - to get apf mode configuration
+ * @psoc: objmgr psoc handle
+ *
+ * Return: true if enabled in ini
+ */
+bool ucfg_pmo_is_apf_mode_enabled(struct wlan_objmgr_psoc *psoc);
 #else
 static inline bool ucfg_pmo_is_apf_enabled(struct wlan_objmgr_psoc *psoc)
 {
@@ -1376,6 +1413,17 @@ static inline bool ucfg_pmo_is_apf_enabled(struct wlan_objmgr_psoc *psoc)
 
 static inline bool ucfg_pmo_is_configure_apf_per_screen_state(
 					struct wlan_objmgr_psoc *psoc)
+{
+	return false;
+}
+
+static inline uint32_t ucfg_pmo_get_apfv6_offload_bitmap(
+					struct wlan_objmgr_psoc *psoc)
+{
+	return 0;
+}
+
+static inline bool ucfg_pmo_is_apf_mode_enabled(struct wlan_objmgr_psoc *psoc)
 {
 	return false;
 }
@@ -1541,6 +1589,27 @@ static inline uint32_t
 ucfg_pmo_get_apf_instruction_size(struct wlan_objmgr_psoc *psoc)
 {
 	return 0;
+}
+
+static inline uint32_t
+ucfg_pmo_get_apf_mode(struct wlan_objmgr_psoc *psoc)
+{
+	return 0;
+}
+
+static inline QDF_STATUS
+ucfg_pmo_set_apf_mode(struct wlan_objmgr_psoc *psoc,
+		      uint32_t apf_mode,
+		      uint32_t vdev_id)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS
+ucfg_pmo_store_apf_mode(struct wlan_objmgr_psoc *psoc,
+			uint32_t apf_mode)
+{
+	return QDF_STATUS_SUCCESS;
 }
 
 static inline uint8_t
@@ -1715,11 +1784,6 @@ ucfg_pmo_cache_mc_addr_list(
 		struct pmo_mc_addr_list_params *mc_list_config)
 {
 	return QDF_STATUS_SUCCESS;
-}
-
-bool ucfg_pmo_rate_limit_needed(struct wlan_objmgr_psoc *psoc)
-{
-	return false;
 }
 
 static inline QDF_STATUS
@@ -2112,11 +2176,6 @@ ucfg_pmo_get_auto_power_fail_mode(struct wlan_objmgr_psoc *psoc)
 }
 
 static inline bool ucfg_pmo_is_apf_enabled(struct wlan_objmgr_psoc *psoc)
-{
-	return false;
-}
-
-static inline bool ucfg_pmo_is_ssdp_enabled(struct wlan_objmgr_psoc *psoc)
 {
 	return false;
 }

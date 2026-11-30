@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -1848,6 +1848,7 @@ void csr_update_session_he_cap(struct mac_context *mac_ctx,
 	tDot11fIEhe_cap *he_cap;
 	struct wlan_objmgr_vdev *vdev;
 	struct mlme_legacy_priv *mlme_priv;
+	uint16_t sap_rx_mcs_map;
 
 	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(mac_ctx->psoc,
 						    session->vdev_id,
@@ -1869,11 +1870,21 @@ void csr_update_session_he_cap(struct mac_context *mac_ctx,
 	 * for STA
 	 */
 	persona = wlan_vdev_mlme_get_opmode(vdev);
+
+	if (persona == QDF_SAP_MODE) {
+		sap_rx_mcs_map =
+			wlan_mlme_get_sap_he_rx_mcs_map_160(mac_ctx->psoc);
+		sap_rx_mcs_map =
+			wlan_mlme_get_min_he_mcs_map(sap_rx_mcs_map,
+						     *((uint16_t *)he_cap->rx_he_mcs_map_160));
+		qdf_mem_copy(&he_cap->rx_he_mcs_map_160, &sap_rx_mcs_map,
+			     sizeof(sap_rx_mcs_map));
+	}
+
 	if (persona == QDF_SAP_MODE || persona == QDF_P2P_GO_MODE) {
 		he_cap->twt_request = false;
 		if (!he_cap->twt_responder)
 			he_cap->flex_twt_sched = false;
-
 	} else if (persona == QDF_STA_MODE || persona == QDF_P2P_CLIENT_MODE) {
 		he_cap->twt_responder = false;
 		if (!he_cap->twt_request)
@@ -2311,7 +2322,43 @@ QDF_STATUS csr_roam_call_callback(struct mac_context *mac, uint32_t vdev_id,
 	return status;
 }
 
-static bool csr_peer_mac_match_cmd(tSmeCmd *sme_cmd,
+static bool csr_peer_match_ser_peer(eSmeCommandType cmd, bool is_active,
+				    struct qdf_mac_addr *peer_macaddr,
+				    struct qdf_mac_addr *peer_mld_addr,
+				    struct qdf_mac_addr *s_peer_macaddr,
+				    struct qdf_mac_addr *s_peer_mld_addr)
+{
+	char mld_log_str[MAC_ADDR_DUMP_LEN * 3] = {0};
+
+	if (!qdf_is_macaddr_zero(peer_mld_addr))
+		qdf_scnprintf(mld_log_str, MAC_ADDR_DUMP_LEN,
+			      " mld: " QDF_MAC_ADDR_FMT " ser_mld " QDF_MAC_ADDR_FMT,
+			      QDF_MAC_ADDR_REF(peer_mld_addr->bytes),
+			      QDF_MAC_ADDR_REF(s_peer_mld_addr->bytes));
+
+	if (qdf_is_macaddr_equal(peer_macaddr, s_peer_macaddr) ||
+	    (!qdf_is_macaddr_zero(peer_mld_addr) &&
+	     qdf_is_macaddr_equal(peer_mld_addr, s_peer_mld_addr))) {
+		sme_debug("%s cmd %d found for peer " QDF_MAC_ADDR_FMT " ser_peer " QDF_MAC_ADDR_FMT "%s",
+			  is_active ? "Act" : "Pnd", cmd,
+			  QDF_MAC_ADDR_REF(peer_macaddr->bytes),
+			  QDF_MAC_ADDR_REF(s_peer_macaddr->bytes), mld_log_str);
+		return true;
+	}
+
+	/* Add info log to check if peer and mld of ser match and vice versa */
+	if ((!qdf_is_macaddr_zero(s_peer_mld_addr) &&
+	     qdf_is_macaddr_equal(peer_macaddr, s_peer_mld_addr)) ||
+	    (!qdf_is_macaddr_zero(peer_mld_addr) &&
+	     qdf_is_macaddr_equal(peer_mld_addr, s_peer_macaddr)))
+		sme_info("cmd %d MLD and peer MAC matching!!!, peer " QDF_MAC_ADDR_FMT " ser_peer " QDF_MAC_ADDR_FMT "%s",
+			 cmd, QDF_MAC_ADDR_REF(peer_macaddr->bytes),
+			 QDF_MAC_ADDR_REF(s_peer_macaddr->bytes), mld_log_str);
+
+	return false;
+}
+
+static bool csr_peer_mac_match_cmd(tSmeCmd *sme_cmd, bool is_active,
 				   struct qdf_mac_addr *peer_macaddr,
 				   struct qdf_mac_addr *peer_mld_addr,
 				   uint8_t vdev_id)
@@ -2319,12 +2366,10 @@ static bool csr_peer_mac_match_cmd(tSmeCmd *sme_cmd,
 	if (sme_cmd->command == eSmeCommandRoam &&
 	    (sme_cmd->u.roamCmd.roamReason == eCsrForcedDisassocSta ||
 	     sme_cmd->u.roamCmd.roamReason == eCsrForcedDeauthSta) &&
-	     (qdf_is_macaddr_equal(
-			peer_macaddr,
-			(struct qdf_mac_addr *)sme_cmd->u.roamCmd.peerMac) ||
-	      (!qdf_is_macaddr_zero(peer_mld_addr) &&
-	       qdf_is_macaddr_equal(peer_mld_addr,
-				    &sme_cmd->u.roamCmd.peer_mld_addr))))
+	     csr_peer_match_ser_peer(sme_cmd->command, is_active,
+		peer_macaddr, peer_mld_addr,
+		(struct qdf_mac_addr *)sme_cmd->u.roamCmd.peerMac,
+		&sme_cmd->u.roamCmd.peer_mld_addr))
 		return true;
 
 	if (sme_cmd->command == eSmeCommandWmStatusChange) {
@@ -2332,23 +2377,17 @@ static bool csr_peer_mac_match_cmd(tSmeCmd *sme_cmd,
 
 		wms_cmd = &sme_cmd->u.wmStatusChangeCmd;
 		if (wms_cmd->Type == eCsrDisassociated &&
-		    (qdf_is_macaddr_equal(
-				peer_macaddr,
-				&wms_cmd->u.DisassocIndMsg.peer_macaddr) ||
-		     (!qdf_is_macaddr_zero(peer_mld_addr) &&
-		      qdf_is_macaddr_equal(
-				peer_mld_addr,
-				&wms_cmd->u.DisassocIndMsg.peer_mld_addr))))
+		    csr_peer_match_ser_peer(sme_cmd->command, is_active,
+			peer_macaddr, peer_mld_addr,
+			&wms_cmd->u.DisassocIndMsg.peer_macaddr,
+			&wms_cmd->u.DisassocIndMsg.peer_mld_addr))
 			return true;
 
 		if (wms_cmd->Type == eCsrDeauthenticated &&
-		    (qdf_is_macaddr_equal(
-				peer_macaddr,
-				&wms_cmd->u.DeauthIndMsg.peer_macaddr) ||
-		     (!qdf_is_macaddr_zero(peer_mld_addr) &&
-		      qdf_is_macaddr_equal(
-				peer_mld_addr,
-				&wms_cmd->u.DeauthIndMsg.peer_mld_addr))))
+		    csr_peer_match_ser_peer(sme_cmd->command, is_active,
+			peer_macaddr, peer_mld_addr,
+			&wms_cmd->u.DeauthIndMsg.peer_macaddr,
+			&wms_cmd->u.DeauthIndMsg.peer_mld_addr))
 			return true;
 	}
 
@@ -2368,7 +2407,7 @@ csr_is_deauth_disassoc_in_pending_q(struct mac_context *mac_ctx,
 	while (entry) {
 		sme_cmd = GET_BASE_ADDR(entry, tSmeCmd, Link);
 		if ((sme_cmd->vdev_id == vdev_id) &&
-		    csr_peer_mac_match_cmd(sme_cmd, peer_macaddr,
+		    csr_peer_mac_match_cmd(sme_cmd, false, peer_macaddr,
 					   peer_mld_addr, vdev_id))
 			return true;
 		entry = csr_nonscan_pending_ll_next(mac_ctx, entry,
@@ -2389,14 +2428,14 @@ csr_is_deauth_disassoc_in_active_q(struct mac_context *mac_ctx,
 	sme_cmd = wlan_serialization_get_active_cmd(mac_ctx->psoc, vdev_id,
 						WLAN_SER_CMD_FORCE_DEAUTH_STA);
 
-	if (sme_cmd && csr_peer_mac_match_cmd(sme_cmd, peer_macaddr,
+	if (sme_cmd && csr_peer_mac_match_cmd(sme_cmd, true, peer_macaddr,
 					      peer_mld_addr, vdev_id))
 		return true;
 
 	sme_cmd = wlan_serialization_get_active_cmd(mac_ctx->psoc, vdev_id,
 					WLAN_SER_CMD_FORCE_DISASSOC_STA);
 
-	if (sme_cmd && csr_peer_mac_match_cmd(sme_cmd, peer_macaddr,
+	if (sme_cmd && csr_peer_mac_match_cmd(sme_cmd, true, peer_macaddr,
 					      peer_mld_addr, vdev_id))
 		return true;
 
@@ -2406,7 +2445,7 @@ csr_is_deauth_disassoc_in_active_q(struct mac_context *mac_ctx,
 	 */
 	sme_cmd = wlan_serialization_get_active_cmd(mac_ctx->psoc, vdev_id,
 						WLAN_SER_CMD_WM_STATUS_CHANGE);
-	if (sme_cmd && csr_peer_mac_match_cmd(sme_cmd, peer_macaddr,
+	if (sme_cmd && csr_peer_mac_match_cmd(sme_cmd, true, peer_macaddr,
 					      peer_mld_addr, vdev_id))
 		return true;
 
@@ -2430,8 +2469,6 @@ csr_is_deauth_disassoc_already_active(struct mac_context *mac_ctx,
 				      struct qdf_mac_addr *peer_macaddr,
 				      struct qdf_mac_addr *peer_mld_addr)
 {
-	char mld_log_str[MAC_ADDR_DUMP_LEN] = {0};
-
 	bool ret = csr_is_deauth_disassoc_in_pending_q(
 					mac_ctx, vdev_id, peer_macaddr,
 					peer_mld_addr);
@@ -2443,15 +2480,6 @@ csr_is_deauth_disassoc_already_active(struct mac_context *mac_ctx,
 		ret = csr_is_deauth_disassoc_in_active_q(
 					mac_ctx, vdev_id,
 					peer_macaddr, peer_mld_addr);
-
-	if (ret) {
-		if (!qdf_is_macaddr_zero((struct qdf_mac_addr *)&peer_mld_addr))
-			qdf_scnprintf(mld_log_str, MAC_ADDR_DUMP_LEN,
-				      " mld: " QDF_MAC_ADDR_FMT,
-				      QDF_MAC_ADDR_REF(peer_mld_addr->bytes));
-		sme_debug("Deauth/Disassoc already in progress for " QDF_MAC_ADDR_FMT "%s",
-			  QDF_MAC_ADDR_REF(peer_macaddr->bytes), mld_log_str);
-	}
 
 	return ret;
 }
@@ -2484,10 +2512,12 @@ csr_is_deauth_disassoc_cmd_active(struct mac_context *mac_ctx,
 		return true;
 
 	if (peer_mac && peer_mld_mac) {
-		if (!qdf_is_macaddr_equal(&macaddr, &peer_mac_info.peer_mac))
-			sme_debug("Vdev %d, given mac " QDF_MAC_ADDR_FMT " found peer mac " QDF_MAC_ADDR_FMT,
-				  vdev_id, QDF_MAC_ADDR_REF(macaddr.bytes),
-				  QDF_MAC_ADDR_REF(peer_mac_info.peer_mac.bytes));
+		if (!qdf_is_macaddr_zero(&peer_mac_info.peer_mac) &&
+		    !qdf_is_macaddr_equal(&macaddr, &peer_mac_info.peer_mac))
+			sme_info("Vdev %d, given mac " QDF_MAC_ADDR_FMT " found: peer mac " QDF_MAC_ADDR_FMT " mld " QDF_MAC_ADDR_FMT,
+				 vdev_id, QDF_MAC_ADDR_REF(macaddr.bytes),
+				 QDF_MAC_ADDR_REF(peer_mac_info.peer_mac.bytes),
+				 QDF_MAC_ADDR_REF(peer_mac_info.peer_mld.bytes));
 		qdf_copy_macaddr(peer_mac, &peer_mac_info.peer_mac);
 		qdf_copy_macaddr(peer_mld_mac, &peer_mac_info.peer_mld);
 	}
@@ -2510,6 +2540,13 @@ csr_roam_issue_discon_sta_roam_cmd(struct mac_context *mac,
 					      del_sta_params->peerMacAddr,
 					      &peer_mac, &peer_mld_mac))
 		return status;
+
+	if (qdf_is_macaddr_zero(&peer_mac)) {
+		sme_debug("Vdev %d reason %d " QDF_MAC_ADDR_FMT " fails to find peer, already disconnected!!",
+			  vdev_id, discon_reason,
+			  QDF_MAC_ADDR_REF(del_sta_params->peerMacAddr.bytes));
+		return QDF_STATUS_E_ALREADY;
+	}
 
 	cmd = csr_get_command_buffer(mac);
 	if (!cmd) {
@@ -3379,6 +3416,10 @@ void csr_roam_joined_state_msg_processor(struct mac_context *mac, void *msg_buf)
 				pUpperLayerAssocCnf->reassocReq;
 			roam_info->is_fils_connection =
 				pUpperLayerAssocCnf->is_fils_connection;
+			roam_info->vht_mcs_10_11_supp =
+				pUpperLayerAssocCnf->vht_mcs_10_11_supp;
+			roam_info->he_mcs_12_13_map =
+				pUpperLayerAssocCnf->he_mcs_12_13_map;
 			status = csr_roam_call_callback(mac, sessionId,
 						       roam_info,
 						       eCSR_ROAM_INFRA_IND,
@@ -3538,6 +3579,7 @@ csr_roam_chk_lnk_set_ctx_rsp(struct mac_context *mac_ctx, tSirSmeRsp *msg_ptr)
 	eCsrRoamResult result = eCSR_ROAM_RESULT_NONE;
 	struct set_context_rsp *pRsp = (struct set_context_rsp *)msg_ptr;
 	struct qdf_mac_addr connected_bssid;
+	bool is_roam = false;
 
 	if (!pRsp) {
 		sme_err("set key response is NULL");
@@ -3566,6 +3608,10 @@ csr_roam_chk_lnk_set_ctx_rsp(struct mac_context *mac_ctx, tSirSmeRsp *msg_ptr)
 		  mac_ctx->obss_scan_offload, chan_freq,
 		  wlan_get_opmode_from_vdev_id(mac_ctx->pdev, sessionId));
 
+	if (MLME_IS_ROAMING_IN_PROG(mac_ctx->psoc, sessionId) ||
+	    MLME_IS_ROAM_SYNCH_IN_PROGRESS(mac_ctx->psoc, sessionId))
+		is_roam = true;
+
 	if (CSR_IS_WAIT_FOR_KEY(mac_ctx, sessionId)) {
 		/* We are done with authentication, whethere succeed or not */
 		csr_roam_substate_change(mac_ctx, eCSR_ROAM_SUBSTATE_NONE,
@@ -3576,6 +3622,15 @@ csr_roam_chk_lnk_set_ctx_rsp(struct mac_context *mac_ctx, tSirSmeRsp *msg_ptr)
 			qdf_mem_free(roam_info);
 			return;
 		}
+		policy_mgr_trigger_roam_for_sta_sap_mcc_non_dbs(mac_ctx->psoc);
+		/*
+		 * Keys are now installed, safe to trigger SAP restart
+		 * This handles the deferred SAP restart for
+		 * ROAM_AUTH_STATUS_CONNECTED case
+		 */
+		policy_mgr_trigger_deferred_sap_restart(mac_ctx->psoc,
+							sessionId,
+							is_roam);
 	}
 	if (eSIR_SME_SUCCESS == pRsp->status_code) {
 		qdf_copy_macaddr(&roam_info->peerMac, &pRsp->peer_macaddr);
@@ -3821,6 +3876,9 @@ static enum csr_akm_type csr_translate_akm_type(enum ani_akm_type akm_type)
 	case ANI_AKM_TYPE_OSEN:
 		csr_akm_type = eCSR_AUTH_TYPE_OSEN;
 		break;
+	case ANI_AKM_TYPE_SAE_EXT_KEY:
+		csr_akm_type = eCSR_AUTH_TYPE_SAE_EXT_KEY;
+		break;
 	default:
 		csr_akm_type = eCSR_AUTH_TYPE_UNKNOWN;
 	}
@@ -3916,6 +3974,8 @@ csr_send_assoc_ind_to_upper_layer_cnf_msg(struct mac_context *mac,
 		}
 	}
 	cnf->is_fils_connection = ind->is_fils_connection;
+	cnf->vht_mcs_10_11_supp = ind->vht_mcs_10_11_supp;
+	cnf->he_mcs_12_13_map = ind->he_mcs_12_13_map;
 	msg.type = eWNI_SME_UPPER_LAYER_ASSOC_CNF;
 	msg.bodyptr = cnf;
 	sys_process_mmh_msg(mac, &msg);
@@ -4307,10 +4367,35 @@ csr_roam_chk_lnk_swt_ch_ind(struct mac_context *mac_ctx, tSirSmeRsp *msg_ptr)
 	qdf_mem_free(roam_info);
 }
 
+static
+void csr_rel_wm_status_cng_cmd(struct mac_context *mac_ctx, uint8_t vdev_id,
+			       struct qdf_mac_addr *peer_macaddr,
+			       uint16_t rsp_msg_type)
+{
+	tSmeCmd *sme_cmd;
+	struct qdf_mac_addr peer_mld_addr = QDF_MAC_ADDR_ZERO_INIT;
+
+	sme_cmd = wlan_serialization_get_active_cmd(mac_ctx->psoc, vdev_id,
+						WLAN_SER_CMD_WM_STATUS_CHANGE);
+	if (!sme_cmd || !csr_peer_mac_match_cmd(sme_cmd, true, peer_macaddr,
+						&peer_mld_addr, vdev_id)) {
+		sme_info("Vdev %d, rsp %s(%d) for peer " QDF_MAC_ADDR_FMT " , cmd not found",
+			 vdev_id, mac_trace_get_sme_msg_string(rsp_msg_type),
+			 rsp_msg_type, QDF_MAC_ADDR_REF(peer_macaddr->bytes));
+		return;
+	}
+	/*
+	 * Release WM status change command if it is active. We can receive,
+	 * Deauth/Deassoc resp instead of DISCONNECT_DONE in case LIM trigger
+	 * is changed.
+	 */
+	csr_roam_wm_status_change_complete(mac_ctx, vdev_id);
+}
+
 static void
 csr_roam_chk_lnk_deauth_rsp(struct mac_context *mac_ctx, tSirSmeRsp *msg_ptr)
 {
-	uint32_t sessionId = WLAN_UMAC_VDEV_ID_MAX;
+	uint8_t vdev_id;
 	QDF_STATUS status;
 	struct csr_roam_info *roam_info;
 	struct deauth_rsp *pDeauthRsp = (struct deauth_rsp *) msg_ptr;
@@ -4320,23 +4405,27 @@ csr_roam_chk_lnk_deauth_rsp(struct mac_context *mac_ctx, tSirSmeRsp *msg_ptr)
 	if (!roam_info)
 		return;
 
-	sessionId = pDeauthRsp->sessionId;
-	if (!CSR_IS_SESSION_VALID(mac_ctx, sessionId)) {
+	vdev_id = pDeauthRsp->sessionId;
+	if (!CSR_IS_SESSION_VALID(mac_ctx, vdev_id)) {
 		qdf_mem_free(roam_info);
 		return;
 	}
 	sme_debug("Vdev %d, peer " QDF_MAC_ADDR_FMT " status code %d",
-		  sessionId, QDF_MAC_ADDR_REF(pDeauthRsp->peer_macaddr.bytes),
+		  vdev_id, QDF_MAC_ADDR_REF(pDeauthRsp->peer_macaddr.bytes),
 		  pDeauthRsp->status_code);
-	opmode = wlan_get_opmode_from_vdev_id(mac_ctx->pdev, sessionId);
+	opmode = wlan_get_opmode_from_vdev_id(mac_ctx->pdev, vdev_id);
 	if (opmode == QDF_SAP_MODE || opmode == QDF_P2P_GO_MODE) {
 		qdf_copy_macaddr(&roam_info->peerMac,
 				 &pDeauthRsp->peer_macaddr);
 		roam_info->reasonCode = eCSR_ROAM_RESULT_FORCED;
 		roam_info->status_code = pDeauthRsp->status_code;
-		status = csr_roam_call_callback(mac_ctx, sessionId,
+		status = csr_roam_call_callback(mac_ctx, vdev_id,
 						roam_info, eCSR_ROAM_LOSTLINK,
 						eCSR_ROAM_RESULT_FORCED);
+		/* Check n remove CMD_WM_STATUS_CHANGE if active for the peer */
+		csr_rel_wm_status_cng_cmd(mac_ctx, vdev_id,
+					  &pDeauthRsp->peer_macaddr,
+					  pDeauthRsp->messageType);
 	}
 	qdf_mem_free(roam_info);
 }
@@ -4344,7 +4433,7 @@ csr_roam_chk_lnk_deauth_rsp(struct mac_context *mac_ctx, tSirSmeRsp *msg_ptr)
 static void
 csr_roam_chk_lnk_disassoc_rsp(struct mac_context *mac_ctx, tSirSmeRsp *msg_ptr)
 {
-	uint32_t sessionId = WLAN_UMAC_VDEV_ID_MAX;
+	uint8_t vdev_id;
 	QDF_STATUS status;
 	struct csr_roam_info *roam_info;
 	enum QDF_OPMODE opmode;
@@ -4357,24 +4446,28 @@ csr_roam_chk_lnk_disassoc_rsp(struct mac_context *mac_ctx, tSirSmeRsp *msg_ptr)
 	roam_info = qdf_mem_malloc(sizeof(*roam_info));
 	if (!roam_info)
 		return;
-	sessionId = pDisassocRsp->sessionId;
-	if (!CSR_IS_SESSION_VALID(mac_ctx, sessionId)) {
+	vdev_id = pDisassocRsp->sessionId;
+	if (!CSR_IS_SESSION_VALID(mac_ctx, vdev_id)) {
 		qdf_mem_free(roam_info);
 		return;
 	}
 	sme_debug("Vdev %d, peer " QDF_MAC_ADDR_FMT " status code %d",
-		  sessionId, QDF_MAC_ADDR_REF(pDisassocRsp->peer_macaddr.bytes),
+		  vdev_id, QDF_MAC_ADDR_REF(pDisassocRsp->peer_macaddr.bytes),
 		  pDisassocRsp->status_code);
-	opmode = wlan_get_opmode_from_vdev_id(mac_ctx->pdev, sessionId);
+	opmode = wlan_get_opmode_from_vdev_id(mac_ctx->pdev, vdev_id);
 	if (opmode == QDF_SAP_MODE || opmode == QDF_P2P_GO_MODE) {
 		qdf_copy_macaddr(&roam_info->peerMac,
 				 &pDisassocRsp->peer_macaddr);
 		roam_info->reasonCode = eCSR_ROAM_RESULT_FORCED;
 		roam_info->status_code = pDisassocRsp->status_code;
-		status = csr_roam_call_callback(mac_ctx, sessionId,
+		status = csr_roam_call_callback(mac_ctx, vdev_id,
 						roam_info,
 						eCSR_ROAM_LOSTLINK,
 						eCSR_ROAM_RESULT_FORCED);
+		/* Check n remove CMD_WM_STATUS_CHANGE if active for the peer */
+		csr_rel_wm_status_cng_cmd(mac_ctx, vdev_id,
+					  &pDisassocRsp->peer_macaddr,
+					  pDisassocRsp->messageType);
 	}
 	qdf_mem_free(roam_info);
 }
@@ -4567,7 +4660,7 @@ void csr_roam_check_for_link_status_change(struct mac_context *mac,
 }
 
 void csr_roam_wm_status_change_complete(struct mac_context *mac,
-					uint8_t session_id)
+					uint8_t vdev_id)
 {
 	tListElem *pEntry;
 	tSmeCmd *pCommand;
@@ -4582,13 +4675,15 @@ void csr_roam_wm_status_change_complete(struct mac_context *mac,
 				    LL_ACCESS_LOCK)) {
 				csr_release_command(mac, pCommand);
 			} else {
-				sme_err("Failed to release command");
+				sme_err("vdev %d Failed to release command",
+					vdev_id);
 			}
 		} else {
-			sme_warn("CSR: LOST LINK command is not ACTIVE ...");
+			sme_err("vdev %d LOST LINK command is not ACTIVE ...",
+				vdev_id);
 		}
 	} else {
-		sme_warn("CSR: NO commands are ACTIVE ...");
+		sme_info("vdev %d NO commands are ACTIVE ...", vdev_id);
 	}
 }
 
@@ -5707,7 +5802,7 @@ cm_update_rsn_ocv_cap(int32_t *rsn_cap,
 			     offsetof(struct wlan_bcn_frame, ie));
 
 	status = wlan_get_crypto_params_from_rsn_ie(&crypto_params, ie_ptr,
-						    ie_len);
+						    ie_len, NULL);
 	if (QDF_IS_STATUS_ERROR(status))
 		return;
 
@@ -5877,6 +5972,12 @@ QDF_STATUS cm_csr_handle_diconnect_req(struct wlan_objmgr_vdev *vdev,
 		return QDF_STATUS_E_INVAL;
 	}
 
+	if (cm_csr_is_ss_wait_for_key(vdev_id)) {
+		mlme_debug("Stop Wait for key timer");
+		cm_stop_wait_for_key_timer(mac_ctx->psoc, vdev_id);
+		cm_csr_set_ss_none(vdev_id);
+	}
+
 	cm_csr_set_joining(vdev_id);
 
 	/* Update the disconnect stats */
@@ -6013,7 +6114,6 @@ QDF_STATUS csr_send_chng_mcc_beacon_interval(struct mac_context *mac,
 {
 	struct wlan_change_bi *pMsg;
 	uint16_t len = 0;
-	QDF_STATUS status = QDF_STATUS_SUCCESS;
 	struct csr_roam_session *pSession = CSR_GET_SESSION(mac, sessionId);
 
 	if (!pSession) {
@@ -6033,27 +6133,23 @@ QDF_STATUS csr_send_chng_mcc_beacon_interval(struct mac_context *mac,
 	len = sizeof(*pMsg);
 	pMsg = qdf_mem_malloc(len);
 	if (!pMsg)
-		status = QDF_STATUS_E_NOMEM;
-	else
-		status = QDF_STATUS_SUCCESS;
-	if (QDF_IS_STATUS_SUCCESS(status)) {
-		pMsg->message_type = eWNI_SME_CHNG_MCC_BEACON_INTERVAL;
-		pMsg->length = len;
+		return QDF_STATUS_E_NOMEM;
 
-		wlan_mlme_get_mac_vdev_id(mac->pdev, sessionId,
-					  &pMsg->bssid);
-		sme_debug("CSR Attempting to change BI for Bssid= "
-			  QDF_MAC_ADDR_FMT,
-			  QDF_MAC_ADDR_REF(pMsg->bssid.bytes));
-		pMsg->session_id = sessionId;
-		sme_debug("session %d BeaconInterval %d",
+	pMsg->message_type = eWNI_SME_CHNG_MCC_BEACON_INTERVAL;
+	pMsg->length = len;
+
+	wlan_mlme_get_mac_vdev_id(mac->pdev, sessionId,
+			&pMsg->bssid);
+	sme_debug("CSR Attempting to change BI for Bssid= "
+			QDF_MAC_ADDR_FMT,
+			QDF_MAC_ADDR_REF(pMsg->bssid.bytes));
+	pMsg->session_id = sessionId;
+	sme_debug("session %d BeaconInterval %d",
 			sessionId,
 			mac->roam.roamSession[sessionId].bcn_int);
-		pMsg->beacon_interval =
-			mac->roam.roamSession[sessionId].bcn_int;
-		status = umac_send_mb_message_to_mac(pMsg);
-	}
-	return status;
+	pMsg->beacon_interval =
+		mac->roam.roamSession[sessionId].bcn_int;
+	return umac_send_mb_message_to_mac(pMsg);
 }
 
 #ifdef QCA_HT_2040_COEX
@@ -6296,14 +6392,12 @@ void csr_send_set_ie(uint8_t type, uint8_t sub_type,
 	struct send_extcap_ie *msg;
 	QDF_STATUS status;
 
-	sme_debug("send SET IE msg to PE");
-
 	if (!(type == WLAN_VDEV_MLME_TYPE_STA ||
 	      (type == WLAN_VDEV_MLME_TYPE_AP &&
-	      sub_type == WLAN_VDEV_MLME_SUBTYPE_P2P_DEVICE))) {
-		sme_debug("Failed to send set IE req for vdev_%d", vdev_id);
+	      sub_type == WLAN_VDEV_MLME_SUBTYPE_P2P_DEVICE)))
 		return;
-	}
+
+	sme_debug("vdev %d type %d sub_type %d", vdev_id, type, sub_type);
 
 	msg = qdf_mem_malloc(sizeof(*msg));
 	if (!msg)
@@ -7327,7 +7421,9 @@ QDF_STATUS csr_roam_send_chan_sw_ie_request(struct mac_context *mac_ctx,
 					    uint32_t target_chan_freq,
 					    uint8_t csa_ie_reqd,
 					    struct ch_params *ch_params,
-					    uint32_t new_cac_ms)
+					    uint32_t new_cac_ms,
+					    uint8_t beacon_cnt,
+					    uint8_t mode)
 {
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 	tSirDfsCsaIeRequest *msg;
@@ -7342,12 +7438,12 @@ QDF_STATUS csr_roam_send_chan_sw_ie_request(struct mac_context *mac_ctx,
 	msg->target_chan_freq = target_chan_freq;
 	msg->csaIeRequired = csa_ie_reqd;
 	msg->ch_switch_beacon_cnt =
-		 mac_ctx->sap.SapDfsInfo.sap_ch_switch_beacon_cnt;
+		 beacon_cnt;
 	if (mac_ctx->sap.one_time_csa_count) {
 		msg->ch_switch_beacon_cnt = mac_ctx->sap.one_time_csa_count;
 		mac_ctx->sap.one_time_csa_count = 0;
 	}
-	msg->ch_switch_mode = mac_ctx->sap.SapDfsInfo.sap_ch_switch_mode;
+	msg->ch_switch_mode = mode;
 	msg->dfs_ch_switch_disable =
 		mac_ctx->sap.SapDfsInfo.disable_dfs_ch_switch;
 	msg->new_chan_cac_ms = new_cac_ms;
@@ -8049,6 +8145,8 @@ QDF_STATUS csr_bss_start(struct mac_context *mac, uint32_t vdev_id,
 					&candidate);
 	bss_config->beaconInterval = candidate.beacon_interval;
 	session->bcn_int = candidate.beacon_interval;
+	bss_config->curr_conn_count =
+		policy_mgr_get_connection_count(mac->psoc);
 
 	cmd.cmd_id = start_bss_cfg->cmd_id;
 	csr_set_sap_ser_params(&cmd, WLAN_SER_CMD_VDEV_START_BSS);

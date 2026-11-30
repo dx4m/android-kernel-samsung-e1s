@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -1107,7 +1107,7 @@
  * gEnableNUDTracking - Will enable or disable NUD tracking within driver
  * @Min: 0
  * @Max: 3
- * @Default: 2
+ * @Default: 0
  *
  * This ini is used to specify the behaviour of the driver for NUD tracking.
  * If the ini value is:-
@@ -1129,7 +1129,7 @@
 		CFG_INI_UINT("gEnableNUDTracking", \
 		 0, \
 		 3, \
-		 2, \
+		 0, \
 		 CFG_VALUE_OR_DEFAULT, "Driver NUD tracking behaviour")
 
 #define CFG_DP_ENABLE_NUD_TRACKING_ALL \
@@ -1300,6 +1300,43 @@
 #define CFG_DP_FISA
 #endif
 
+#ifdef WLAN_HAPS_ENABLE
+#define WLAN_CFG_HAPS_CONFIG         (0)
+#define WLAN_CFG_HAPS_CONFIG_MIN     (0)
+#define WLAN_CFG_HAPS_CONFIG_MAX     (0xFFFFFFFF)
+
+/*
+ * <ini>
+ * dp_haps_config - Power save configuration for HAPS
+ *
+ * @min: 0x0
+ * @max: 0xffffffff
+ * @default: 0x0
+ *
+ * |31                         2|        1          |     0      |
+ * +----------------------------+-------------------+------------+
+ * |           RSVD             |       sync        |    E/D     |
+ * +----------------------------+-------------------+------------+
+ *
+ * bit 0    : Enable/Disable haps feature
+ * bit 1    : Sync and update qtime cnss timestamp
+ * bit 2-31 : Reserved for future usage
+ *
+ * </ini>
+ */
+#define CFG_HAPS_CONFIG \
+	CFG_INI_UINT("dp_haps_config", \
+		     WLAN_CFG_HAPS_CONFIG_MIN, \
+		     WLAN_CFG_HAPS_CONFIG_MAX, \
+		     WLAN_CFG_HAPS_CONFIG, \
+		     CFG_VALUE_OR_DEFAULT, \
+		     "HAPS flags for power save")
+
+#define CFG_DP_HAPS CFG(CFG_HAPS_CONFIG)
+#else
+#define CFG_DP_HAPS
+#endif
+
 /*TODO Flow control part to be moved to DP later*/
 
 #ifdef WLAN_FEATURE_DP_BUS_BANDWIDTH
@@ -1465,8 +1502,29 @@
 	CFG_INI_BOOL("dp_stc_enable", false, \
 		     "Enable/Disable DP Smart Traffic Classifier")
 
+/*
+ * <ini>
+ * dp_stc_rtpm_control - control RTPM when stc detects bursty traffic
+ * @Min: 0
+ * @Max: 1
+ * @Default: 0
+ *
+ * This ini is used to enable STC module to control RTPM suspend when
+ * bursty traffic types are detected.
+ *
+ * Supported Feature: STA (pre 802.11BE)
+ *
+ * Usage: Internal
+ *
+ * </ini>
+ */
+#define CFG_DP_STC_RTPM_CONTROL \
+	CFG_INI_BOOL("dp_stc_rtpm_control", true, \
+		     "Enable/Disable RTPM control by STC module")
+
 #define CFG_DP_STC \
-	CFG(CFG_DP_STC_ENABLE)
+	CFG(CFG_DP_STC_ENABLE) \
+	CFG(CFG_DP_STC_RTPM_CONTROL)
 #else
 #define CFG_DP_STC
 #endif
@@ -1614,6 +1672,7 @@
 	CFG_DP_DYNAMIC_RESOURCE_MGMT \
 	CFG(CFG_DP_IPA_DEBUG_ENABLE) \
 	CFG(CFG_DP_IRQ_AFFINITY_MASK) \
-	CFG(CFG_DP_RX_THREAD_AFFINITY_MASK)
+	CFG(CFG_DP_RX_THREAD_AFFINITY_MASK) \
+	CFG_DP_HAPS
 
 #endif /* WLAN_DP_CFG_H__ */

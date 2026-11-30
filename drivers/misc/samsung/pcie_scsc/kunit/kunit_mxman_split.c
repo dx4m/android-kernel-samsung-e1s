@@ -104,16 +104,16 @@ void kunit_mxman_failure_work(struct work_struct *work)
 	mxman_failure_work(work);
 }
 
-static int mxman_logring_register_observer(struct scsc_logring_mx_cb *mx_cb, char *name);
-int kunit_mxman_logring_register_observer(struct scsc_logring_mx_cb *mx_cb, char *name)
+static int mxman_logring_register_observer(struct scsc_logring_mx_cb *mx_cb, char *name, int subsystem);
+int kunit_mxman_logring_register_observer(struct scsc_logring_mx_cb *mx_cb, char *name, int subsystem)
 {
-	return mxman_logring_register_observer(mx_cb, name);
+	return mxman_logring_register_observer(mx_cb, name, subsystem);
 }
 
-static int mxman_logring_unregister_observer(struct scsc_logring_mx_cb *mx_cb, char *name);
-int kunit_mxman_logring_unregister_observer(struct scsc_logring_mx_cb *mx_cb, char *name)
+static int mxman_logring_unregister_observer(struct scsc_logring_mx_cb *mx_cb, char *name, int subsystem);
+int kunit_mxman_logring_unregister_observer(struct scsc_logring_mx_cb *mx_cb, char *name, int subsystem)
 {
-	return mxman_logring_unregister_observer(mx_cb, name);
+	return mxman_logring_unregister_observer(mx_cb, name, subsystem);
 }
 
 static int mxman_minimoredump_collect(struct scsc_log_collector_client *collect_client, size_t size);

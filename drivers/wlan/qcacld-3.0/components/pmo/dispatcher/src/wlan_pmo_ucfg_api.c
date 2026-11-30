@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -54,6 +54,33 @@ uint32_t ucfg_pmo_get_apf_instruction_size(struct wlan_objmgr_psoc *psoc)
 		return 0;
 
 	return pmo_get_apf_instruction_size(psoc);
+}
+
+uint32_t ucfg_pmo_get_apf_mode(struct wlan_objmgr_psoc *psoc)
+{
+	if (!psoc)
+		return 0;
+
+	return pmo_get_apf_mode(psoc);
+}
+
+QDF_STATUS ucfg_pmo_set_apf_mode(struct wlan_objmgr_psoc *psoc,
+				 uint32_t apf_mode,
+				 uint32_t vdev_id)
+{
+	if (!psoc)
+		return QDF_STATUS_E_INVAL;
+
+	return pmo_set_apf_mode(psoc, apf_mode, vdev_id);
+}
+
+QDF_STATUS ucfg_pmo_store_apf_mode(struct wlan_objmgr_psoc *psoc,
+				   uint32_t apf_mode)
+{
+	if (!psoc)
+		return QDF_STATUS_E_INVAL;
+
+	return pmo_store_apf_mode(psoc, apf_mode);
 }
 
 uint8_t ucfg_pmo_get_num_wow_filters(struct wlan_objmgr_psoc *psoc)
@@ -196,6 +223,12 @@ ucfg_pmo_disable_ns_offload_in_fwr(struct wlan_objmgr_vdev *vdev,
 }
 #endif /* WLAN_NS_OFFLOAD */
 
+bool
+ucfg_pmo_tgt_psoc_get_runtime_pm_in_progress(struct wlan_objmgr_psoc *psoc)
+{
+	return pmo_tgt_psoc_get_runtime_pm_inprogress(psoc);
+}
+
 #ifdef FEATURE_WLAN_DYNAMIC_ARP_NS_OFFLOAD
 QDF_STATUS
 ucfg_pmo_dynamic_arp_ns_offload_enable(struct wlan_objmgr_vdev *vdev)
@@ -252,11 +285,6 @@ ucfg_pmo_ns_addr_scope(uint32_t ipv6_scope)
 	}
 
 	return PMO_NS_ADDR_SCOPE_INVALID;
-}
-
-bool ucfg_pmo_rate_limit_needed(struct wlan_objmgr_psoc *psoc)
-{
-	return pmo_rate_limit_needed(psoc);
 }
 
 QDF_STATUS ucfg_pmo_cache_mc_addr_list(
@@ -728,15 +756,17 @@ bool ucfg_pmo_is_apf_enabled(struct wlan_objmgr_psoc *psoc)
 
 	return pmo_intersect_apf(pmo_psoc_ctx);
 }
-#endif
 
-bool
-ucfg_pmo_is_ssdp_enabled(struct wlan_objmgr_psoc *psoc)
+uint32_t ucfg_pmo_get_apfv6_offload_bitmap(struct wlan_objmgr_psoc *psoc)
 {
-	struct pmo_psoc_priv_obj *pmo_psoc_ctx = pmo_psoc_get_priv(psoc);
-
-	return pmo_psoc_ctx->psoc_cfg.ssdp;
+	return pmo_get_apfv6_offload_bitmap(psoc);
 }
+
+bool ucfg_pmo_is_apf_mode_enabled(struct wlan_objmgr_psoc *psoc)
+{
+	return pmo_is_apf_mode_enabled(psoc);
+}
+#endif
 
 #ifdef FEATURE_RUNTIME_PM
 uint32_t

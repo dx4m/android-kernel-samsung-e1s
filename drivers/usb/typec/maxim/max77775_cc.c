@@ -35,6 +35,7 @@
 #include <linux/usb/typec/common/pdic_core.h>
 #include <linux/usb/typec/common/pdic_notifier.h>
 #endif
+#include <linux/usb/typec/maxim/max77775-muic.h>
 #include <linux/usb/typec/maxim/max77775_usbc.h>
 #include <linux/usb/typec/maxim/max77775_alternate.h>
 #include <linux/battery/sec_battery_common.h>
@@ -758,6 +759,10 @@ static void max77775_ccstat_irq_handler(void *data, int irq)
 		break;
 	case cc_Debug_Accessory:
 		msg_maxim("ccstat : cc_Debug_Accessory");
+#if IS_ENABLED(CONFIG_SAMSUNG_PRODUCT_SHIP)
+		msg_maxim("ccstat : block Debug Accessory UART path in ship mode");
+		max77775_muic_set_com_open(usbc_data->muic_data);
+#endif
 		break;
 	case cc_Error:
 		msg_maxim("ccstat : cc_Error");

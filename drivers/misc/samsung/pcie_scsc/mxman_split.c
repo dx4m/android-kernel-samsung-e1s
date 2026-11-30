@@ -625,14 +625,14 @@ void mxman_destroy_sysfs_hdm_wpan_loader(void)
 #endif
 
 #if IS_ENABLED(CONFIG_SCSC_MXLOGGER)
-static int mxman_logring_register_observer(struct scsc_logring_mx_cb *mx_cb, char *name)
+static int mxman_logring_register_observer(struct scsc_logring_mx_cb *mx_cb, char *name, int subsystem)
 {
-	return mxlogger_register_global_observer(name);
+	return mxlogger_register_global_observer(name, subsystem);
 }
 
-static int mxman_logring_unregister_observer(struct scsc_logring_mx_cb *mx_cb, char *name)
+static int mxman_logring_unregister_observer(struct scsc_logring_mx_cb *mx_cb, char *name, int subsystem)
 {
-	return mxlogger_unregister_global_observer(name);
+	return mxlogger_unregister_global_observer(name, subsystem);
 }
 
 /* callbacks to mxman */

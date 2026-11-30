@@ -44,7 +44,8 @@ static struct exynos_sci_dbg_data *sci_dbg_data;
 
 #define HRTIMER_DURATION	10
 static u32 duration = HRTIMER_DURATION;
-static u32 buffer_cnt = 0;
+static u32 smc_buf_cnt = 0;
+static u32 sci_buf_cnt = 0;
 
 static u32 DebugSrc10 = 0x1C231C20;
 static u32 DebugSrc32 = 0x1F231F20;
@@ -129,17 +130,17 @@ static void sci_dump_data_save(void)
 	u32 remain_buff_size;
 	int i;
 
-	dump_data = (struct exynos_sci_dbg_dump_data *)(sci_dbg_data->dump_addr.v_addr + buffer_cnt);
+	dump_data = (struct exynos_sci_dbg_dump_data *)(sci_dbg_data->dump_addr.v_addr + sci_buf_cnt);
 	dump_data->index = sci_dbg_data->dump_data.index;
 	dump_data->time = sci_dbg_data->dump_data.time;
 	for (i = 0; i < 5; i++)
 		dump_data->count[i] = sci_dbg_data->dump_data.count[i];
 
-	buffer_cnt += dump_entry_size;
-	remain_buff_size = sci_dbg_data->dump_addr.buff_size - buffer_cnt;
+	sci_buf_cnt += dump_entry_size;
+	remain_buff_size = sci_dbg_data->dump_addr.buff_size - sci_buf_cnt;
 
 	if (remain_buff_size < dump_entry_size)
-		buffer_cnt = 0;
+		sci_buf_cnt = 0;
 }
 
 static enum hrtimer_restart count_monitor(struct hrtimer *hrtimer)
@@ -184,7 +185,7 @@ static int exynos_sci_dump_enable(struct exynos_sci_dbg_data *data,
 	if (enable) {
 		llc_ppc_en(enable);
 		data->dump_data.index = 0;
-		buffer_cnt = 0;
+		sci_buf_cnt = 0;
 		memset(data->dump_addr.v_addr, 0, data->dump_addr.buff_size);
 
 		/* PPC_DEBUG_SCI_EVENT_SEL */
@@ -224,20 +225,20 @@ static void smc_dump_data_save(void)
 	int i, j;
 
 	for (i = 0; i < 4; i++) {
-		dump_data = (struct exynos_smc_dump_data *)(sci_dbg_data->dump_addr.v_addr + buffer_cnt);
+		dump_data = (struct exynos_smc_dump_data *)(sci_dbg_data->dump_addr.v_addr + smc_buf_cnt);
 		dump_data->index = sci_dbg_data->smc_dump_data[i].index;
 		dump_data->smc_ch = sci_dbg_data->smc_dump_data[i].smc_ch;
 		dump_data->time = sci_dbg_data->smc_dump_data[i].time;
 		for (j = 0; j < SMC_MAX_CNT; j++)
 			dump_data->count[j] = sci_dbg_data->smc_dump_data[i].count[j];
 
-		buffer_cnt += (dump_entry_size / 4);
+		smc_buf_cnt += (dump_entry_size / 4);
 	}
 
-	remain_buff_size = sci_dbg_data->dump_addr.buff_size - buffer_cnt;
+	remain_buff_size = sci_dbg_data->dump_addr.buff_size - smc_buf_cnt;
 
 	if (remain_buff_size < dump_entry_size)
-		buffer_cnt = 0;
+		smc_buf_cnt = 0;
 }
 
 static enum hrtimer_restart smc_count_monitor(struct hrtimer *hrtimer)
@@ -299,7 +300,7 @@ static int exynos_smc_dump_enable(struct exynos_sci_dbg_data *data,
 	if (enable) {
 		for (i = 0; i < 4; i++)
 			data->smc_dump_data[i].index = 0;
-		buffer_cnt = 0;
+		smc_buf_cnt = 0;
 		memset(data->dump_addr.v_addr, 0, data->dump_addr.buff_size);
 
 		for (i = 0; i < 9; i++) {
@@ -388,6 +389,8 @@ static ssize_t sci_dump_enable_store(struct device *dev,
 	if (ret != 1)
 		return -EINVAL;
 
+	if (data->dump_enable == enable)
+		return -EINVAL;
 	ret = exynos_sci_dump_enable(data, enable);
 	if (ret) {
 		SCI_DBG_ERR("%s: Failed sci dump enable control\n", __func__);
@@ -796,6 +799,8 @@ static ssize_t smc_dump_enable_store(struct device *dev,
 	if (ret != 1)
 		return -EINVAL;
 
+	if (data->smc_dump_enable == enable)
+		return -EINVAL;
 	ret = exynos_smc_dump_enable(data, enable);
 	if (ret) {
 		SCI_DBG_ERR("%s: Failed sci dump enable control\n", __func__);
@@ -1241,12 +1246,22 @@ static ssize_t duration_store(struct device *dev,
 		const char *buf, size_t count)
 {
 	int ret;
+	unsigned int val;
 
-	ret = kstrtouint(buf, 0, &duration);
+	ret = sscanf(buf, "%u", &val);
 	if (ret != 1)
 		return -EINVAL;
 
+	if (val == 0) {
+	        SCI_DBG_ERR("%s: duration should be larger than 0.\n", __func__);
+	        return -EINVAL;
+	}
+
+	duration = val;
+
 	return count;
+
+
 }
 
 static ssize_t ppc_dump_show(struct file *file, char __user *user_buf,
@@ -1457,7 +1472,6 @@ static int exynos_sci_dbg_probe(struct platform_device *pdev)
 			data->dump_addr.p_size);
 	SCI_DBG_INFO("%s: p_addr = 0x%08X\n", __func__, data->dump_addr.p_addr);
 	SCI_DBG_INFO("%s: p_size = 0x%X\n", __func__, data->dump_addr.p_size);
-	SCI_DBG_INFO("%s: v_addr = 0x%08llX\n", __func__, (u64)data->dump_addr.v_addr);
 
 	data->dump_addr.buff_size = data->dump_addr.p_size;
 	dbg_snapshot_add_bl_item_info("log_ppc",

@@ -395,12 +395,6 @@ int vts_chk_dmic_clk_mode(struct device *dev)
 	else
 		data->syssel_rate = DMIC_IF_SYS_SEL_AUD;
 
-	if (data->vts_state == VTS_STATE_RECOG_STARTED) {
-		/* restart VTS to update mic and clock setting */
-		data->poll_event_type |= EVENT_RESTART|EVENT_READY;
-		wake_up(&data->poll_wait_queue);
-	}
-
 	if (data->vts_tri_state == VTS_TRI_STATE_COPY_START || data->vts_rec_state == VTS_REC_STATE_START) {
 		mutex_lock(&data->firmware_lock);
 		if (data->vts_tri_state == VTS_TRI_STATE_COPY_START) {
@@ -451,6 +445,11 @@ int vts_chk_dmic_clk_mode(struct device *dev)
 		}
 
 		mutex_unlock(&data->firmware_lock);
+	} else {
+		vts_dev_info(dev, "send re-start signal to STHAL\n");
+		/* restart VTS to update mic and clock setting */
+		data->poll_event_type |= EVENT_RESTART|EVENT_READY;
+		wake_up(&data->poll_wait_queue);
 	}
 
 	return ret;

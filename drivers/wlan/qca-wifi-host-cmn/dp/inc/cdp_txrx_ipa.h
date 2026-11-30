@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -774,6 +774,7 @@ cdp_ipa_tx_buf_smmu_unmapping(ol_txrx_soc_handle soc, uint8_t pdev_id,
  * cdp_ipa_rx_buf_smmu_pool_mapping() - Create SMMU mappings for Rx pool
  * @soc: data path soc handle
  * @pdev_id: pdev id
+ * @is_ipa_deinit: called from ipa deinit
  * @create: Map/unmap
  * @line: line number
  * @func: function name
@@ -784,7 +785,8 @@ cdp_ipa_tx_buf_smmu_unmapping(ol_txrx_soc_handle soc, uint8_t pdev_id,
  */
 static inline QDF_STATUS
 cdp_ipa_rx_buf_smmu_pool_mapping(ol_txrx_soc_handle soc, uint8_t pdev_id,
-				 bool create, const char *func, uint32_t line)
+				 bool is_ipa_deinit, bool create,
+				 const char *func, uint32_t line)
 {
 	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
 		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
@@ -794,7 +796,7 @@ cdp_ipa_rx_buf_smmu_pool_mapping(ol_txrx_soc_handle soc, uint8_t pdev_id,
 
 	if (soc->ops->ipa_ops->ipa_rx_buf_smmu_pool_mapping)
 		return soc->ops->ipa_ops->ipa_rx_buf_smmu_pool_mapping(soc,
-						pdev_id, create, func, line);
+				pdev_id, is_ipa_deinit, create, func, line);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -897,6 +899,25 @@ cdp_ipa_pcie_link_down(ol_txrx_soc_handle soc)
 
 	return QDF_STATUS_SUCCESS;
 }
+
+/**
+ * cdp_ipa_dump_ring_hp_tp() - dump hp-tp values of IPA and error ring
+ * @soc: data path soc handle
+ *
+ * Return:
+ */
+static inline void
+cdp_ipa_dump_ring_hp_tp(ol_txrx_soc_handle soc)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return;
+	}
+
+	if (soc->ops->ipa_ops->ipa_dump_ring_hp_tp)
+		soc->ops->ipa_ops->ipa_dump_ring_hp_tp(soc);
+}
 #endif
 
 /**
@@ -974,6 +995,25 @@ struct wifi_dp_tx_flt_setup {
 	struct addr_params flt_addr_params[TX_SUPER_RULE_SETUP_NUM];
 	qdf_spinlock_t flt_rem_lock;
 };
+
+#ifdef IPA_OPT_WIFI_DP
+static inline void
+cdp_ipa_print_opt_dp_log(ol_txrx_soc_handle soc,
+			 bool is_opt_dp_filter_active,
+			 struct wifi_dp_flt_setup *dp_flt_param)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		QDF_TRACE(QDF_MODULE_ID_DP, QDF_TRACE_LEVEL_FATAL,
+			  "%s invalid instance", __func__);
+		return;
+	}
+
+	if (soc->ops->ipa_ops->ipa_print_opt_dp_log)
+		return soc->ops->ipa_ops->ipa_print_opt_dp_log(soc,
+						is_opt_dp_filter_active,
+						dp_flt_param);
+}
+#endif
 
 static inline QDF_STATUS
 cdp_ipa_rx_cce_super_rule_setup(ol_txrx_soc_handle soc,
@@ -1157,6 +1197,28 @@ cdp_ipa_check_is_ring_ipa_rx(ol_txrx_soc_handle soc, uint8_t ring_id)
 
 	if (soc->ops->ipa_ops->ipa_is_ring_ipa_rx)
 		return soc->ops->ipa_ops->ipa_is_ring_ipa_rx(soc, ring_id);
+
+	return false;
+}
+
+/**
+ * cdp_ipa_is_completion_pending() - Check for pending packets in tx comp ring
+ *
+ * @soc: DP SOC handle
+ *
+ * Return: True if entries are pending in completion ring, false otherwise
+ *
+ */
+static inline bool
+cdp_ipa_is_completion_pending(ol_txrx_soc_handle soc)
+{
+	if (!soc || !soc->ops || !soc->ops->ipa_ops) {
+		dp_err("pointer null");
+		return false;
+	}
+
+	if (soc->ops->ipa_ops->ipa_is_completion_pending)
+		return soc->ops->ipa_ops->ipa_is_completion_pending(soc);
 
 	return false;
 }

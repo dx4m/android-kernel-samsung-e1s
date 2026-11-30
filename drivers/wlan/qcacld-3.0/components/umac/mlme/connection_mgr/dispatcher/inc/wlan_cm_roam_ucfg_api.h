@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -53,6 +53,27 @@ ucfg_user_space_enable_disable_rso(struct wlan_objmgr_pdev *pdev,
 void
 ucfg_clear_user_disabled_roaming(struct wlan_objmgr_psoc *psoc,
 				 uint8_t vdev_id);
+
+/**
+ * ucfg_set_roam_policy() - Set roam policy
+ * @psoc:  Pointer to psoc
+ * @vdev_id: vdev id
+ * @roam_policy: Roam policy. refer enum wlan_roam_policy
+ *
+ * Return: void
+ */
+void ucfg_set_roam_policy(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
+			  enum wlan_roam_policy roam_policy);
+
+/**
+ * ucfg_get_roam_policy() - Get roam policy
+ * @psoc: psoc object
+ * @vdev_id: vdev id
+ *
+ * Return: current roam policy
+ */
+enum wlan_roam_policy ucfg_get_roam_policy(struct wlan_objmgr_psoc *psoc,
+					   uint8_t vdev_id);
 
 /**
  * ucfg_is_rso_enabled() - Check if rso is enabled
@@ -548,6 +569,17 @@ ucfg_cm_roam_send_vendor_handoff_param_req(struct wlan_objmgr_psoc *psoc,
 					   void *vendor_handoff_context);
 
 /**
+ * ucfg_cm_roam_reset_vendor_handoff_req() - reset vendor handoff params
+ * command request
+ * @psoc: Pointer to psoc
+ * @vdev_id: vdev id
+ *
+ * Return: none
+ */
+void ucfg_cm_roam_reset_vendor_handoff_req(struct wlan_objmgr_psoc *psoc,
+					   uint8_t vdev_id);
+
+/**
  * ucfg_cm_roam_is_vendor_handoff_control_enable() - check whether vendor
  * handoff control feature is enable or not in driver
  * @psoc: psoc pointer
@@ -884,4 +916,20 @@ ucfg_cm_roaming_get_peer_mld_addr(struct wlan_objmgr_vdev *vdev)
 	return NULL;
 }
 #endif
+
+#ifdef WLAN_FEATURE_11BE_MLO
+/**
+ * ucfg_cm_delete_crypto_keys_for_all_links() - This API is wrapper for
+ * "cm_delete_crypto_keys_for_all_links" function
+ * @vdev: pointer to VDEV
+ *
+ * Return: none
+ */
+void ucfg_cm_delete_crypto_keys_for_all_links(struct wlan_objmgr_vdev *vdev);
+#else
+static inline
+void ucfg_cm_delete_crypto_keys_for_all_links(struct wlan_objmgr_vdev *vdev)
+{
+}
+#endif /* WLAN_FEATURE_11BE_MLO */
 #endif /* _WLAN_CM_ROAM_UCFG_API_H_ */

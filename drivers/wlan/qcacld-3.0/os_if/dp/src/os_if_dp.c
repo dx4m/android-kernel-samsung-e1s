@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -420,7 +420,7 @@ static void os_if_dp_nud_stats_info(struct wlan_objmgr_vdev *vdev)
 	}
 	dp_info("carrier state: %d", netif_carrier_ok(net_dev));
 
-	for (i = 0; i < NUM_TX_QUEUES; i++) {
+	for (i = 0; i < net_dev->num_tx_queues; i++) {
 		txq = netdev_get_tx_queue(net_dev, i);
 		dp_info("Queue: %d status: %d txq->trans_start: %lu",
 			i, netif_tx_queue_stopped(txq), txq->trans_start);
@@ -441,24 +441,24 @@ static int os_if_dp_nud_netevent_cb(struct notifier_block *nb,
 				    unsigned long event,
 				    void *data)
 {
-	struct neighbour *neighbor = data;
+	struct neighbour *neighbor;
 	struct osif_vdev_sync *vdev_sync;
-	const struct net_device *netdev = neighbor->dev;
+	struct net_device *netdev;
 	int errno;
 
-	errno = osif_vdev_sync_op_start(neighbor->dev, &vdev_sync);
+	if (event != NETEVENT_NEIGH_UPDATE)
+		return 0;
+
+	neighbor = data;
+	netdev = neighbor->dev;
+
+	errno = osif_vdev_sync_op_start(netdev, &vdev_sync);
 	if (errno)
 		return errno;
 
-	switch (event) {
-	case NETEVENT_NEIGH_UPDATE:
-		ucfg_dp_nud_event((struct qdf_mac_addr *)netdev->dev_addr,
-				  (struct qdf_mac_addr *)&neighbor->ha[0],
-				  nud_state_osif_to_dp(neighbor->nud_state));
-		break;
-	default:
-		break;
-	}
+	ucfg_dp_nud_event((struct qdf_mac_addr *)netdev->dev_addr,
+			  (struct qdf_mac_addr *)&neighbor->ha[0],
+			  nud_state_osif_to_dp(neighbor->nud_state));
 
 	osif_vdev_sync_op_stop(vdev_sync);
 

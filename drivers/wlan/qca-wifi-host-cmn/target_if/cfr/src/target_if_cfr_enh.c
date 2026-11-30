@@ -728,6 +728,11 @@ static int correlate_and_relay_enh(struct wlan_objmgr_pdev *pdev,
 
 	pcfr = wlan_objmgr_pdev_get_comp_private_obj(pdev,
 						     WLAN_UMAC_COMP_CFR);
+	if (!pcfr) {
+		cfr_err("pdev object for CFR is null");
+		status = STATUS_ERROR;
+		goto done;
+	}
 
 	psoc = wlan_pdev_get_psoc(pdev);
 	if (qdf_unlikely(!psoc)) {

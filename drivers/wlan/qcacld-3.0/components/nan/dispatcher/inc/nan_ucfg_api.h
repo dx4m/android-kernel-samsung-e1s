@@ -473,6 +473,7 @@ bool ucfg_nan_is_beamforming_supported(struct wlan_objmgr_psoc *psoc);
  * @psoc: pointer to psoc object
  * @data: Data to be sent to NAN discovery engine, which runs in firmware
  * @data_len: Length of the data
+ * @vdev_id: Vdev ID
  *
  * Send NAN disable request to firmware by setting the mandatory
  * params(disable_2g_discovery, disable_5g_discovery) along
@@ -481,7 +482,8 @@ bool ucfg_nan_is_beamforming_supported(struct wlan_objmgr_psoc *psoc);
  * Return: status of operation
  */
 QDF_STATUS ucfg_disable_nan_discovery(struct wlan_objmgr_psoc *psoc,
-				      uint8_t *data, uint32_t data_len);
+				      uint8_t *data, uint32_t data_len,
+				      uint8_t vdev_id);
 
 /**
  * ucfg_nan_disable_ndi() - Disable the NDI with given vdev_id
@@ -646,6 +648,28 @@ bool ucfg_nan_is_allowed(struct wlan_objmgr_psoc *psoc);
  */
 QDF_STATUS
 ucfg_nan_cache_disable_req_info(struct wlan_objmgr_psoc *psoc, uint8_t value);
+#ifdef NDP_TX_BW_FLOW_CTRL
+/**
+ * ucfg_nan_get_peer_ndi_addr_by_id() - Get peer ndi mac address using ndp
+ *  instance id
+ * @vdev: ndp vdev
+ * @ndp_instance_id: NDP instance identifier
+ * @peer_ndi_addr: peer NDI address to be filled
+ *
+ * Return: QDF status
+ */
+QDF_STATUS ucfg_nan_get_peer_ndi_addr_by_id(struct wlan_objmgr_vdev *vdev,
+					    uint32_t ndp_instance_id,
+					    struct qdf_mac_addr *peer_ndi_addr);
+#else
+static inline
+QDF_STATUS ucfg_nan_get_peer_ndi_addr_by_id(struct wlan_objmgr_vdev *vdev,
+					    uint32_t ndp_instance_id,
+					    struct qdf_mac_addr *peer_ndi_addr)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+#endif
 #else /* WLAN_FEATURE_NAN */
 
 static inline
@@ -715,7 +739,8 @@ bool ucfg_nan_is_sta_nan_ndi_4_port_allowed(struct wlan_objmgr_psoc *psoc)
 	return false;
 }
 
-static inline ucfg_nan_is_sta_sap_ndp_supported(struct wlan_objmgr_psoc *psoc)
+static inline
+bool ucfg_nan_is_sta_sap_ndp_supported(struct wlan_objmgr_psoc *psoc)
 {
 	return false;
 }
@@ -734,7 +759,8 @@ bool ucfg_nan_is_beamforming_supported(struct wlan_objmgr_psoc *psoc)
 
 static inline
 QDF_STATUS ucfg_disable_nan_discovery(struct wlan_objmgr_psoc *psoc,
-				      uint8_t *data, uint32_t data_len)
+				      uint8_t *data, uint32_t data_len,
+				      uint8_t vdev_id)
 {
 	return QDF_STATUS_SUCCESS;
 }
@@ -830,6 +856,14 @@ ucfg_nan_get_fw_addr(struct wlan_objmgr_psoc *psoc)
 static inline bool ucfg_nan_is_allowed(struct wlan_objmgr_psoc *psoc)
 {
 	return false;
+}
+
+static inline
+QDF_STATUS ucfg_nan_get_peer_ndi_addr_by_id(struct wlan_objmgr_vdev *vdev,
+					    uint32_t ndp_instance_id,
+					    struct qdf_mac_addr *peer_ndi_addr)
+{
+	return QDF_STATUS_E_NOSUPPORT;
 }
 
 static inline QDF_STATUS

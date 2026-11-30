@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -118,7 +118,9 @@ lim_process_updated_ies_in_probe_rsp(struct mac_context *mac_ctx,
 
 		limGetQosMode(session_entry, &qos_enabled);
 		limGetWmeMode(session_entry, &wme_enabled);
-		pe_debug("wmeEdcaPresent: %d wme_enabled: %d edcaPresent: %d, qos_enabled: %d edcaParams.qosInfo.count: %d schObject.gLimEdcaParamSetCount: %d",
+		pe_debug("Vdev_id: %d mac: "QDF_MAC_ADDR_FMT" wmeEdcaPresent: %d wme_enabled: %d edcaPresent: %d, qos_enabled: %d edcaParams.qosInfo.count: %d schObject.gLimEdcaParamSetCount: %d",
+			 session_entry->vdev_id,
+			 QDF_MAC_ADDR_REF(session_entry->bssId),
 			 probe_rsp->wmeEdcaPresent, wme_enabled,
 			 probe_rsp->edcaPresent, qos_enabled,
 			 probe_rsp->edcaParams.qosInfo.count,
@@ -180,10 +182,8 @@ void lim_process_gen_probe_rsp_frame(struct mac_context *mac_ctx,
 	}
 
 	probe_rsp = qdf_mem_malloc(sizeof(tSirProbeRespBeacon));
-	if (!probe_rsp) {
-		pe_err("Unable to allocate memory");
+	if (!probe_rsp)
 		return;
-	}
 
 	header = (struct wlan_frame_hdr *)(bcn_probe);
 	pe_debug("Generate Probe Resp for cu (len %d): " QDF_MAC_ADDR_FMT,
@@ -198,7 +198,7 @@ void lim_process_gen_probe_rsp_frame(struct mac_context *mac_ctx,
 	status = sir_convert_probe_frame2_struct(mac_ctx,
 						 bcn_probe, len, probe_rsp);
 	if (QDF_IS_STATUS_ERROR(status) || !probe_rsp->ssidPresent) {
-		pe_err("Parse error ProbeResponse, length=%d", len);
+		pe_debug("Parse error ProbeResponse, length=%d", len);
 		qdf_mem_free(probe_rsp);
 		return;
 	}
@@ -226,19 +226,19 @@ lim_update_mlo_mgr_prb_info(struct mac_context *mac_ctx,
 	      session_entry->lim_join_req->is_ml_probe_req_sent))
 		return QDF_STATUS_SUCCESS;
 
-	status = lim_add_bcn_probe(session_entry->vdev,
-				   probe_rsp_frm,
-				   probe_rsp_len,
-				   probe_rsp->chan_freq, rssi,
-				   snr,
+	status = lim_add_bcn_probe(mac_ctx->pdev, probe_rsp_frm, probe_rsp_len,
+				   false, probe_rsp->chan_freq, rssi, snr,
 				   tsf_delta);
 	if (QDF_IS_STATUS_ERROR(status))
 		pe_err("failed to add assoc link probe rsp %d freq %d", status,
 		       probe_rsp->chan_freq);
+	if (session_entry->curr_op_freq != probe_rsp->chan_freq)
+		pe_debug("probe_rsp->chan_freq %d curr_op_freq %d mismatching",
+			 probe_rsp->chan_freq, session_entry->curr_op_freq);
 
 	lim_update_mlo_mgr_info(mac_ctx, session_entry->vdev, mac_addr,
 				session_entry->lim_join_req->assoc_link_id,
-				probe_rsp->chan_freq);
+				session_entry->curr_op_freq);
 
 	link_info = mlo_mgr_get_ap_link_by_link_id(
 			session_entry->vdev->mlo_dev_ctx,
@@ -420,14 +420,19 @@ lim_process_probe_rsp_frame(struct mac_context *mac_ctx, uint8_t *rx_Packet_info
 					frame_len,
 					mac_ctx->lim.bss_rssi);
 
-	if (mlo_is_mld_sta(session_entry->vdev)) {
+	if (mlo_is_mld_sta(session_entry->vdev) &&
+	    wlan_cm_is_vdev_connected(session_entry->vdev)) {
 		cu_flag = false;
 		status = lim_get_bpcc_from_mlo_ie(probe_rsp, &bpcc);
-		if (QDF_IS_STATUS_SUCCESS(status))
+		if (QDF_IS_STATUS_SUCCESS(status)) {
+			uint8_t link_id =
+				wlan_vdev_get_link_id(session_entry->vdev);
+
 			cu_flag = lim_check_cu_happens(session_entry->vdev,
-						       bpcc);
+						       link_id, bpcc);
+		}
 		lim_process_cu_for_probe_rsp(mac_ctx, session_entry,
-					     body, frame_len);
+					     rx_Packet_info);
 	}
 
 	if (session_entry->limMlmState ==

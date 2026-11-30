@@ -9,7 +9,9 @@
 
 #include "dev.h"
 #include "mib.h"
-
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+#include "slsi_wondertap.h"
+#endif
 enum slsi_ac_index_wmm_pe {
 	AC_BE,
 	AC_BK,
@@ -828,5 +830,10 @@ int slsi_mlme_get_measure_ml_channel_condition(struct slsi_dev *sdev, struct net
 int slsi_get_mlo_link_count(struct net_device *dev);
 int slsi_mlme_ml_tid_mapping_request(struct slsi_dev *sdev, struct net_device *dev, u16 default_mapping,
 				     struct ttlm_element *ttlm_list, int num_links);
+#endif
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+int slsi_mlme_relay_start_request(struct slsi_dev *sdev, struct net_device *dev, struct vendor_hardware_ctx *ctx);
+int slsi_mlme_relay_set_channel_request(struct slsi_dev *sdev, struct net_device *dev, const struct wondertap_set_freq_params *params);
+int slsi_mlme_relay_set_tx_rate_request(struct slsi_dev *sdev, struct net_device *dev, struct vendor_hardware_ctx *ctx);
 #endif
 #endif

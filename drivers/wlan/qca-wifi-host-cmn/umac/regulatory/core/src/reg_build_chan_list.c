@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -38,6 +38,9 @@
 #include <qdf_platform.h>
 #include <wlan_reg_services_api.h>
 #include <wlan_objmgr_vdev_obj.h>
+#ifdef CONFIG_REG_CLIENT
+#include "wlan_mlme_api.h"
+#endif
 
 #define MAX_PWR_FCC_CHAN_12 8
 #define MAX_PWR_FCC_CHAN_13 2
@@ -514,9 +517,10 @@ reg_get_active_6ghz_freq_range_with_fcc_set(
 		struct bonded_channel_freq *bonded_chan)
 {
 	struct wlan_channel *conn_chan, *conn_chan_sta, *conn_chan_cli;
-	enum phy_ch_width max_width = CH_WIDTH_INVALID;
-	uint16_t start_freq_6g, end_freq_6g, conn_freq = 0;
+	uint16_t start_freq_6g, end_freq_6g;
 	const struct bonded_channel_freq *cur_bonded_chans;
+	qdf_freq_t cen_freq = 0;
+	struct wlan_channel *max_chan;
 
 	start_freq_6g = pdev_priv_obj->cur_chan_list[MIN_6GHZ_CHANNEL].center_freq;
 	end_freq_6g = pdev_priv_obj->cur_chan_list[MAX_6GHZ_CHANNEL].center_freq;
@@ -531,42 +535,48 @@ reg_get_active_6ghz_freq_range_with_fcc_set(
 							start_freq_6g,
 							end_freq_6g);
 
-	if (conn_chan_sta && conn_chan_cli)
-		max_width = QDF_MAX(conn_chan_sta->ch_width,
-				    conn_chan_cli->ch_width);
-	else if (conn_chan_sta)
-		max_width = conn_chan_sta->ch_width;
-	else if (conn_chan_cli)
-		max_width = conn_chan_cli->ch_width;
+	if (conn_chan_sta && conn_chan_cli) {
+		if (conn_chan_sta->ch_width >= conn_chan_cli->ch_width)
+			max_chan = conn_chan_sta;
+		else
+			max_chan = conn_chan_cli;
+	} else if (conn_chan_sta) {
+		max_chan = conn_chan_sta;
+	} else if (conn_chan_cli) {
+		max_chan = conn_chan_cli;
+	} else {
+		return;
+	}
 
-	if (max_width < CH_WIDTH_INVALID) {
+	if (max_chan->ch_width < CH_WIDTH_INVALID) {
 		conn_chan = reg_get_connected_chan_for_mode(pdev_priv_obj,
 							    QDF_SAP_MODE,
 							    start_freq_6g,
 							    end_freq_6g);
-		if (conn_chan && max_width < conn_chan->ch_width)
-			max_width = conn_chan->ch_width;
+		if (conn_chan && conn_chan->ch_width > max_chan->ch_width)
+			max_chan = conn_chan;
 
 		conn_chan = reg_get_connected_chan_for_mode(pdev_priv_obj,
 							    QDF_P2P_GO_MODE,
 							    start_freq_6g,
 							    end_freq_6g);
 
-		if (conn_chan && max_width < conn_chan->ch_width)
-			max_width = conn_chan->ch_width;
+		if (conn_chan && conn_chan->ch_width > max_chan->ch_width)
+			max_chan = conn_chan;
 
-		if (conn_chan_sta)
-			conn_freq = conn_chan_sta->ch_freq;
-		else if (conn_chan_cli)
-			conn_freq = conn_chan_cli->ch_freq;
+		if (max_chan->ch_width == CH_WIDTH_320MHZ)
+			cen_freq = max_chan->ch_cfreq2;
 
-		if (max_width == CH_WIDTH_20MHZ) {
-			bonded_chan->start_freq = conn_freq;
-			bonded_chan->end_freq = conn_freq;
+		if (!cen_freq)
+			cen_freq =  max_chan->ch_cfreq1;
+
+		if (max_chan->ch_width == CH_WIDTH_20MHZ) {
+			bonded_chan->start_freq = cen_freq;
+			bonded_chan->end_freq = cen_freq;
 		} else {
 			cur_bonded_chans =  reg_get_bonded_chan_entry(
-								conn_freq,
-								max_width, 0);
+							cen_freq,
+							max_chan->ch_width, 0);
 			if (cur_bonded_chans)
 				qdf_mem_copy(bonded_chan, cur_bonded_chans,
 					sizeof(struct bonded_channel_freq));
@@ -588,18 +598,20 @@ reg_get_connected_chan_for_mode(
 
 #if defined(CONFIG_BAND_6GHZ) && defined(CONFIG_REG_CLIENT)
 /**
- * reg_is_lpi_cli_supp_pwr_mode() - Check if the input supported power mode is a
- * client LPI power mode
+ * reg_is_lpi_c2c_cli_supp_pwr_mode() - Check if the input supported power
+ * mode is a client LPI or C2C power mode
  *
  * @supp_pwr_mode: 6G supported power mode
  *
  * Return: bool
  */
 static bool
-reg_is_lpi_cli_supp_pwr_mode(enum supported_6g_pwr_types supp_pwr_mode)
+reg_is_lpi_c2c_cli_supp_pwr_mode(enum supported_6g_pwr_types supp_pwr_mode)
 {
 	return ((supp_pwr_mode == REG_CLI_DEF_LPI) ||
-		(supp_pwr_mode == REG_CLI_SUB_LPI));
+		(supp_pwr_mode == REG_CLI_SUB_LPI) ||
+		(supp_pwr_mode == REG_CLI_DEF_C2C) ||
+		(supp_pwr_mode == REG_CLI_SUB_C2C));
 }
 
 /**
@@ -620,7 +632,7 @@ static void reg_modify_super_chan_list_for_indoor_channels(
 {
 	struct super_chan_info *super_chan_list;
 
-	if (!reg_is_lpi_cli_supp_pwr_mode(pwr_mode))
+	if (!reg_is_lpi_c2c_cli_supp_pwr_mode(pwr_mode))
 		return;
 
 	super_chan_list = pdev_priv_obj->super_chan_list;
@@ -717,7 +729,7 @@ reg_dis_6g_chan_in_super_chan_list(struct wlan_objmgr_pdev *pdev,
 }
 #else
 static inline bool
-reg_is_lpi_cli_supp_pwr_mode(enum supported_6g_pwr_types supp_pwr_mode)
+reg_is_lpi_c2c_cli_supp_pwr_mode(enum supported_6g_pwr_types supp_pwr_mode)
 {
 	return false;
 }
@@ -1446,18 +1458,18 @@ void reg_set_ap_pwr_type(struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj)
 	uint8_t  *num_rules;
 
 	num_rules = pdev_priv_obj->reg_rules.num_of_6g_ap_reg_rules;
-
 	if (wlan_reg_is_afc_power_event_received(pdev_priv_obj->pdev_ptr) &&
-	    num_rules[REG_STANDARD_POWER_AP]) {
+	    num_rules[REG_STANDARD_POWER_AP])
 		ap_pwr_type = REG_STANDARD_POWER_AP;
-	} else if (pdev_priv_obj->indoor_chan_enabled) {
-		if (num_rules[REG_INDOOR_AP])
-			ap_pwr_type = REG_INDOOR_AP;
-		else if (num_rules[REG_VERY_LOW_POWER_AP])
-			ap_pwr_type = REG_VERY_LOW_POWER_AP;
-	} else if (num_rules[REG_VERY_LOW_POWER_AP]) {
+	else if (pdev_priv_obj->indoor_chan_enabled &&
+		 num_rules[REG_INDOOR_AP])
+		ap_pwr_type = REG_INDOOR_AP;
+	else if (reg_does_country_supp_c2c(pdev_priv_obj->pdev_ptr) &&
+		 reg_is_indoor_ap_detected(pdev_priv_obj->pdev_ptr) &&
+		 num_rules[REG_INDOOR_ENABLED_AP])
+		ap_pwr_type = REG_INDOOR_ENABLED_AP;
+	else if (num_rules[REG_VERY_LOW_POWER_AP])
 		ap_pwr_type = REG_VERY_LOW_POWER_AP;
-	}
 
 	pdev_priv_obj->reg_cur_6g_ap_pwr_type = ap_pwr_type;
 
@@ -1486,6 +1498,21 @@ static void reg_fill_c2c_supp_in_pdev_mas_chan_list(
 		struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj,
 		struct mas_chan_params *mas_chan_params)
 {
+	struct wlan_objmgr_psoc *psoc;
+	bool is_c2c_support_enabled;
+
+	psoc = wlan_pdev_get_psoc(pdev_priv_obj->pdev_ptr);
+	if (!psoc) {
+		reg_err("psoc is NULL");
+		return;
+	}
+
+	wlan_mlme_get_c2c_support(psoc, &is_c2c_support_enabled);
+	if (!is_c2c_support_enabled) {
+		reg_debug("C2C support is disabled");
+		return;
+	}
+
 	pdev_priv_obj->is_c2c_supp = mas_chan_params->is_c2c_supp;
 }
 #else
@@ -1741,35 +1768,6 @@ reg_modify_chan_list_for_6g_edge_channels(struct wlan_objmgr_pdev *pdev,
 }
 #endif
 
-#ifdef DISABLE_UNII_SHARED_BANDS
-/**
- * reg_is_reg_unii_band_1_set() - Check UNII bitmap
- * @unii_bitmap: 5G UNII band bitmap
- *
- * This function checks the input bitmap to disable UNII-1 band channels.
- *
- * Return: Return true if UNII-1 channels need to be disabled,
- * else return false.
- */
-static bool reg_is_reg_unii_band_1_set(uint8_t unii_bitmap)
-{
-	return !!(unii_bitmap & BIT(REG_UNII_BAND_1));
-}
-
-/**
- * reg_is_reg_unii_band_2a_set() - Check UNII bitmap
- * @unii_bitmap: 5G UNII band bitmap
- *
- * This function checks the input bitmap to disable UNII-2A band channels.
- *
- * Return: Return true if UNII-2A channels need to be disabled,
- * else return false.
- */
-static bool reg_is_reg_unii_band_2a_set(uint8_t unii_bitmap)
-{
-	return !!(unii_bitmap & BIT(REG_UNII_BAND_2A));
-}
-
 /**
  * reg_is_5g_enum() - Check if channel enum is a 5G channel enum
  * @chan_enum: channel enum
@@ -1810,6 +1808,35 @@ reg_remove_unii_chan_from_chan_list(struct regulatory_channel *chan_list,
 	}
 }
 
+#ifdef DISABLE_UNII_SHARED_BANDS
+/**
+ * reg_is_reg_unii_band_1_set() - Check UNII bitmap
+ * @unii_bitmap: 5G UNII band bitmap
+ *
+ * This function checks the input bitmap to disable UNII-1 band channels.
+ *
+ * Return: Return true if UNII-1 channels need to be disabled,
+ * else return false.
+ */
+static bool reg_is_reg_unii_band_1_set(uint8_t unii_bitmap)
+{
+	return !!(unii_bitmap & BIT(REG_UNII_BAND_1));
+}
+
+/**
+ * reg_is_reg_unii_band_2a_set() - Check UNII bitmap
+ * @unii_bitmap: 5G UNII band bitmap
+ *
+ * This function checks the input bitmap to disable UNII-2A band channels.
+ *
+ * Return: Return true if UNII-2A channels need to be disabled,
+ * else return false.
+ */
+static bool reg_is_reg_unii_band_2a_set(uint8_t unii_bitmap)
+{
+	return !!(unii_bitmap & BIT(REG_UNII_BAND_2A));
+}
+
 /**
  * reg_modify_disable_chan_list_for_unii1_and_unii2a() - Disable UNII-1 and
  * UNII2A band
@@ -1840,32 +1867,19 @@ reg_modify_disable_chan_list_for_unii1_and_unii2a(
 	}
 }
 #else
-static inline bool reg_is_reg_unii_band_1_set(uint8_t unii_bitmap)
-{
-	return false;
-}
-
-static inline bool reg_is_reg_unii_band_2a_set(uint8_t unii_bitmap)
-{
-	return false;
-}
-
-static inline bool reg_is_5g_enum(enum channel_enum chan_enum)
-{
-	return false;
-}
-
-static inline void
-reg_remove_unii_chan_from_chan_list(struct regulatory_channel *chan_list,
-				    enum channel_enum start_enum,
-				    enum channel_enum end_enum)
-{
-}
-
-static inline void
+static void
 reg_modify_disable_chan_list_for_unii1_and_unii2a(
 		struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj)
 {
+	bool disable_unii_1_2a = reg_get_disable_unii_1_2a(
+			pdev_priv_obj->pdev_ptr);
+
+	if (disable_unii_1_2a &&
+	    reg_disable_unii_1_2a_for_current_cc(pdev_priv_obj->pdev_ptr))
+		reg_remove_unii_chan_from_chan_list(
+					pdev_priv_obj->cur_chan_list,
+					MIN_UNII_1_BAND_CHANNEL,
+					MAX_UNII_2A_BAND_CHANNEL);
 }
 #endif
 
@@ -2158,7 +2172,7 @@ reg_populate_secondary_cur_chan_list(struct wlan_regulatory_pdev_priv_obj
 	struct wlan_lmac_if_reg_tx_ops *reg_tx_ops;
 	struct wlan_regulatory_psoc_priv_obj *soc_reg;
 	struct regulatory_channel *chan_list;
-	uint32_t len_6ghz;
+	uint32_t len_6ghz, i;
 	enum reg_6g_ap_type cur_ap_power_type = REG_CURRENT_MAX_AP_TYPE;
 
 	psoc = wlan_pdev_get_psoc(pdev_priv_obj->pdev_ptr);
@@ -2174,10 +2188,8 @@ reg_populate_secondary_cur_chan_list(struct wlan_regulatory_pdev_priv_obj
 	}
 
 	reg_tx_ops = reg_get_psoc_tx_ops(psoc);
-	if (!reg_tx_ops) {
-		reg_err("reg_tx_ops null");
+	if (!reg_tx_ops)
 		return;
-	}
 
 	if (!reg_tx_ops->register_master_ext_handler ||
 	    !wlan_psoc_nif_fw_ext_cap_get(psoc, WLAN_SOC_EXT_EVENT_SUPPORTED)) {
@@ -2195,19 +2207,34 @@ reg_populate_secondary_cur_chan_list(struct wlan_regulatory_pdev_priv_obj
 
 	reg_get_cur_6g_ap_pwr_type(pdev_priv_obj->pdev_ptr, &cur_ap_power_type);
 
-	if (cur_ap_power_type == REG_INDOOR_AP) {
+	if (cur_ap_power_type == REG_INDOOR_AP)
 		qdf_mem_copy(chan_list,
 			     pdev_priv_obj->mas_chan_list_6g_ap[REG_INDOOR_AP],
 			     len_6ghz);
 		/* has flag REGULATORY_CHAN_INDOOR_ONLY */
-	} else if (cur_ap_power_type == REG_VERY_LOW_POWER_AP) {
+	else if (cur_ap_power_type == REG_VERY_LOW_POWER_AP)
 		qdf_mem_copy(chan_list,
 			     pdev_priv_obj->mas_chan_list_6g_ap
 			     [REG_VERY_LOW_POWER_AP],
 			     len_6ghz);
-	} else {
+	else if (cur_ap_power_type == REG_INDOOR_ENABLED_AP)
+		qdf_mem_copy(chan_list,
+			     pdev_priv_obj->mas_chan_list_6g_ap
+			     [REG_INDOOR_ENABLED_AP],
+			     len_6ghz);
+	else
 		reg_init_6ghz_master_chan(chan_list, soc_reg);
-	}
+
+	/**
+	 * Channel flags for indoor enabled AP channels in master channel
+	 * list will be set to REGULATORY_CHAN_INDOOR_ONLY. As indoor AP would
+	 * have been detected and current AP power type is
+	 * REG_INDOOR_ENABLED_AP, negate REGULATORY_CHAN_INDOOR_ONLY from
+	 * channel flags.
+	 */
+	if (cur_ap_power_type == REG_INDOOR_ENABLED_AP)
+		for (i = 0; i < NUM_6GHZ_CHANNELS; i++)
+			chan_list[i].chan_flags &= ~REGULATORY_CHAN_INDOOR_ONLY;
 
 	reg_populate_afc_secondary_cur_chan_list(pdev_priv_obj, chan_list);
 
@@ -3127,10 +3154,19 @@ reg_fill_best_pwr_mode(struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj,
 	enum reg_6g_client_type curr_6g_client_type;
 	enum reg_6g_client_type client_type =
 			reg_pwr_enum_2_ap_cli_pwrmode[supp_pwr_mode].cli_type;
+	uint32_t chan_flags;
+	enum channel_state chan_state;
 
 	reg_get_cur_6g_client_type(pdev_priv_obj->pdev_ptr,
 				   &curr_6g_client_type);
 	if (client_type != curr_6g_client_type)
+		return;
+
+	chan_state =  super_chan_list[chn_idx].state_arr[supp_pwr_mode];
+	chan_flags = super_chan_list[chn_idx].chan_flags_arr[supp_pwr_mode];
+	if ((chan_flags & REGULATORY_CHAN_DISABLED) ||
+	    (chan_flags & REGULATORY_CHAN_INVALID) ||
+	    !reg_is_state_allowed(chan_state))
 		return;
 
 	if (reg_is_sp_pwr_mode_allowed_in_supchan(supp_pwr_mode) &&
@@ -3148,15 +3184,15 @@ reg_fill_best_pwr_mode(struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj,
 		return;
 	}
 
-	if (reg_is_lpi_cli_supp_pwr_mode(
+	if (reg_is_lpi_c2c_cli_supp_pwr_mode(
 				super_chan_list[chn_idx].best_power_mode) &&
-	    !reg_is_lpi_cli_supp_pwr_mode(supp_pwr_mode)) {
+	    !reg_is_lpi_c2c_cli_supp_pwr_mode(supp_pwr_mode)) {
 		*max_eirp_pwr = mas_chan_list_power;
 		super_chan_list[chn_idx].best_power_mode = supp_pwr_mode;
 		return;
-	} else if (!reg_is_lpi_cli_supp_pwr_mode(super_chan_list[chn_idx].
+	} else if (!reg_is_lpi_c2c_cli_supp_pwr_mode(super_chan_list[chn_idx].
 		   best_power_mode) &&
-		   reg_is_lpi_cli_supp_pwr_mode(supp_pwr_mode)) {
+		   reg_is_lpi_c2c_cli_supp_pwr_mode(supp_pwr_mode)) {
 		return;
 	} else if (mas_chan_list_power > *max_eirp_pwr) {
 		*max_eirp_pwr = mas_chan_list_power;
@@ -3244,8 +3280,22 @@ static void reg_modify_super_chan_list_for_c2c_channels(
 		enum supported_6g_pwr_types pwr_mode)
 {
 	struct super_chan_info *super_chan_list;
+	struct wlan_objmgr_pdev *pdev = pdev_priv_obj->pdev_ptr;
+
+	if (!pdev)
+		return;
 
 	super_chan_list = pdev_priv_obj->super_chan_list;
+	if (reg_is_indoor_ap_detected(pdev)) {
+		if (pwr_mode == REG_AP_C2C) {
+			super_chan_list[chn_idx].chan_flags_arr[pwr_mode] |=
+				super_chan_list[chn_idx].chan_flags_arr[REG_AP_VLP];
+			super_chan_list[chn_idx].state_arr[pwr_mode] |=
+				super_chan_list[chn_idx].state_arr[REG_AP_VLP];
+		}
+		return;
+	}
+
 	if (pwr_mode == REG_AP_C2C ||
 	    pwr_mode == REG_CLI_DEF_C2C ||
 	    pwr_mode == REG_CLI_SUB_C2C) {
@@ -3509,6 +3559,9 @@ void reg_compute_pdev_current_chan_list(struct wlan_regulatory_pdev_priv_obj
 						  pdev_priv_obj->
 						  cur_chan_list);
 
+	reg_update_max_bw_6ghz_chan(pdev_priv_obj->pdev_ptr,
+				    pdev_priv_obj->cur_chan_list);
+
 	reg_populate_secondary_cur_chan_list(pdev_priv_obj);
 
 	reg_modify_chan_list_for_cached_channels(pdev_priv_obj);
@@ -3524,6 +3577,81 @@ void reg_reset_reg_rules(struct reg_rule_info *reg_rules)
 {
 	qdf_mem_zero(reg_rules, sizeof(*reg_rules));
 }
+
+#if defined(CONFIG_REG_CLIENT) && defined(CONFIG_BAND_6GHZ)
+QDF_STATUS
+reg_process_c2c_detect_evt(struct wlan_objmgr_psoc *psoc,
+			   bool is_indoor_ap_found)
+{
+	struct wlan_regulatory_psoc_priv_obj *soc_reg;
+	uint8_t pdev_id, phy_id;
+	struct wlan_lmac_if_reg_tx_ops *tx_ops;
+	struct wlan_objmgr_pdev *pdev;
+	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
+	reg_c2c_detect_callback callback = NULL;
+	wlan_objmgr_ref_dbgid dbg_id;
+
+	soc_reg = reg_get_psoc_obj(psoc);
+
+	if (!IS_VALID_PSOC_REG_OBJ(soc_reg)) {
+		reg_err("psoc reg component is NULL");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	tx_ops = reg_get_psoc_tx_ops(psoc);
+	if (!tx_ops)
+		return QDF_STATUS_E_FAILURE;
+
+	if (soc_reg->offload_enabled)
+		dbg_id = WLAN_REGULATORY_NB_ID;
+	else
+		dbg_id = WLAN_REGULATORY_SB_ID;
+
+	for (phy_id = 0; phy_id < PSOC_MAX_PHY_REG_CAP; phy_id++) {
+		if (tx_ops->get_pdev_id_from_phy_id)
+			tx_ops->get_pdev_id_from_phy_id(psoc, phy_id, &pdev_id);
+		else
+			pdev_id = phy_id;
+
+		pdev = wlan_objmgr_get_pdev_by_id(psoc, pdev_id, dbg_id);
+		if (pdev) {
+			pdev_priv_obj = reg_get_pdev_obj(pdev);
+			if (!IS_VALID_PDEV_REG_OBJ(pdev_priv_obj)) {
+				reg_err("reg pdev priv obj is NULL");
+				wlan_objmgr_pdev_release_ref(pdev, dbg_id);
+				return QDF_STATUS_E_FAILURE;
+			}
+
+			if (!reg_does_country_supp_c2c(pdev)) {
+				reg_info("C2C is not supported.");
+				wlan_objmgr_pdev_release_ref(pdev, dbg_id);
+				return QDF_STATUS_SUCCESS;
+			}
+
+			if (pdev_priv_obj->is_indoor_ap_found ==
+			    is_indoor_ap_found) {
+				reg_debug("No change in is_indoor_ap_found");
+				wlan_objmgr_pdev_release_ref(pdev, dbg_id);
+				return QDF_STATUS_SUCCESS;
+			}
+
+			pdev_priv_obj->is_indoor_ap_found = is_indoor_ap_found;
+			reg_set_ap_pwr_type(pdev_priv_obj);
+			reg_compute_pdev_current_chan_list(pdev_priv_obj);
+			qdf_spin_lock_bh(&soc_reg->cbk_list_lock);
+			if (soc_reg->c2c_cbk.cbk)
+				callback = soc_reg->c2c_cbk.cbk;
+			qdf_spin_unlock_bh(&soc_reg->cbk_list_lock);
+			if (callback)
+				callback(psoc);
+
+			wlan_objmgr_pdev_release_ref(pdev, dbg_id);
+		}
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+#endif
 
 #ifdef CONFIG_REG_CLIENT
 /**
@@ -3789,6 +3917,9 @@ void reg_propagate_mas_chan_list_to_pdev(struct wlan_objmgr_psoc *psoc,
 	pdev_id = wlan_objmgr_pdev_get_pdev_id(pdev);
 
 	reg_tx_ops = reg_get_psoc_tx_ops(psoc);
+	if (!reg_tx_ops)
+		return;
+
 	if (reg_tx_ops->get_phy_id_from_pdev_id)
 		reg_tx_ops->get_phy_id_from_pdev_id(psoc, pdev_id, &phy_id);
 	else
@@ -4150,6 +4281,9 @@ reg_propagate_mas_chan_list_and_fill_legacy_list(struct wlan_objmgr_psoc *psoc,
 	struct wlan_regulatory_pdev_priv_obj *pdev_priv_obj;
 
 	reg_tx_ops = reg_get_psoc_tx_ops(psoc);
+	if (!reg_tx_ops)
+		return QDF_STATUS_E_FAILURE;
+
 	pdev_priv_obj = reg_get_pdev_obj(pdev);
 	if (!IS_VALID_PDEV_REG_OBJ(pdev_priv_obj)) {
 		reg_err("reg pdev priv obj is NULL");
@@ -4786,6 +4920,9 @@ __reg_process_master_chan_list_ext(struct cur_regulatory_info *regulat_info)
 	}
 
 	tx_ops = reg_get_psoc_tx_ops(psoc);
+	if (!tx_ops)
+		return QDF_STATUS_E_FAILURE;
+
 	phy_id = regulat_info->phy_id;
 
 	if (tx_ops->get_pdev_id_from_phy_id)
@@ -4853,6 +4990,11 @@ __reg_process_master_chan_list_ext(struct cur_regulatory_info *regulat_info)
 
 	reg_store_regulatory_ext_info_to_socpriv(soc_reg, regulat_info, phy_id);
 
+	if (this_mchan_params->client_type >= REG_MAX_CLIENT_TYPE) {
+		reg_err("6 GHz reg client type invalid");
+		return QDF_STATUS_E_FAILURE;
+	}
+
 	status = reg_fill_master_channels(regulat_info,
 					  &this_mchan_params->reg_rules,
 					  this_mchan_params->client_type,
@@ -4898,6 +5040,9 @@ QDF_STATUS reg_process_master_chan_list_ext(
 	status =  __reg_process_master_chan_list_ext(regulat_info);
 	psoc = regulat_info->psoc;
 	reg_tx_ops = reg_get_psoc_tx_ops(psoc);
+	if (!reg_tx_ops)
+		return QDF_STATUS_E_FAILURE;
+
 	if (!reg_tx_ops->set_wait_for_init_cc_response_event)
 		return status;
 
@@ -5116,6 +5261,8 @@ reg_process_afc_expiry_event(struct afc_regulatory_info *afc_info)
 
 	phy_id = afc_info->phy_id;
 	tx_ops = reg_get_psoc_tx_ops(psoc);
+	if (!tx_ops)
+		return QDF_STATUS_E_FAILURE;
 
 	if (soc_reg->offload_enabled)
 		dbg_id = WLAN_REGULATORY_NB_ID;
@@ -5200,6 +5347,9 @@ reg_find_afc_max_bw_from_chip_cap(struct wlan_objmgr_pdev *pdev)
 
 	psoc = wlan_pdev_get_psoc(pdev);
 	reg_ops = reg_get_psoc_tx_ops(psoc);
+	if (!reg_tx_ops)
+		return QDF_STATUS_E_FAILURE;
+
 	pdev_id = wlan_objmgr_pdev_get_pdev_id(pdev);
 	if (reg_ops->get_phy_id_from_pdev_id)
 		reg_ops->get_phy_id_from_pdev_id(psoc, pdev_id, &phy_id);
@@ -5826,6 +5976,9 @@ reg_process_afc_power_event(struct afc_regulatory_info *afc_info)
 	}
 
 	tx_ops = reg_get_psoc_tx_ops(psoc);
+	if (!tx_ops)
+		return QDF_STATUS_E_FAILURE;
+
 	phy_id = afc_info->phy_id;
 
 	if (tx_ops->get_pdev_id_from_phy_id)
@@ -5984,6 +6137,9 @@ __reg_process_master_chan_list(struct cur_regulatory_info *regulat_info)
 	}
 
 	tx_ops = reg_get_psoc_tx_ops(psoc);
+	if (!tx_ops)
+		return QDF_STATUS_E_FAILURE;
+
 	phy_id = regulat_info->phy_id;
 
 	if (tx_ops->get_pdev_id_from_phy_id)
@@ -6185,6 +6341,9 @@ QDF_STATUS reg_process_master_chan_list(
 	status = __reg_process_master_chan_list(regulat_info);
 	psoc = regulat_info->psoc;
 	reg_tx_ops = reg_get_psoc_tx_ops(psoc);
+	if (!reg_tx_ops)
+		return QDF_STATUS_E_FAILURE;
+
 	if (!reg_tx_ops->set_wait_for_init_cc_response_event)
 		return status;
 

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -182,15 +182,8 @@ static bool lim_validate_he160_mcs_map(struct mac_context *mac_ctx,
 				rx_he_mcs_map_160);
 	tx_he_mcs_map = HE_INTERSECT_MCS(peer_tx, he_mcs_map);
 
-	if (nss == NSS_1x1_MODE) {
-		rx_he_mcs_map |= HE_MCS_INV_MSK_4_NSS(1);
-		tx_he_mcs_map |= HE_MCS_INV_MSK_4_NSS(1);
-	} else if (nss == NSS_2x2_MODE) {
-		rx_he_mcs_map |= (HE_MCS_INV_MSK_4_NSS(1) &
-				HE_MCS_INV_MSK_4_NSS(2));
-		tx_he_mcs_map |= (HE_MCS_INV_MSK_4_NSS(1) &
-				HE_MCS_INV_MSK_4_NSS(2));
-	}
+	rx_he_mcs_map |= HE_DISABLE_MCS_OVER_NSS(nss);
+	tx_he_mcs_map |= HE_DISABLE_MCS_OVER_NSS(nss);
 
 	return ((rx_he_mcs_map != HE_MCS_ALL_DISABLED) &&
 		(tx_he_mcs_map != HE_MCS_ALL_DISABLED));
@@ -305,6 +298,12 @@ void lim_update_he_bw_cap_mcs(struct pe_session *session,
 		*(uint16_t *)session->he_config.tx_he_mcs_map_80_80 =
 							HE_MCS_ALL_DISABLED;
 	}
+
+	if (beacon)
+		pe_debug("Session width %d, AP: he_cap %d wd_2 %d is_80 %d",
+			 session->ch_width, beacon->he_cap.present,
+			 beacon->he_cap.chan_width_2, is_80mhz);
+	lim_print_he_channel_widths(&session->he_config);
 }
 
 void lim_update_he_mcs_12_13_map(struct wlan_objmgr_psoc *psoc,
@@ -594,11 +593,12 @@ void lim_update_ch_width_for_p2p_client(struct mac_context *mac,
 		 session->ch_center_freq_seg0, session->ch_center_freq_seg1);
 }
 
-void lim_extract_ap_capability(struct mac_context *mac_ctx, uint8_t *p_ie,
-			       uint16_t ie_len, uint8_t *qos_cap,
-			       uint8_t *uapsd, int8_t *local_constraint,
-			       struct pe_session *session,
-			       bool *is_pwr_constraint)
+QDF_STATUS
+lim_extract_ap_capability(struct mac_context *mac_ctx, uint8_t *p_ie,
+			  uint16_t ie_len, uint8_t *qos_cap,
+			  uint8_t *uapsd, int8_t *local_constraint,
+			  struct pe_session *session,
+			  bool *is_pwr_constraint)
 {
 	tSirProbeRespBeacon *beacon_struct;
 	uint8_t ap_bcon_ch_width;
@@ -617,7 +617,7 @@ void lim_extract_ap_capability(struct mac_context *mac_ctx, uint8_t *p_ie,
 
 	beacon_struct = qdf_mem_malloc(sizeof(tSirProbeRespBeacon));
 	if (!beacon_struct)
-		return;
+		return QDF_STATUS_E_NOMEM;
 
 	*qos_cap = 0;
 	*uapsd = 0;
@@ -629,7 +629,7 @@ void lim_extract_ap_capability(struct mac_context *mac_ctx, uint8_t *p_ie,
 	if (QDF_IS_STATUS_ERROR(status)) {
 		pe_err("sir_parse_beacon_ie failed to parse beacon");
 		qdf_mem_free(beacon_struct);
-		return;
+		return status;
 	}
 
 	mlme_vht_cap = &mac_ctx->mlme_cfg->vht_caps.vht_cap_info;
@@ -882,7 +882,8 @@ void lim_extract_ap_capability(struct mac_context *mac_ctx, uint8_t *p_ie,
 	session->is_adaptive_11r_connection =
 			lim_extract_adaptive_11r_cap(p_ie, ie_len);
 	qdf_mem_free(beacon_struct);
-	return;
+
+	return QDF_STATUS_SUCCESS;
 } /****** end lim_extract_ap_capability() ******/
 
 /**

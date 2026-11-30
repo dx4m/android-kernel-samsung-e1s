@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -48,6 +48,10 @@
 		defined(CONFIG_BERYLLIUM) || \
 		defined(CONFIG_RHINE))
 #include <hif_napi.h>
+#endif
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0))
+#include <net/gro.h>
 #endif
 
 uint32_t wlan_dp_intf_get_pkt_type_bitmap_value(void *link_ctx)
@@ -132,7 +136,10 @@ static int dp_intf_is_tx_allowed(qdf_nbuf_t nbuf,
 
 	cdp_peer_get_info_by_peer_addr(soc, peer_mac, link_id,
 				       peer_info);
+	dp_set_peer_search_idx(nbuf, peer_info);
+
 	peer_state = peer_info->state;
+
 	if (qdf_likely(OL_TXRX_PEER_STATE_AUTH == peer_state))
 		return true;
 	if (OL_TXRX_PEER_STATE_CONN == peer_state &&
@@ -572,7 +579,7 @@ void wlan_dp_pkt_add_timestamp(struct wlan_dp_intf *dp_intf,
 
 		dp_ops = &dp_intf->dp_ctx->dp_ops;
 		dp_ops->dp_get_tsf_time(dp_intf->dev,
-					qdf_get_log_timestamp(),
+					qdf_get_log_timestamp_usecs(),
 					&tsf_time);
 		qdf_add_dp_pkt_timestamp(nbuf, index, tsf_time);
 	}
@@ -638,6 +645,7 @@ dp_start_xmit(struct wlan_dp_link *dp_link, qdf_nbuf_t nbuf)
 			++dp_intf->dp_stats.dhcp_stats.dhcp_req_count;
 			is_dhcp = true;
 		}
+		dp_intf->dhcp_ltxid = qdf_nbuf_get_dhcp_transaction_id(nbuf);
 	} else if ((pkt_type == QDF_NBUF_CB_PACKET_TYPE_ICMP) ||
 		   (pkt_type == QDF_NBUF_CB_PACKET_TYPE_ICMPv6)) {
 		dp_mark_icmp_req_to_fw(dp_ctx, nbuf);
@@ -765,8 +773,11 @@ QDF_STATUS dp_start_xmit_passthru(struct wlan_dp_link *dp_link, qdf_nbuf_t nbuf)
 {
 	struct wlan_dp_intf *dp_intf = dp_link->dp_intf;
 	struct wlan_dp_psoc_context *dp_ctx = dp_intf->dp_ctx;
+	struct cdp_peer_output_param peer_info = {0};
 	struct dp_tx_rx_stats *stats;
 	void *soc = cds_get_context(QDF_MODULE_ID_SOC);
+	uint8_t *dest_mac;
+	uint16_t rt_hdr_len;
 	int cpu = qdf_get_smp_processor_id();
 
 	stats = &dp_intf->dp_stats.tx_rx_stats;
@@ -816,6 +827,17 @@ QDF_STATUS dp_start_xmit_passthru(struct wlan_dp_link *dp_link, qdf_nbuf_t nbuf)
 		dp_err_rl("TX function not registered by the data path");
 		goto drop_pkt_and_release_nbuf;
 	}
+
+	rt_hdr_len = qdf_nbuf_get_radiotap_len(nbuf);
+	qdf_nbuf_pull_head(nbuf, rt_hdr_len);
+	dest_mac = qdf_nbuf_ieee80211_get_dest_mac(nbuf);
+	qdf_nbuf_push_head(nbuf, rt_hdr_len);
+
+	cdp_peer_get_info_by_peer_addr(soc, dest_mac, dp_link->link_id,
+				       &peer_info);
+
+	if (peer_info.is_peer_assoc_done)
+		dp_set_peer_search_idx(nbuf, &peer_info);
 
 	QDF_NBUF_CB_TX_VDEV_CTX(nbuf) = dp_link->link_id;
 
@@ -905,6 +927,10 @@ void dp_sta_notify_tx_comp_cb(qdf_nbuf_t nbuf, void *ctx, uint16_t flag)
 
 	switch (QDF_NBUF_CB_GET_PACKET_TYPE(nbuf)) {
 	case QDF_NBUF_CB_PACKET_TYPE_ARP:
+		if (!(qdf_nbuf_data_is_arp_req(nbuf) &&
+		      dp_intf->track_arp_ip == qdf_nbuf_get_arp_tgt_ip(nbuf)))
+			break;
+
 		if (flag & BIT(QDF_TX_RX_STATUS_DOWNLOAD_SUCC))
 			++dp_intf->dp_stats.arp_stats.
 				tx_host_fw_sent;
@@ -983,6 +1009,9 @@ QDF_STATUS dp_mon_rx_packet_cbk(void *context, qdf_nbuf_t rxbuf)
 		 */
 		qdf_net_buf_debug_release_skb(nbuf);
 
+		/* Reset skb->mac_header field */
+		skb_reset_mac_header(nbuf);
+
 		/*
 		 * If this is not a last packet on the chain
 		 * Just put packet into backlog queue, not scheduling RX sirq
@@ -1028,6 +1057,7 @@ void dp_rx_monitor_callback(ol_osif_vdev_handle context,
 
 /**
  * dp_is_rx_wake_lock_needed() - check if wake lock is needed
+ * @dp_intf: dp interface
  * @nbuf: pointer to sk_buff
  * @is_arp_req: ARP request packet
  *
@@ -1037,11 +1067,12 @@ void dp_rx_monitor_callback(ol_osif_vdev_handle context,
  *
  * Return: true if wake lock is needed or false otherwise.
  */
-static bool dp_is_rx_wake_lock_needed(qdf_nbuf_t nbuf, bool is_arp_req)
+static bool dp_is_rx_wake_lock_needed(struct wlan_dp_intf *dp_intf,
+				      qdf_nbuf_t nbuf, bool is_arp_req)
 {
 	/* Take wake lock for local ARP request packet */
 	if (qdf_unlikely(is_arp_req)) {
-		if (qdf_nbuf_is_arp_local(nbuf))
+		if (qdf_nbuf_is_arp_local(nbuf, dp_intf->ipv4_addr))
 			return true;
 	} else if (qdf_likely(!qdf_nbuf_pkt_type_is_mcast(nbuf) &&
 			      !qdf_nbuf_pkt_type_is_bcast(nbuf))) {
@@ -1651,14 +1682,14 @@ QDF_STATUS wlan_dp_rx_deliver_to_stack(struct wlan_dp_intf *dp_intf,
 		nbuf_receive_offload_ok = true;
 
 	gro_disallowed = qdf_atomic_read(&dp_intf->gro_disallowed);
-	if (gro_disallowed == 0 &&
-	    dp_intf->gro_flushed[rx_ctx_id] != 0) {
+	if (gro_disallowed == 0 && (dp_intf->gro_flushed[rx_ctx_id] != 0 ||
+				    !nbuf_receive_offload_ok)) {
 		if (qdf_likely(soc))
 			wlan_dp_set_fisa_disallowed_for_intf(soc, dp_intf,
 							     rx_ctx_id, 0);
 		dp_intf->gro_flushed[rx_ctx_id] = 0;
-	} else if (gro_disallowed &&
-		   dp_intf->gro_flushed[rx_ctx_id] == 0) {
+	} else if (gro_disallowed && (dp_intf->gro_flushed[rx_ctx_id] == 0 ||
+				      !nbuf_receive_offload_ok)) {
 		if (qdf_likely(soc))
 			wlan_dp_set_fisa_disallowed_for_intf(soc, dp_intf,
 							     rx_ctx_id, 1);
@@ -1947,7 +1978,8 @@ QDF_STATUS dp_rx_packet_cbk(void *dp_link_context,
 		dp_event_eapol_log(nbuf, QDF_RX);
 		qdf_dp_trace_log_pkt(dp_link->link_id, nbuf, QDF_RX,
 				     QDF_TRACE_DEFAULT_PDEV_ID,
-				     dp_intf->device_mode);
+				     dp_intf->device_mode,
+				     dp_intf->dhcp_ltxid);
 
 		DPTRACE(qdf_dp_trace(nbuf,
 				     QDF_DP_TRACE_RX_PACKET_PTR_RECORD,
@@ -2001,7 +2033,9 @@ QDF_STATUS dp_rx_packet_cbk(void *dp_link_context,
 		if (!dp_is_current_high_throughput(dp_ctx) &&
 		    dp_ctx->dp_cfg.rx_wakelock_timeout &&
 		    dp_link->conn_info.is_authenticated && !is_ip_mcast)
-			wake_lock = dp_is_rx_wake_lock_needed(nbuf, is_arp_req);
+			wake_lock = dp_is_rx_wake_lock_needed(dp_intf,
+							      nbuf,
+							      is_arp_req);
 
 		if (wake_lock) {
 			cds_host_diag_log_work(&dp_ctx->rx_wake_lock,
@@ -2118,7 +2152,8 @@ QDF_STATUS dp_rx_packet_cbk_passthru(void *dp_link_context, qdf_nbuf_t rx_nbuf)
 
 		qdf_dp_trace_log_pkt(dp_link->link_id, nbuf, QDF_RX,
 				     QDF_TRACE_DEFAULT_PDEV_ID,
-				     dp_intf->device_mode);
+				     dp_intf->device_mode,
+				     dp_intf->dhcp_ltxid);
 
 		DPTRACE(qdf_dp_trace(nbuf,
 				     QDF_DP_TRACE_RX_PACKET_PTR_RECORD,

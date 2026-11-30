@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -462,6 +462,8 @@ static int __wlan_hdd_cfg80211_scan(struct wlan_hdd_link_info *link_info,
 	bool enable_connected_scan;
 	enum phy_ch_width con_dfs_ch_width;
 	uint8_t sta_vdev_id = WLAN_INVALID_VDEV_ID;
+	uint8_t dfs_sta_vdev_id;
+	enum hw_mode_bandwidth dfs_sta_ch_width;
 
 	if (cds_is_fw_down()) {
 		hdd_err("firmware is down, scan cmd cannot be processed");
@@ -515,11 +517,6 @@ static int __wlan_hdd_cfg80211_scan(struct wlan_hdd_link_info *link_info,
 		hdd_err("Scan not supported for %s",
 			qdf_opmode_str(adapter->device_mode));
 		return -EINVAL;
-	} else if (policy_mgr_mode_specific_connection_count(hdd_ctx->psoc,
-							     PM_PASSTHRU_MODE,
-							     NULL)) {
-		hdd_err("Passthru mode active - rejecting scan req");
-		return -EINVAL;
 	}
 
 	scan_info = &adapter->scan_info;
@@ -535,8 +532,9 @@ static int __wlan_hdd_cfg80211_scan(struct wlan_hdd_link_info *link_info,
 			con_dfs_ch_freq = ap_ctx->operating_chan_freq;
 
 		if (!policy_mgr_is_hw_dbs_capable(hdd_ctx->psoc) &&
-		    !policy_mgr_is_sta_sap_scc_allowed_on_dfs_chan(
-		    hdd_ctx->psoc) &&
+		    !policy_mgr_is_sta_present_on_freq(
+					hdd_ctx->psoc, &dfs_sta_vdev_id,
+					con_dfs_ch_freq, &dfs_sta_ch_width) &&
 		    (wlan_reg_is_dfs_for_freq(hdd_ctx->pdev, con_dfs_ch_freq) ||
 		    (wlan_reg_is_5ghz_ch_freq(con_dfs_ch_freq) &&
 		     con_dfs_ch_width == CH_WIDTH_160MHZ))) {
@@ -857,8 +855,8 @@ static void hdd_process_vendor_acs_response(struct hdd_adapter *adapter)
 {
 	qdf_mc_timer_t *vendor_acs_timer;
 
-	if (!test_bit(VENDOR_ACS_RESPONSE_PENDING,
-		      &adapter->deflink->link_flags)) {
+	if (!qdf_atomic_test_bit(VENDOR_ACS_RESPONSE_PENDING,
+				 adapter->deflink->link_flags)) {
 		return;
 	}
 
@@ -1452,8 +1450,9 @@ int wlan_hdd_sched_scan_stop(struct net_device *dev)
 	struct hdd_adapter *adapter = WLAN_HDD_GET_PRIV_PTR(dev);
 	struct hdd_context *hdd_ctx;
 	struct wlan_objmgr_vdev *vdev;
-	int ret;
+	int ret = 0;
 	bool pno_offload_enabled;
+	struct wlan_hdd_link_info *link_info;
 
 	if (QDF_GLOBAL_FTM_MODE == hdd_get_conparam()) {
 		hdd_err("Command not allowed in FTM mode");
@@ -1474,12 +1473,20 @@ int wlan_hdd_sched_scan_stop(struct net_device *dev)
 		hdd_debug("PnoOffload is not enabled!!!");
 		return -EINVAL;
 	}
-
-	vdev = hdd_objmgr_get_vdev_by_user(adapter->deflink, WLAN_OSIF_SCAN_ID);
-	if (!vdev)
-		return -EINVAL;
-	ret = wlan_cfg80211_sched_scan_stop(vdev);
-	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_SCAN_ID);
+	/*
+	 * For MLO find the vdev on which PNO was enabled, as deflink might have
+	 * changed due to roaming/link switch.
+	 */
+	hdd_adapter_for_each_link_info(adapter, link_info) {
+		if (!link_info->vdev)
+			continue;
+		vdev = hdd_objmgr_get_vdev_by_user(link_info, WLAN_OSIF_SCAN_ID);
+		if (!vdev)
+			continue;
+		if (ucfg_scan_get_pno_in_progress(vdev))
+			ret = wlan_cfg80211_sched_scan_stop(vdev);
+		hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_SCAN_ID);
+	}
 
 	return ret;
 }
@@ -1669,6 +1676,31 @@ void wlan_hdd_cfg80211_abort_scan(struct wiphy *wiphy,
 }
 #endif
 
+static void hdd_scan_flush_cds_recovery_handler(void)
+{
+	struct hdd_context *hdd_ctx = cds_get_context(QDF_MODULE_ID_HDD);
+	struct wlan_objmgr_pdev *pdev;
+
+	if (wlan_hdd_validate_context(hdd_ctx))
+		return;
+
+	if (hdd_ctx->driver_status != DRIVER_MODULES_ENABLED ||
+	    !hdd_ctx->psoc)
+		return;
+
+	pdev = wlan_objmgr_get_pdev_by_id(hdd_ctx->psoc,
+					  0, WLAN_SCAN_ID);
+	if (!pdev) {
+		hdd_err("pdev is NULL");
+		return;
+	}
+
+	wlan_cfg80211_cleanup_scan_queue(pdev, NULL);
+
+	if (pdev)
+		wlan_objmgr_pdev_release_ref(pdev, WLAN_SCAN_ID);
+}
+
 /**
  * hdd_scan_context_destroy() - Destroy scan context
  * @hdd_ctx:	HDD context.
@@ -1679,6 +1711,7 @@ void wlan_hdd_cfg80211_abort_scan(struct wiphy *wiphy,
  */
 void hdd_scan_context_destroy(struct hdd_context *hdd_ctx)
 {
+	cds_unregister_scan_flush_recovery_callback();
 }
 
 /**
@@ -1691,5 +1724,7 @@ void hdd_scan_context_destroy(struct hdd_context *hdd_ctx)
  */
 int hdd_scan_context_init(struct hdd_context *hdd_ctx)
 {
+	cds_register_scan_flush_recovery_callback(
+			hdd_scan_flush_cds_recovery_handler);
 	return 0;
 }

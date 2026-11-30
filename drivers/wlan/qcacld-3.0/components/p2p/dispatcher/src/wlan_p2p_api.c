@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2019-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022, 2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022, 2024-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -131,11 +131,15 @@ static void wlan_p2p_abort_vdev_scan(struct wlan_objmgr_pdev *pdev,
 		   req->cancel_req.req_type,
 		   req->cancel_req.vdev_id,
 		   req->cancel_req.scan_id);
+
+	p2p_debug("abort scan, scan req id:%d, scan id:%d",
+		  req->cancel_req.requester,
+		  req->cancel_req.scan_id);
+
 	status = wlan_scan_cancel(req);
 
-	p2p_debug("abort scan, scan req id:%d, scan id:%d, status:%d",
-		  req->cancel_req.requester,
-		  req->cancel_req.scan_id, status);
+	if (QDF_IS_STATUS_ERROR(status))
+		p2p_debug("abort scan failed: %d", status);
 }
 
 QDF_STATUS wlan_p2p_abort_scan(struct wlan_objmgr_pdev *pdev)
@@ -153,6 +157,11 @@ const uint8_t *wlan_p2p_parse_assoc_ie_for_device_info(const uint8_t *assoc_ie,
 		return NULL;
 
 	return p2p_parse_assoc_ie_for_device_info(assoc_ie, assoc_ie_len);
+}
+
+bool wlan_p2p_is_vdev_wfd_r2_mode(struct wlan_objmgr_vdev *vdev)
+{
+	return p2p_is_vdev_wfd_r2_mode(vdev);
 }
 
 QDF_STATUS
@@ -176,11 +185,13 @@ bool wlan_p2p_fw_support_ap_assist_dfs_group(struct wlan_objmgr_psoc *psoc)
 QDF_STATUS wlan_p2p_get_ap_assist_dfs_params(struct wlan_objmgr_vdev *vdev,
 					     bool *is_dfs_owner,
 					     bool *is_valid_ap_assist,
+					     bool *is_usr_restrict_csa,
 					     struct qdf_mac_addr *ap_bssid,
 					     uint8_t *opclass, uint8_t *chan)
 {
 	return p2p_get_ap_assist_dfs_params(vdev, is_dfs_owner,
-					    is_valid_ap_assist, ap_bssid,
+					    is_valid_ap_assist,
+					    is_usr_restrict_csa, ap_bssid,
 					    opclass, chan);
 }
 
@@ -219,4 +230,10 @@ wlan_p2p_set_rand_mac_for_p2p_dev(struct wlan_objmgr_psoc *soc,
 {
 	return p2p_set_rand_mac_for_p2p_dev(soc, vdev_id, freq, rnd_cookie,
 					    duration);
+}
+
+bool
+wlan_p2p_is_sta_vdev_usage_allowed_for_p2p_dev(struct wlan_objmgr_psoc *psoc)
+{
+	return p2p_is_sta_vdev_usage_allowed_for_p2p_dev(psoc);
 }

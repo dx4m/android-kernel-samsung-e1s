@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -224,6 +224,20 @@ enum hal_reo_error_status {
 };
 
 /**
+ * enum hal_rxdma_error_status - Enum which encapsulates "rxdma_push_reason"
+ *
+ * @HAL_RXDMA_ERROR_DETECTED : RXDMA pushed with an error detected
+ * @HAL_RXDMA_ROUTING_INSTRUCTION: RXDMA pushed without error, just per
+ *                                 routing instruction.
+ * @HAL_RXDMA_RX_FLUSH: RXDMA pushed with flush request
+ */
+enum hal_rxdma_error_status {
+	HAL_RXDMA_ERROR_DETECTED = 0,
+	HAL_RXDMA_ROUTING_INSTRUCTION = 1,
+	HAL_RXDMA_RX_FLUSH = 2,
+};
+
+/**
  * struct hal_rx_msdu_desc_info - RX MSDU Descriptor
  * @msdu_flags: [0] first_msdu_in_mpdu
  *              [1] last_msdu_in_mpdu
@@ -421,6 +435,17 @@ enum hal_rx_mpdu_desc_flags {
 
 /* TODO: Convert the following structure fields accesseses to offsets */
 
+#ifdef CONFIG_BORON
+#define HAL_RX_REO_BUFFER_ADDR_39_32_GET(reo_desc)	\
+	(HAL_RX_BUFFER_ADDR_39_32_GET(&			\
+	(((struct reo_destination_ring *)		\
+		reo_desc)->buf_or_link_desc_virt_addr_or_addr_info)))
+
+#define HAL_RX_REO_BUFFER_ADDR_31_0_GET(reo_desc)	\
+	(HAL_RX_BUFFER_ADDR_31_0_GET(&			\
+	(((struct reo_destination_ring *)		\
+		reo_desc)->buf_or_link_desc_virt_addr_or_addr_info)))
+#else
 #define HAL_RX_REO_BUFFER_ADDR_39_32_GET(reo_desc)	\
 	(HAL_RX_BUFFER_ADDR_39_32_GET(&			\
 	(((struct reo_destination_ring *)		\
@@ -430,6 +455,7 @@ enum hal_rx_mpdu_desc_flags {
 	(HAL_RX_BUFFER_ADDR_31_0_GET(&			\
 	(((struct reo_destination_ring *)		\
 		reo_desc)->buf_or_link_desc_addr_info)))
+#endif
 
 #define HAL_RX_REO_BUF_COOKIE_INVALID_RESET(reo_desc)	\
 		(HAL_RX_BUF_COOKIE_INVALID_RESET(&		\
@@ -536,7 +562,11 @@ hal_rx_mpdu_desc_info_get(hal_soc_handle_t hal_soc_hdl, void *desc_addr,
 						       mpdu_desc_info);
 }
 
+#ifdef CONFIG_BORON
+#define HAL_RX_NUM_MSDU_DESC 15
+#else
 #define HAL_RX_NUM_MSDU_DESC 6
+#endif
 #define HAL_RX_MAX_SAVED_RING_DESC 16
 
 /* TODO: rework the structure */
@@ -3055,13 +3085,15 @@ hal_rx_get_reo_error_code(hal_soc_handle_t hal_soc_hdl, hal_ring_desc_t rx_desc)
 
 static inline void
 hal_rx_tlv_csum_err_get(hal_soc_handle_t hal_soc_hdl, uint8_t *rx_tlv_hdr,
-			uint32_t *ip_csum_err, uint32_t *tcp_udp_csum_err)
+			uint32_t *ip_csum_err, uint32_t *tcp_udp_csum_err,
+			uint32_t *ip_frag)
 {
 	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
 
 	return hal_soc->ops->hal_rx_tlv_csum_err_get(rx_tlv_hdr,
 						     ip_csum_err,
-						     tcp_udp_csum_err);
+						     tcp_udp_csum_err,
+						     ip_frag);
 }
 
 static inline void
@@ -3306,6 +3338,18 @@ uint32_t hal_rx_tlv_get_user_rssi(hal_soc_handle_t hal_soc_hdl,
 
 	if (hal_soc->ops->hal_rx_tlv_get_rssi)
 		return hal_soc->ops->hal_rx_tlv_get_rssi(rx_pkt_tlv);
+
+	return 0;
+}
+
+static inline
+uint32_t hal_rx_tlv_get_ppdu_start_ts(hal_soc_handle_t hal_soc_hdl,
+				      uint8_t *rx_tlv_hdr)
+{
+	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
+
+	if (hal_soc->ops->hal_rx_tlv_get_ppdu_start_ts)
+		return hal_soc->ops->hal_rx_tlv_get_ppdu_start_ts(rx_tlv_hdr);
 
 	return 0;
 }

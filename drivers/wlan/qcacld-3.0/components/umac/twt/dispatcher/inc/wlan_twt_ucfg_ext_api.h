@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -334,13 +334,45 @@ void ucfg_twt_get_work_params(struct wlan_objmgr_vdev *vdev,
 			      uint32_t *next_action);
 
 /**
+ * ucfg_twt_cfg_set_requestor() - Set TWT requestor capability
+ * @psoc: Pointer to global PSOC object
+ * @val: pointer to value to be set
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+ucfg_twt_cfg_set_requestor(struct wlan_objmgr_psoc *psoc, bool val);
+
+/**
  * ucfg_twt_cfg_set_responder() - Set TWT responder capability
  * @psoc: Pointer to global PSOC object
  * @val: pointer to value to be set
  *
  * Return: QDF_STATUS
  */
-QDF_STATUS ucfg_twt_cfg_set_responder(struct wlan_objmgr_psoc *psoc, bool val);
+QDF_STATUS
+ucfg_twt_cfg_set_responder(struct wlan_objmgr_psoc *psoc, uint8_t val);
+
+/**
+ * ucfg_twt_cfg_reset_responder() - Reset cfg responder
+ * @psoc: psoc
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS ucfg_twt_cfg_reset_responder(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_twt_get_responder_support_for_ht_vht_mode() - Get twt_responder support
+ * for ht/vht mode
+ * @psoc: global psoc object
+ * @val: output variable to store the value
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+ucfg_twt_get_responder_support_for_ht_vht_mode(struct wlan_objmgr_psoc *psoc,
+					       bool *val);
+
 /**
  * ucfg_twt_get_pmo_allowed() - Get twt allowed
  * @psoc: psoc handler
@@ -369,6 +401,31 @@ ucfg_twt_set_requestor_enable_cmd_in_progress(struct wlan_objmgr_psoc *psoc);
 void
 ucfg_twt_reset_requestor_enable_cmd_in_progress(struct wlan_objmgr_psoc *psoc);
 
+/**
+ * ucfg_twt_resp_check_bit() - check TWT responder INI bit for provided mode.
+ *
+ * @psoc: Pointer to psoc object
+ * @vdev_id: VDEV ID
+ * @mode: device mode
+ * @twt_resp_cfg: TWT responder INI parameter
+ *
+ * Return: true if TWT responder INI bit is set for provided device mode,
+ * otherwise false
+ */
+bool ucfg_twt_resp_check_bit(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
+			     enum QDF_OPMODE mode, uint8_t twt_resp_cfg);
+
+/**
+ * ucfg_twt_send_responder_disable_per_vdev() - This API is wrapper for
+ * function "wlan_twt_send_responder_disable_per_vdev"
+ * @psoc: Pointer to psoc object
+ * @vdev_id: VDEV ID
+ *
+ * Return: QDF status
+ */
+QDF_STATUS
+ucfg_twt_send_responder_disable_per_vdev(struct wlan_objmgr_psoc *psoc,
+					 uint8_t vdev_id);
 #else
 static inline
 QDF_STATUS ucfg_twt_psoc_open(struct wlan_objmgr_psoc *psoc)
@@ -478,8 +535,29 @@ ucfg_twt_get_work_params(
 }
 
 static inline
-QDF_STATUS ucfg_twt_cfg_set_responder(struct wlan_objmgr_psoc *psoc, bool val)
+QDF_STATUS ucfg_twt_cfg_set_requestor(struct wlan_objmgr_psoc *psoc, bool val)
 {
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS
+ucfg_twt_cfg_set_responder(struct wlan_objmgr_psoc *psoc, uint8_t val)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline
+QDF_STATUS ucfg_twt_cfg_reset_responder(struct wlan_objmgr_psoc *psoc)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline
+QDF_STATUS
+ucfg_twt_get_responder_support_for_ht_vht_mode(struct wlan_objmgr_psoc *psoc,
+					       bool *val)
+{
+	*val = false;
 	return QDF_STATUS_SUCCESS;
 }
 
@@ -504,6 +582,20 @@ ucfg_twt_set_requestor_enable_cmd_in_progress(struct wlan_objmgr_psoc *psoc)
 static inline void
 ucfg_twt_reset_requestor_enable_cmd_in_progress(struct wlan_objmgr_psoc *psoc)
 {
+}
+
+static inline bool
+ucfg_twt_resp_check_bit(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
+			enum QDF_OPMODE mode, uint8_t twt_resp_cfg)
+{
+	return false;
+}
+
+static inline QDF_STATUS
+ucfg_twt_send_responder_disable_per_vdev(struct wlan_objmgr_psoc *psoc,
+					 uint8_t vdev_id)
+{
+	return QDF_STATUS_E_NOSUPPORT;
 }
 #endif
 #endif

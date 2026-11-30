@@ -66,7 +66,8 @@ static void mxlogger_testall(struct kunit *test)
 	fp_mxlogger_force_to_host_set_param_cb(val, NULL);
 	fp_mxlogger_force_to_host_get_param_cb(val, NULL);
 
-	mxlogger_unregister_global_observer("FAKE_OBSERVER");
+	mxlogger_unregister_global_observer("FAKE_OBSERVER", 1);
+	mxlogger_unregister_global_observer("FAKE_OBSERVER", 0);
 
 	collect_client.prv = k_mxlogger;
 	fp_mxlogger_collect_init(&collect_client);
@@ -178,5 +179,3 @@ kunit_test_suites(test_suite);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("youknow.choi@samsung.com");
-
-

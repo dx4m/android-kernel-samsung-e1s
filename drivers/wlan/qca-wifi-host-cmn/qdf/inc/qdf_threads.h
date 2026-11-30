@@ -28,12 +28,28 @@
 #include <qdf_types.h>
 #include "i_qdf_threads.h"
 
+/* Function declarations and documentation */
+
+typedef int (*qdf_thread_os_func)(void *data);
+
 typedef __qdf_thread_t qdf_thread_t;
 typedef QDF_STATUS (*qdf_thread_func)(void *context);
 
 /* Function declarations and documentation */
 
 void qdf_sleep(uint32_t ms_interval);
+
+/**
+ *  qdf_sleep_uninterruptible() - QDF wrapper for msleep() Kernel API
+ *  @ms_interval : Number of milliseconds to suspend the current thread.
+ *  A value of 0 may or may not cause the current thread to yield.
+ *
+ *  This function suspends the execution of the current thread
+ *  until the specified time out interval elapses.
+ *
+ *  Return: none
+ */
+void qdf_sleep_uninterruptible(uint32_t ms_interval);
 
 void qdf_sleep_us(uint32_t us_interval);
 
@@ -77,7 +93,7 @@ qdf_thread_t *qdf_create_thread(int (*thread_handler)(void *data), void *data,
  *
  * Return: a new qdf_thread pointer
  */
-qdf_thread_t *qdf_thread_run(qdf_thread_func callback, void *context);
+qdf_thread_t *qdf_thread_run(qdf_thread_os_func callback, void *context);
 
 /**
  * qdf_thread_join() - signal and wait for a thread to stop

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -27,6 +27,8 @@
 #include <wlan_twt_tgt_if_ext_tx_api.h>
 #include <wlan_serialization_api.h>
 #include "wlan_twt_main.h"
+#include "cfg_twt.h"
+#include "wlan_twt_cfg_ext_api.h"
 
 #define TWT_COMMAND_PENDING_FLAG_SET	1
 #define TWT_COMMAND_PENDING_FLAG_RESET	0
@@ -2088,7 +2090,8 @@ wlan_twt_handle_sta_del_dialog_event(struct wlan_objmgr_psoc *psoc,
 	    event->dialog_id != TWT_ALL_SESSIONS_DIALOG_ID &&
 	    event->status != HOST_TWT_DEL_STATUS_ROAMING &&
 	    event->status != HOST_TWT_DEL_STATUS_PEER_INIT_TEARDOWN &&
-	    event->status != HOST_TWT_DEL_STATUS_CONCURRENCY) {
+	    event->status != HOST_TWT_DEL_STATUS_CONCURRENCY &&
+	    event->status != HOST_TWT_DEL_STATUS_MULTIPLE_LINKS_ACTIVE_TERMINATE) {
 		twt_err("Drop TWT Del dialog event for dialog_id:%d status:%d active_cmd:%d",
 			event->dialog_id, event->status, active_cmd);
 
@@ -2103,7 +2106,8 @@ wlan_twt_handle_sta_del_dialog_event(struct wlan_objmgr_psoc *psoc,
 	mlme_twt_osif_teardown_complete_ind(psoc, event);
 
 	if (event->status == HOST_TWT_DEL_STATUS_ROAMING ||
-	    event->status == HOST_TWT_DEL_STATUS_CONCURRENCY)
+	    event->status == HOST_TWT_DEL_STATUS_CONCURRENCY ||
+	    event->status == HOST_TWT_DEL_STATUS_MULTIPLE_LINKS_ACTIVE_TERMINATE)
 		wlan_twt_set_wait_for_notify(psoc, event->vdev_id, true);
 
 	wlan_twt_set_command_in_progress(psoc, &event->peer_macaddr,
@@ -2338,6 +2342,74 @@ fail:
 	return qdf_status;
 }
 
+#ifdef WLAN_FEATURE_11BE_MLO
+/**
+ * wlan_twt_clear_wait_for_notify_flag_for_ml() - Clear wait for notify flag
+ * for ml sta.
+ * @psoc: pointer to psoc object
+ * @vdev: pointer to vdev object
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+wlan_twt_clear_wait_for_notify_flag_for_ml(
+				struct wlan_objmgr_psoc *psoc,
+				struct wlan_objmgr_vdev *vdev)
+{
+	struct wlan_mlo_dev_context *ml_dev_ctx;
+	struct wlan_objmgr_vdev *vdev_iter;
+	uint32_t i;
+	QDF_STATUS status = QDF_STATUS_E_FAILURE;
+
+	ml_dev_ctx = vdev->mlo_dev_ctx;
+	if (!ml_dev_ctx)
+		return QDF_STATUS_E_FAILURE;
+
+	for (i =  0; i < WLAN_UMAC_MLO_MAX_VDEVS; i++) {
+		if (!ml_dev_ctx->wlan_vdev_list[i])
+			continue;
+		vdev_iter = ml_dev_ctx->wlan_vdev_list[i];
+		status = wlan_twt_set_wait_for_notify(
+						psoc,
+						wlan_vdev_get_id(vdev_iter),
+						false);
+	}
+
+	return status;
+}
+#else
+static QDF_STATUS
+wlan_twt_clear_wait_for_notify_flag_for_ml(struct wlan_objmgr_psoc *psoc,
+					   struct wlan_objmgr_vdev *vdev)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+#endif
+
+static QDF_STATUS
+wlan_twt_clear_wait_for_notify_flag(struct wlan_objmgr_psoc *psoc,
+				    uint32_t vdev_id)
+{
+	struct wlan_objmgr_vdev *vdev;
+	QDF_STATUS status;
+
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
+						    WLAN_TWT_ID);
+	if (!vdev)
+		return QDF_STATUS_E_FAILURE;
+
+	if (!wlan_vdev_mlme_is_mlo_vdev(vdev)) {
+		status = wlan_twt_set_wait_for_notify(psoc, vdev_id, false);
+		goto rel;
+	} else {
+		status = wlan_twt_clear_wait_for_notify_flag_for_ml(psoc, vdev);
+	}
+
+rel:
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_TWT_ID);
+	return status;
+}
+
 QDF_STATUS
 wlan_twt_notify_event_handler(struct wlan_objmgr_psoc *psoc,
 			      struct twt_notify_event_param *event)
@@ -2345,8 +2417,9 @@ wlan_twt_notify_event_handler(struct wlan_objmgr_psoc *psoc,
 	QDF_STATUS status;
 
 	if (event->status == HOST_TWT_NOTIFY_EVENT_READY)
-		status = wlan_twt_set_wait_for_notify(psoc, event->vdev_id,
-						      false);
+		status = wlan_twt_clear_wait_for_notify_flag(
+							psoc,
+							event->vdev_id);
 	else
 		status = wlan_twt_update_peer_twt_required_bit(psoc, event);
 
@@ -2488,4 +2561,55 @@ wlan_twt_reset_requestor_enable_cmd_in_progress(struct wlan_objmgr_psoc *psoc)
 
 	qdf_atomic_set(&twt_psoc->twt_requestor_enable_pending,
 		       TWT_COMMAND_PENDING_FLAG_RESET);
+}
+
+QDF_STATUS
+wlan_twt_tgt_caps_get_wake_dur_and_wake_intvl(
+				struct wlan_objmgr_psoc *psoc,
+				uint32_t *min_wake_dur,
+				uint32_t *max_wake_dur,
+				uint32_t *min_wake_intvl,
+				uint32_t *max_wake_intvl)
+{
+	struct twt_psoc_priv_obj *twt_psoc;
+
+	twt_psoc = wlan_objmgr_psoc_get_comp_private_obj(psoc,
+							 WLAN_UMAC_COMP_TWT);
+
+	if (!twt_psoc) {
+		twt_err("null twt psoc priv obj");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	*min_wake_dur = twt_psoc->twt_caps.min_wake_dur;
+	*max_wake_dur = twt_psoc->twt_caps.max_wake_dur;
+	*min_wake_intvl = twt_psoc->twt_caps.min_wake_intvl;
+	*max_wake_intvl = twt_psoc->twt_caps.max_wake_intvl;
+
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS
+wlan_twt_send_responder_disable_per_vdev(struct wlan_objmgr_psoc *psoc,
+					 uint8_t vdev_id)
+{
+	return tgt_twt_send_responder_disable_per_vdev(psoc, vdev_id);
+}
+
+bool wlan_twt_check_responder_bit(struct wlan_objmgr_psoc *psoc,
+				  uint8_t vdev_id, enum QDF_OPMODE device_mode,
+				  uint8_t cfg)
+{
+	switch (device_mode) {
+	case QDF_SAP_MODE:
+		if (policy_mgr_is_vdev_ll_lt_sap(psoc, vdev_id))
+			return TWT_RESPONDER_IS_LL_LT_SAP_PRESENT(cfg);
+		return TWT_RESPONDER_IS_SAP_PRESENT(cfg);
+	case QDF_P2P_GO_MODE:
+		return TWT_RESPONDER_IS_P2P_GO_PRESENT(cfg);
+	default:
+		break;
+	}
+
+	return false;
 }

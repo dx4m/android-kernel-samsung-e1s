@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2020 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -1265,6 +1265,13 @@ send_reject_ap_list_cmd_tlv(wmi_unified_t wmi_handle,
 	wmi_pdev_bssid_disallow_list_config_param *chan_list;
 	struct reject_ap_config_params *reject_list = reject_params->bssid_list;
 	uint8_t num_of_reject_bssid = reject_params->num_of_reject_bssid;
+	uint32_t max_tlvs_len, num_entries_in_single_evt;
+
+	max_tlvs_len = wmi_get_max_msg_len(wmi_handle) - sizeof(*chan_list_fp) -
+		       WMI_TLV_HDR_SIZE;
+	num_entries_in_single_evt = max_tlvs_len / sizeof(*chan_list);
+	if (num_of_reject_bssid > num_entries_in_single_evt)
+		num_of_reject_bssid = num_entries_in_single_evt;
 
 	list_tlv_len = sizeof(*chan_list) * num_of_reject_bssid;
 
@@ -2175,7 +2182,6 @@ static QDF_STATUS send_pdev_set_pcl_cmd_tlv(wmi_unified_t wmi_handle,
 	return QDF_STATUS_SUCCESS;
 }
 
-#ifdef WLAN_POLICY_MGR_ENABLE
 /**
  * send_pdev_set_dual_mac_config_cmd_tlv() - Set dual mac config to FW
  * @wmi_handle: wmi handle
@@ -2231,7 +2237,6 @@ void wmi_policy_mgr_attach_tlv(struct wmi_unified *wmi_handle)
 	ops->send_pdev_set_dual_mac_config_cmd =
 		send_pdev_set_dual_mac_config_cmd_tlv;
 }
-#endif /* WLAN_POLICY_MGR_ENABLE */
 
 /**
  * send_adapt_dwelltime_params_cmd_tlv() - send wmi cmd of adaptive dwelltime

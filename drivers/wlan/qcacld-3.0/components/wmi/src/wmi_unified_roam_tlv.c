@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -31,6 +31,7 @@
 #if defined(FEATURE_DENYLIST_MGR) && defined(WLAN_FEATURE_11BE_MLO)
 #include "wlan_dlm_api.h"
 #endif
+#include "wlan_connectivity_logging.h"
 
 #define WMI_MAC_TO_PDEV_MAP(x) ((x) + (1))
 #define WMI_PDEV_TO_MAC_MAP(x) ((x) - (1))
@@ -384,11 +385,14 @@ send_roam_scan_offload_scan_period_cmd_tlv(
 	 * Convert it to msec and send to firmware
 	 */
 	scan_period_fp->roam_full_scan_period = param->full_scan_period * 1000;
+	scan_period_fp->roam_periodic_scan_interval =
+			param->roam_periodic_scan_interval;
 
-	wmi_debug("roam_scan_period=%d, roam_scan_age=%d, full_scan_period= %u",
+	wmi_debug("roam_scan_period=%d, roam_scan_age=%d, full_scan_period= %u, roam periodic scan interval= %u",
 		  scan_period_fp->roam_scan_period,
 		  scan_period_fp->roam_scan_age,
-		  scan_period_fp->roam_full_scan_period);
+		  scan_period_fp->roam_full_scan_period,
+		  scan_period_fp->roam_periodic_scan_interval);
 
 	wmi_debug("inactiviy time:%d inactive cnt:%d",
 		  scan_period_fp->inactivity_time_period,
@@ -778,6 +782,35 @@ void wmi_ese_attach_tlv(wmi_unified_t wmi_handle)
 	ops->send_plm_start_cmd = send_plm_start_cmd_tlv;
 }
 #endif /* FEATURE_WLAN_ESE */
+
+enum wlan_roam_frame_tx_status
+wmi_get_host_roam_frame_tx_status(WMI_ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS tx_status)
+{
+	switch (tx_status) {
+	case WMI_ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_ACK:
+		return ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_ACK;
+	case WMI_ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_NO_ACK:
+		return ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_NO_ACK;
+	case WMI_ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_FAIL:
+		return ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_FAIL;
+	case WMI_ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_FILTERED:
+		return ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_FILTERED;
+	case WMI_ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TXOP_ABORT:
+		return ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TXOP_ABORT;
+	case WMI_ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_TID_DEL:
+		return ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_TID_DEL;
+	case WMI_ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_SW_ABORT:
+		return ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_SW_ABORT;
+	case WMI_ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_MIG_DROP:
+		return ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_MIG_DROP;
+	case WMI_ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_MLO_TID_MIG:
+		return ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_MLO_TID_MIG;
+	default:
+		break;
+	}
+
+	return ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_INVALID;
+}
 
 /**
  * convert_roam_trigger_reason() - Function to convert unified Roam trigger
@@ -1610,12 +1643,14 @@ static QDF_STATUS send_set_roam_trigger_cmd_tlv(wmi_unified_t wmi_handle,
 		wmi_fill_default_roam_trigger_parameters(&trigger_parameters[i],
 							 i);
 
+	/* Fill WTC roam trigger parameters */
 	roam_trigger_parameters =
 		&trigger_parameters[WMI_ROAM_TRIGGER_REASON_WTC_BTM];
 	roam_trigger_parameters->trigger_reason =
-			WMI_ROAM_TRIGGER_REASON_WTC_BTM;
+				WMI_ROAM_TRIGGER_REASON_WTC_BTM;
 	if (triggers->vendor_btm_param.user_roam_reason == 0)
 		roam_trigger_parameters->enable = 1;
+
 	roam_trigger_parameters->scan_mode =
 		convert_roam_trigger_scan_mode(triggers->vendor_btm_param.scan_freq_scheme);
 	roam_trigger_parameters->trigger_rssi_threshold =
@@ -1630,6 +1665,15 @@ static QDF_STATUS send_set_roam_trigger_cmd_tlv(wmi_unified_t wmi_handle,
 			triggers->roam_score_delta;
 	roam_trigger_parameters->reason_code =
 			triggers->vendor_btm_param.user_roam_reason;
+	wmi_debug("WTC_BTM: enable:%d scan_mode:%d rssi_thres:%d cand_min_rssi_thres:%d cand_ap_min_rssi_thres: 2.4 Ghz[%d] 5 Ghz[%d], 6 Ghz[%d] reason_code:%d",
+		  roam_trigger_parameters->enable,
+		  roam_trigger_parameters->scan_mode,
+		  roam_trigger_parameters->trigger_rssi_threshold,
+		  roam_trigger_parameters->cand_ap_min_rssi_threshold,
+		  roam_trigger_parameters->cand_ap_min_rssi_threshold_5g,
+		  roam_trigger_parameters->cand_ap_min_rssi_threshold_6g,
+		  roam_trigger_parameters->roam_score_delta_percentage,
+		  roam_trigger_parameters->reason_code);
 
 	if (wmi_service_enabled(wmi_handle,
 			wmi_service_configure_roam_trigger_param_support)) {
@@ -1642,67 +1686,45 @@ static QDF_STATUS send_set_roam_trigger_cmd_tlv(wmi_unified_t wmi_handle,
 				continue;
 
 			wmi_fill_score_delta_params(roam_trigger_parameters,
-						    triggers,
-						    i);
+						    triggers, i);
 			if (i == ROAM_TRIGGER_REASON_IDLE &&
-			    (trigger_reason_bitmask &
-			     BIT(WMI_ROAM_TRIGGER_REASON_IDLE)))
+			    (QDF_HAS_PARAM(trigger_reason_bitmask,
+					   WMI_ROAM_TRIGGER_REASON_IDLE)))
 				roam_trigger_parameters->enable = 1;
 			else
 				roam_trigger_parameters->enable = 0;
 		}
 
-		wmi_fill_min_rssi_params(&trigger_parameters[WMI_ROAM_TRIGGER_REASON_NONE],
-					 triggers,
-					 DEAUTH_MIN_RSSI);
-		wmi_fill_min_rssi_params(&trigger_parameters[WMI_ROAM_TRIGGER_REASON_NONE],
-					 triggers,
-					 BMISS_MIN_RSSI);
-		wmi_fill_min_rssi_params(&trigger_parameters[WMI_ROAM_TRIGGER_REASON_NONE],
-					 triggers,
-					 MIN_RSSI_2G_TO_5G_ROAM);
+		if (QDF_HAS_PARAM(trigger_reason_bitmask,
+				  ROAM_TRIGGER_REASON_DEAUTH))
+			wmi_fill_min_rssi_params(trigger_parameters, triggers,
+						 DEAUTH_MIN_RSSI);
+
+		if (QDF_HAS_PARAM(trigger_reason_bitmask,
+				  ROAM_TRIGGER_REASON_BMISS))
+			wmi_fill_min_rssi_params(trigger_parameters, triggers,
+						 BMISS_MIN_RSSI);
+
+		if (QDF_HAS_PARAM(trigger_reason_bitmask,
+				  ROAM_TRIGGER_REASON_HIGH_RSSI))
+			wmi_fill_min_rssi_params(trigger_parameters, triggers,
+						 MIN_RSSI_2G_TO_5G_ROAM);
 	}
 
-	if (trigger_reason_bitmask &
-	    BIT(WMI_ROAM_TRIGGER_REASON_PMK_TIMEOUT))
-		trigger_parameters[WMI_ROAM_TRIGGER_REASON_PMK_TIMEOUT].enable = 1;
-	else
-		trigger_parameters[WMI_ROAM_TRIGGER_REASON_PMK_TIMEOUT].enable = 0;
+	trigger_parameters[WMI_ROAM_TRIGGER_REASON_PMK_TIMEOUT].enable =
+			QDF_HAS_PARAM(trigger_reason_bitmask,
+				      WMI_ROAM_TRIGGER_REASON_PMK_TIMEOUT);
 
-	if (BIT(ROAM_TRIGGER_REASON_PER) & roam_scan_scheme_bitmap) {
-		trigger_parameters[ROAM_TRIGGER_REASON_PER].scan_mode =
-			ROAM_TRIGGER_SCAN_MODE_PARTIAL;
-		trigger_parameters[ROAM_TRIGGER_REASON_PER].enable = 1;
-	}
+	for (i = 0; i < WMI_ROAM_TRIGGER_EXT_REASON_MAX; i++) {
+		if (!(QDF_HAS_PARAM(roam_scan_scheme_bitmap, i)))
+			continue;
 
-	if (BIT(ROAM_TRIGGER_REASON_BTC) & roam_scan_scheme_bitmap) {
-		trigger_parameters[ROAM_TRIGGER_REASON_BTC].scan_mode =
-			ROAM_TRIGGER_SCAN_MODE_PARTIAL;
-		trigger_parameters[ROAM_TRIGGER_REASON_BTC].enable = 1;
-	}
+		if (!QDF_HAS_PARAM(trigger_reason_bitmask, i))
+			continue;
 
-	if (BIT(ROAM_TRIGGER_REASON_BMISS) & roam_scan_scheme_bitmap) {
-		trigger_parameters[ROAM_TRIGGER_REASON_BMISS].scan_mode =
-			ROAM_TRIGGER_SCAN_MODE_PARTIAL;
-		trigger_parameters[ROAM_TRIGGER_REASON_BMISS].enable = 1;
-	}
-
-	if (BIT(ROAM_TRIGGER_REASON_LOW_RSSI) & roam_scan_scheme_bitmap) {
-		trigger_parameters[ROAM_TRIGGER_REASON_LOW_RSSI].scan_mode =
-			ROAM_TRIGGER_SCAN_MODE_PARTIAL;
-		trigger_parameters[ROAM_TRIGGER_REASON_LOW_RSSI].enable = 1;
-	}
-
-	if (BIT(ROAM_TRIGGER_REASON_BTM) & roam_scan_scheme_bitmap) {
-		trigger_parameters[ROAM_TRIGGER_REASON_BTM].scan_mode =
-			ROAM_TRIGGER_SCAN_MODE_PARTIAL;
-		trigger_parameters[ROAM_TRIGGER_REASON_BTM].enable = 1;
-	}
-
-	if (BIT(ROAM_TRIGGER_REASON_BSS_LOAD) & roam_scan_scheme_bitmap) {
-		trigger_parameters[ROAM_TRIGGER_REASON_BSS_LOAD].scan_mode =
-			ROAM_TRIGGER_SCAN_MODE_PARTIAL;
-		trigger_parameters[ROAM_TRIGGER_REASON_BSS_LOAD].enable = 1;
+		trigger_parameters[i].enable = true;
+		trigger_parameters[i].scan_mode =
+				ROAM_TRIGGER_SCAN_MODE_PARTIAL;
 	}
 
 	for (i = 0; i < WMI_ROAM_TRIGGER_EXT_REASON_MAX; i++) {
@@ -1711,7 +1733,7 @@ static QDF_STATUS send_set_roam_trigger_cmd_tlv(wmi_unified_t wmi_handle,
 	}
 
 	total_tlv_len += num_triggers_enabled *
-			sizeof(wmi_configure_roam_trigger_parameters);
+			 sizeof(wmi_configure_roam_trigger_parameters);
 	len += WMI_TLV_HDR_SIZE + total_tlv_len;
 	buf = wmi_buf_alloc(wmi_handle, len);
 	if (!buf) {
@@ -1728,11 +1750,10 @@ static QDF_STATUS send_set_roam_trigger_cmd_tlv(wmi_unified_t wmi_handle,
 
 	cmd->vdev_id = triggers->vdev_id;
 	cmd->trigger_reason_bitmask = trigger_reason_bitmask;
-	wmi_debug("RSO_CFG: Received trigger bitmap: 0x%x converted trigger_bitmap: 0x%x",
-		  triggers->trigger_bitmap, cmd->trigger_reason_bitmask);
 	cmd->trigger_reason_bitmask |= get_internal_mandatory_roam_triggers();
-	wmi_debug("RSO_CFG: vdev id: %d final trigger_bitmap: 0x%x roam_scan_scheme:0x%x num_triggers_enabled:%d",
-		  cmd->vdev_id, cmd->trigger_reason_bitmask,
+	wmi_debug("RSO_CFG: vdev:%d input_trigger_bmap:0x%x final_trigger_bmap: 0x%x roam_scan_scheme:0x%x num_triggers:%d",
+		  cmd->vdev_id, triggers->trigger_bitmap,
+		  cmd->trigger_reason_bitmask,
 		  roam_scan_scheme_bitmap, num_triggers_enabled);
 
 	buf_ptr += sizeof(wmi_roam_enable_disable_trigger_reason_fixed_param);
@@ -1743,12 +1764,12 @@ static QDF_STATUS send_set_roam_trigger_cmd_tlv(wmi_unified_t wmi_handle,
 	roam_trigger_parameters =
 		(wmi_configure_roam_trigger_parameters *)buf_ptr;
 	for (i = 0; i < WMI_ROAM_TRIGGER_EXT_REASON_MAX; i++) {
-		if (trigger_parameters[i].enable) {
-			qdf_mem_copy(roam_trigger_parameters,
-				     &trigger_parameters[i],
-				     sizeof(wmi_configure_roam_trigger_parameters));
-			roam_trigger_parameters++;
-		}
+		if (!trigger_parameters[i].enable)
+			continue;
+
+		qdf_mem_copy(roam_trigger_parameters, &trigger_parameters[i],
+			     sizeof(wmi_configure_roam_trigger_parameters));
+		roam_trigger_parameters++;
 	}
 
 	wmi_mtrace(WMI_ROAM_ENABLE_DISABLE_TRIGGER_REASON_CMDID,
@@ -1966,24 +1987,6 @@ wmi_get_converted_roam_eapol_subtype(
 	return 0;
 }
 
-static enum qdf_dp_tx_rx_status
-wmi_get_converted_tx_status(
-		WMI_ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS roam_tx_status)
-{
-	switch (roam_tx_status) {
-	case WMI_ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_ACK:
-		return QDF_TX_RX_STATUS_OK;
-	case WMI_ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_NO_ACK:
-		return QDF_TX_RX_STATUS_NO_ACK;
-	case WMI_ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_FAIL:
-		return QDF_TX_RX_STATUS_DROP;
-	default:
-		break;
-	}
-
-	return QDF_TX_RX_STATUS_INVALID;
-}
-
 #define WLAN_FC0_SUBTYPE_SHIFT              4
 #define WLAN_FRAME_INFO_TYPE_OFFSET         0
 #define WLAN_FRAME_INFO_SUBTYPE_OFFSET      2
@@ -2070,7 +2073,7 @@ extract_roam_frame_info_tlv(wmi_unified_t wmi_handle, void *evt_buf,
 		    dst_buf->subtype == MGMT_SUBTYPE_ASSOC_REQ ||
 		    dst_buf->subtype == MGMT_SUBTYPE_REASSOC_REQ ||
 		    dst_buf->type == ROAM_FRAME_INFO_FRAME_TYPE_EXT) {
-			dst_buf->tx_status = wmi_get_converted_tx_status(
+			dst_buf->tx_status = wmi_get_host_roam_frame_tx_status(
 							src_data->status_code);
 			dst_buf->status_code = 0;
 		}
@@ -2962,6 +2965,15 @@ extract_btm_denylist_event(wmi_unified_t wmi_handle,
 		roam_denylist->reject_reason =
 				wmi_get_reject_reason(src_list->reason);
 		roam_denylist->source = src_list->source;
+		if (src_list->ml_failed_link_combo_count >
+		    WMI_MAX_FAILED_LINK_COMBO_COUNT) {
+			wmi_err("link_count size %d exceeds max combo_count size %d",
+				src_list->ml_failed_link_combo_count,
+				WMI_MAX_FAILED_LINK_COMBO_COUNT);
+			qdf_mem_free(dst_list);
+
+			return QDF_STATUS_E_INVAL;
+		}
 		roam_update_mlo_bl_info(roam_denylist, src_list);
 		roam_denylist++;
 		src_list++;
@@ -3102,6 +3114,7 @@ extract_roam_stats_event_tlv(wmi_unified_t wmi_handle, uint8_t *evt_buf,
 	uint8_t num_tlv = 0, num_chan = 0, num_ap = 0, num_rpt = 0;
 	uint8_t num_trigger_reason = 0;
 	uint32_t rem_len;
+	uint16_t max_len;
 	QDF_STATUS status;
 
 	param_buf = (WMI_ROAM_STATS_EVENTID_param_tlvs *)evt_buf;
@@ -3134,7 +3147,12 @@ extract_roam_stats_event_tlv(wmi_unified_t wmi_handle, uint8_t *evt_buf,
 	else
 		num_trigger_reason = 0;
 
-	rem_len = WMI_SVC_MSG_MAX_SIZE - sizeof(*fixed_param);
+	max_len = wmi_get_max_msg_len(wmi_handle);
+
+	if (max_len < WMI_SVC_MSG_MAX_SIZE)
+		max_len = WMI_SVC_MSG_MAX_SIZE;
+
+	rem_len = max_len - sizeof(*fixed_param);
 	if (rem_len < num_trigger_reason * sizeof(wmi_roam_trigger_reason)) {
 		wmi_err_rl("Invalid roam trigger data");
 		return QDF_STATUS_E_INVAL;
@@ -3691,6 +3709,12 @@ extract_roam_vendor_control_param_event_tlv(wmi_unified_t wmi_handle,
 
 	if (len < (sizeof(*fixed_param) + (num_entries * sizeof(*src_list)))) {
 		wmi_err("Invalid length: %d", len);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (num_entries > MAX_VENDOR_CONTROL_PARAMS) {
+		wmi_err("Too many vendor control params: %u (max allowed: %u)",
+			num_entries, MAX_VENDOR_CONTROL_PARAMS);
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -5358,6 +5382,8 @@ void update_mlo_prefer_percentage(struct wlan_objmgr_psoc *psoc,
 {}
 #endif
 
+#define BAND_IDX_MAX 0xFFFFFFFF
+
 /**
  * send_roam_scan_offload_ap_profile_cmd_tlv() - set roam ap profile in fw
  * @wmi_handle: wmi handle
@@ -5381,10 +5407,12 @@ send_roam_scan_offload_ap_profile_cmd_tlv(wmi_unified_t wmi_handle,
 	wmi_roam_score_delta_param *score_delta_param;
 	wmi_roam_cnd_min_rssi_param *min_rssi_param;
 	wmi_owe_ap_profile *owe_ap_profile;
+	wmi_roam_cnd_vendor_scoring_param *vendor_score_param;
 	enum roam_trigger_reason trig_reason;
 	uint32_t *authmode_list;
 	int8_t mlo_prefer_percentage = 0;
 	wmi_ssid *ssid;
+	uint8_t num_triggers_enabled = 0;
 	int i;
 
 	len = sizeof(wmi_roam_ap_profile_fixed_param) + sizeof(wmi_ap_profile);
@@ -5392,13 +5420,21 @@ send_roam_scan_offload_ap_profile_cmd_tlv(wmi_unified_t wmi_handle,
 
 	if (!wmi_service_enabled(wmi_handle,
 			wmi_service_configure_roam_trigger_param_support)) {
+		for (i = 0; i < ROAM_TRIGGER_REASON_MAX; i++) {
+			if (ap_profile->score_delta_param[i].roam_score_delta !=
+			    ROAM_MAX_CFG_VALUE)
+				num_triggers_enabled++;
+		}
 		len += WMI_TLV_HDR_SIZE;
-		len += ROAM_TRIGGER_REASON_MAX * sizeof(*score_delta_param);
+		len += num_triggers_enabled * sizeof(*score_delta_param);
 		len += WMI_TLV_HDR_SIZE;
 		len += NUM_OF_ROAM_MIN_RSSI * sizeof(*min_rssi_param);
 	} else {
 		len += 2 * WMI_TLV_HDR_SIZE;
 	}
+
+	if (ap_profile->param.vendor_roam_score_algorithm)
+		len += sizeof(*vendor_score_param);
 
 	if (ap_profile->owe_ap_profile.is_owe_transition_conn) {
 		len += WMI_TLV_HDR_SIZE;
@@ -5492,8 +5528,10 @@ send_roam_scan_offload_ap_profile_cmd_tlv(wmi_unified_t wmi_handle,
 	update_mlo_prefer_percentage(wmi_handle->soc->wmi_psoc,
 				     &mlo_prefer_percentage);
 	score_param->mlo_etp_weightage_pcnt = mlo_prefer_percentage;
+	score_param->mcc_score_factor_pcnt =
+			ap_profile->param.sta_sap_mcc_weightage;
 	send_update_mlo_roam_params(score_param, ap_profile);
-	wmi_debug("Score params weightage: disable_bitmap %x rssi %d ht %d vht %d he %d BW %d band %d NSS %d ESP %d BF %d PCL %d OCE WAN %d APTX %d roam score algo %d subnet id %d sae-pk %d security %d mlo_etp_weight_pct %d",
+	wmi_debug("Score params weightage: disable_bitmap %x rssi %d ht %d vht %d he %d BW %d band %d NSS %d ESP %d BF %d PCL %d OCE WAN %d APTX %d roam score algo %d subnet id %d sae-pk %d security %d mlo_etp_weight_pct %d sta_sap_mcc_pcnt %d",
 		  score_param->disable_bitmap, score_param->rssi_weightage_pcnt,
 		  score_param->ht_weightage_pcnt,
 		  score_param->vht_weightage_pcnt,
@@ -5510,7 +5548,8 @@ send_roam_scan_offload_ap_profile_cmd_tlv(wmi_unified_t wmi_handle,
 		  score_param->oce_ap_subnet_id_weightage_pcnt,
 		  score_param->sae_pk_ap_weightage_pcnt,
 		  score_param->security_weightage_pcnt,
-		  score_param->mlo_etp_weightage_pcnt);
+		  score_param->mlo_etp_weightage_pcnt,
+		  score_param->mcc_score_factor_pcnt);
 
 	score_param->bw_scoring.score_pcnt = ap_profile->param.bw_index_score;
 	score_param->band_scoring.score_pcnt =
@@ -5604,15 +5643,6 @@ send_roam_scan_offload_ap_profile_cmd_tlv(wmi_unified_t wmi_handle,
 
 	if (!wmi_service_enabled(wmi_handle,
 			wmi_service_configure_roam_trigger_param_support)) {
-		uint8_t i;
-		uint8_t num_triggers_enabled = 0;
-
-		for (i = 0; i < ROAM_TRIGGER_REASON_MAX; i++) {
-			if (ap_profile->score_delta_param[i].roam_score_delta !=
-			    ROAM_MAX_CFG_VALUE)
-				num_triggers_enabled++;
-		}
-
 		WMITLV_SET_HDR(buf_ptr, WMITLV_TAG_ARRAY_STRUC,
 			       (num_triggers_enabled * sizeof(*score_delta_param)));
 		buf_ptr += WMI_TLV_HDR_SIZE;
@@ -5686,10 +5716,34 @@ send_roam_scan_offload_ap_profile_cmd_tlv(wmi_unified_t wmi_handle,
 		buf_ptr += WMI_TLV_HDR_SIZE;
 	}
 
-	/* set zero TLV's for roam_cnd_vendor_scoring_param */
-	WMITLV_SET_HDR(buf_ptr, WMITLV_TAG_ARRAY_STRUC,
-		       WMITLV_GET_STRUCT_TLVLEN(0));
-	buf_ptr += WMI_TLV_HDR_SIZE;
+	if (ap_profile->param.vendor_roam_score_algorithm) {
+		WMITLV_SET_HDR(buf_ptr, WMITLV_TAG_ARRAY_STRUC,
+			       sizeof(*vendor_score_param));
+		buf_ptr += WMI_TLV_HDR_SIZE;
+
+		vendor_score_param = (wmi_roam_cnd_vendor_scoring_param *)buf_ptr;
+		WMITLV_SET_HDR(&vendor_score_param->tlv_header,
+			       WMITLV_TAG_STRUC_wmi_roam_cnd_vendor_scoring_param,
+			       WMITLV_GET_STRUCT_TLVLEN(wmi_roam_cnd_vendor_scoring_param));
+		vendor_score_param->band_idx = BAND_IDX_MAX;
+		vendor_score_param->band_weight_2GHz =
+			ap_profile->param.band_2g_weightage;
+		vendor_score_param->band_weight_5GHz =
+			ap_profile->param.band_5g_weightage;
+		vendor_score_param->band_weight_6GHz =
+			ap_profile->param.band_6g_weightage;
+
+		wmi_debug("Band weight 2 GHz:%d Band weight 5 GHz:%d, Band weight 6 GHz:%d",
+			  vendor_score_param->band_weight_2GHz,
+			  vendor_score_param->band_weight_5GHz,
+			  vendor_score_param->band_weight_6GHz);
+		buf_ptr += sizeof(*vendor_score_param);
+	} else {
+		/* set zero TLV's for roam_cnd_vendor_scoring_param */
+		WMITLV_SET_HDR(buf_ptr, WMITLV_TAG_ARRAY_STRUC,
+			       WMITLV_GET_STRUCT_TLVLEN(0));
+		buf_ptr += WMI_TLV_HDR_SIZE;
+	}
 
 	if (ap_profile->owe_ap_profile.is_owe_transition_conn) {
 		WMITLV_SET_HDR(buf_ptr, WMITLV_TAG_ARRAY_STRUC,
@@ -6245,7 +6299,10 @@ send_disconnect_roam_params_tlv(wmi_unified_t wmi_handle,
 
 	cmd->vdev_id = req->vdev_id;
 	cmd->enable = req->enable;
-	wmi_debug("RSO_CFG: vdev_id:%d enable:%d", cmd->vdev_id, cmd->enable);
+	cmd->self_roaming_re_enable_time =
+		req->reconnect_disallow_period;
+	wmi_debug("RSO_CFG: vdev_id:%d enable:%d self_roaming_re_enable_time %d ",
+		  cmd->vdev_id, cmd->enable, cmd->self_roaming_re_enable_time);
 
 	wmi_mtrace(WMI_ROAM_DEAUTH_CONFIG_CMDID, cmd->vdev_id, 0);
 	if (wmi_unified_cmd_send(wmi_handle, buf, len,

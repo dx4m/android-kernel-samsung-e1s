@@ -63,6 +63,10 @@
 #include "mlme.h"
 #endif
 
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+#include "slsi_wondertap.h"
+#endif
+
 char *slsi_mib_file = "wlan.hcf";
 module_param_named(mib_file, slsi_mib_file, charp, S_IRUGO | S_IWUSR);
 MODULE_PARM_DESC(mib_file, "mib data filename");
@@ -947,6 +951,11 @@ int __init slsi_dev_load(void)
 	return 0;
 #endif
 
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+	if (slsi_wondertap_pdrv_register())
+		SLSI_INFO_NODEV("slsi_wondertap_pdrv_register failed - continuing\n");
+#endif
+
 	if (slsi_udi_init())
 		SLSI_INFO_NODEV("Failed to init udi - continuing\n");
 
@@ -1008,7 +1017,9 @@ void __exit slsi_dev_unload(void)
 	sap_test_deinit();
 
 	slsi_sm_service_driver_unregister();
-
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+	slsi_wondertap_pdrv_unregister();
+#endif
 	slsi_udi_deinit();
 	slsi_destroy_sysfs_softap_info();
 

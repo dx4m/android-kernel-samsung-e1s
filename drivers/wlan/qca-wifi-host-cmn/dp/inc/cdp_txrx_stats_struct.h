@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -118,8 +118,14 @@
 #define WME_AC_VO    3    /* voice */
 #define WME_AC_MAX   4    /* MAX AC Value */
 
+#ifdef CONFIG_BORON
+#define CDP_MAX_RX_RINGS 9  /* max rx rings */
+#define CDP_MAX_TX_COMP_RINGS 7 /* max tx/completion rings */
+#else
 #define CDP_MAX_RX_RINGS 8  /* max rx rings */
 #define CDP_MAX_TX_COMP_RINGS 5 /* max tx/completion rings */
+#endif /* CONFIG_BORON */
+
 #define CDP_MAX_TX_COMP_PPE_RING (CDP_MAX_TX_COMP_RINGS - 1)
 #define CDP_MAX_RX_WBM_RINGS 1 /* max rx wbm rings */
 
@@ -1107,12 +1113,14 @@ enum cdp_rx_sw_drop {
  * @min_delay: minimum delay
  * @max_delay: maximum delay
  * @avg_delay: average delay
+ * @count: count
  */
 struct cdp_delay_stats {
 	uint64_t delay_bucket[CDP_DELAY_BUCKET_MAX];
 	uint32_t min_delay;
 	uint32_t max_delay;
 	uint32_t avg_delay;
+	uint64_t count;
 };
 
 #ifdef WLAN_FEATURE_UL_JITTER
@@ -1800,7 +1808,9 @@ struct cdp_rx_err_proto_stats {
  * @rekey_tx_comp_failures: GroupRekey Tx completion count
  * @proto: DP protocol stats
  * @hwtx_delay_tsf : store vdev level ul delay stats when tsf report enabled
- * @hwtx_jitter_tsf : store vdev level ul delay jitter stats when tsf report enabled
+ * @hwtx_ul_jitter : ul delay jitter stats when ul delay is enabled
+ * @hwtx_ul_jitter_tsf:ul delay jitter stats when TSF report is enabled
+ * @hwtx_ul_jitter_fw: ul delay jitter stats when UL report to FW is enabled
  * @tx_ppdu_duration: Tx PPDU Duration
  */
 struct cdp_tx_stats {
@@ -1939,7 +1949,9 @@ struct cdp_tx_stats {
 #endif
 #ifdef WLAN_FEATURE_UL_JITTER
 	struct cdp_hist_stats hwtx_delay_tsf;
-	struct cdp_hist_stats hwtx_jitter_tsf;
+	struct cdp_hist_stats hwtx_ul_jitter;
+	struct cdp_hist_stats hwtx_ul_jitter_tsf;
+	struct cdp_hist_stats hwtx_ul_jitter_fw;
 #endif
 	uint64_t tx_ppdu_duration;
 };
@@ -2196,6 +2208,9 @@ struct cdp_rx_stats {
  * @dropped.drop_ingress: Packets dropped during Umac reset
  * @dropped.invalid_peer_id_in_exc_path:
  * @dropped.tx_mcast_drop:
+ * @dropped.push_head_fail: dropped during nbuf metadata alignment
+ * @dropped.prep_metadata_fail: dropped during metadata prepare
+ * @dropped.multipass_en: Packets dropped in multipass_enable path
  * @mesh: mesh packet information
  * @mesh.exception_fw: packets sent to fw
  * @mesh.completion_fw: packets completions received from fw
@@ -2263,6 +2278,11 @@ struct cdp_tx_ingress_stats {
 		uint32_t invalid_peer_id_in_exc_path;
 		uint32_t tx_mcast_drop;
 		uint32_t fw2wbm_tx_drop;
+#if defined(WLAN_MAX_PDEVS) && (WLAN_MAX_PDEVS == 1)
+		uint32_t push_head_fail;
+		uint32_t prep_metadata_fail;
+		uint32_t multipass_en;
+#endif
 	} dropped;
 
 	struct {
@@ -3087,6 +3107,9 @@ struct cdp_per_cpu_packets {
  * @tx.tx_comp_loop_pkt_limit_hit: TX Comp loop packet limit hit
  * @tx.hp_oos2: Head pointer Out of sync at the end of dp_tx_comp_handler
  * @tx.tx_comp_exception: tx desc freed as part of vdev detach
+ * @tx.tx_desc_duplicate: no of duplicate tx desc(already reaped)
+ * @tx.tx_desc_unused: no of unused tx desc
+ * @tx.tx_desc_pdev_down: no of tx desc when pdev is down
  * @rx:
  * @rx.ingress: Total rx packets count
  * @rx.err_ring_pkts: Total Packets in Rx Error ring
@@ -3174,6 +3197,9 @@ struct cdp_soc_stats {
 		uint32_t tx_comp_loop_pkt_limit_hit;
 		uint32_t hp_oos2;
 		uint32_t tx_comp_exception;
+		uint32_t tx_desc_duplicate;
+		uint32_t tx_desc_unused;
+		uint32_t tx_desc_pdev_down;
 	} tx;
 
 	struct {
@@ -3545,6 +3571,7 @@ struct cdp_pdev_stats {
 		uint32_t x86_fail;
 		uint32_t low_thresh_intrs;
 		int32_t free_list;
+		uint32_t nbuf_alloc_succ;
 	} replenish;
 
 	uint32_t rx_raw_pkts;
@@ -3838,5 +3865,177 @@ struct cdp_pdev_tx_capture_stats {
 #ifdef WLAN_TX_PKT_CAPTURE_ENH_BE
 	uint32_t dp_tx_pkt_cap_stats[CDP_TX_PKT_CAP_TYPE_MAX];
 #endif
+};
+
+#define CDP_PERC_BUCKET_SIZE	5
+#define CDP_HIST_BUCKET_SIZE	8
+#define CDP_MAX_DATA_AC		4
+
+/*
+ * cdp_latency_hist_bucket - Tx latency count histogram
+ * @index_0 = 0_5 ms count
+ * @index_1 = 5_10 ms count
+ * @index_2 = 10_20 ms count
+ * @index_3 = 20_30 ms count
+ * @index_4 = 30_50 ms count
+ * @index_5 = 50_100 ms count
+ * @index_6 = 100_200 ms count
+ * @index_7 = 200+ ms count
+ */
+extern uint16_t cdp_latency_hist_bucket[];
+
+/*
+ * cdp_latency_perc_bucket - Tx latency percetile value
+ * @index_0 = 50 percentile value in ms
+ * @index_1 = 75 percentile value in ms
+ * @index_2 = 90 percentile value in ms
+ * @index_3 = 95 percentile value in ms
+ * @index_4 = 99 percentile value in ms
+ */
+extern uint16_t cdp_latency_perc_bucket[];
+
+/**
+ * enum cdp_latency_percentile - Percentile stats index
+ * @P50_LATENCY_IDX: 50 percentile index
+ * @P75_LATENCY_IDX: 75 percentile index
+ * @P90_LATENCY_IDX: 90 percentile index
+ * @P95_LATENCY_IDX: 95 percentile index
+ * @P99_LATENCY_IDX: 99 percentile index
+ * @MAX_PERC_LATENCY_IDX: Max index
+ *
+ */
+enum cdp_latency_percentile {
+	P50_LATENCY_IDX,
+	P75_LATENCY_IDX,
+	P90_LATENCY_IDX,
+	P95_LATENCY_IDX,
+	P99_LATENCY_IDX,
+	MAX_PERC_LATENCY_IDX
+};
+
+/**
+ * enum cdp_report_type - Report Type
+ * @REPORT_TYPE_HISTOGRAM: Histogram
+ * @REPORT_TYPE_PERCENTILE: Percentile
+ * @REPORT_TYPE_MAX: Max
+ */
+enum cdp_report_type {
+	REPORT_TYPE_HISTOGRAM,
+	REPORT_TYPE_PERCENTILE,
+	REPORT_TYPE_MAX
+};
+
+/**
+ * enum cdp_report_method: Report Method
+ * @SOLICITED_PERIODIC: Periodic
+ * @SOLICITED_ON_DEMAND: On demand
+ * @SOLICITED_TRIGGERED: Triggered
+ * @SOLICITED_MAX: Max
+ */
+enum cdp_report_method {
+	SOLICITED_PERIODIC,
+	SOLICITED_ON_DEMAND,
+	SOLICITED_TRIGGERED,
+	SOLICITED_MAX
+};
+
+/**
+ * struct cdp_qos_latency_stats - Latency Stats enable
+ * @type: Report type
+ * @method: Report method
+ * @enable: Enable/Disable report
+ */
+struct cdp_qos_latency_stats {
+	enum cdp_report_type type;
+	enum cdp_report_method method;
+	bool enable;
+};
+
+/**
+ * enum cdp_report_granularity - Report granularity
+ * @CDP_REPORT_GRAN_TID: Per TID
+ * @CDP_REPORT_GRAN_AC: Per AC
+ * @CDP_REPORT_GRAN_AGGR: Aggregated
+ * @CDP_REPORT_GRAN_MAX: Max type
+ */
+enum cdp_report_granularity {
+	CDP_REPORT_GRAN_TID,
+	CDP_REPORT_GRAN_AC,
+	CDP_REPORT_GRAN_AGGR,
+	CDP_REPORT_GRAN_MAX
+};
+
+/**
+ * struct cdp_ac_hist_stats - Per AC histogram stats
+ * @stats: stats buffer
+ */
+struct cdp_ac_hist_stats {
+	uint32_t stats[CDP_MAX_DATA_AC][CDP_HIST_BUCKET_SIZE];
+};
+
+/**
+ * struct cdp_ac_perc_stats - Per AC percentile stats
+ * @stats: stats buffer
+ */
+struct cdp_ac_perc_stats {
+	uint32_t stats[CDP_MAX_DATA_AC][CDP_PERC_BUCKET_SIZE];
+};
+
+/**
+ * struct cdp_tid_hist_stats - Per TID histogram stats
+ * @stats: stats buffer
+ */
+struct cdp_tid_hist_stats {
+	uint32_t stats[CDP_MAX_DATA_TIDS][CDP_HIST_BUCKET_SIZE];
+};
+
+/**
+ * struct cdp_tid_perc_stats -  Per TID percentile stats
+ * @stats: stats buffer
+ */
+struct cdp_tid_perc_stats {
+	uint32_t stats[CDP_MAX_DATA_TIDS][CDP_PERC_BUCKET_SIZE];
+};
+
+/**
+ * struct cdp_aggr_hist_stats - Aggregated histogram stats
+ * @stats: stats buffer
+ */
+struct cdp_aggr_hist_stats {
+	uint32_t stats[CDP_HIST_BUCKET_SIZE];
+};
+
+/**
+ * struct cdp_aggr_perc_stats -  Aggregated percentile stats
+ * @stats: stats buffer
+ */
+struct cdp_aggr_perc_stats {
+	uint32_t stats[CDP_PERC_BUCKET_SIZE];
+};
+
+/**
+ * struct cdp_qos_latency_stats_req - Latency stats request
+ * @method: Request Method
+ * @granularity: Request granularity
+ * @type: Report type
+ * @ac_hist: If report is per AC histogram
+ * @ac_perc: If report is per AC percentile
+ * @tid_hist: If report is per TID histogram
+ * @tid_perc: If report is per TID percentile
+ * @aggr_hist: If report is aggregated histogram
+ * @aggr_perc: If report is aggregated percentile
+ */
+struct cdp_qos_latency_stats_req {
+	enum cdp_report_method method;
+	enum cdp_report_granularity granularity;
+	enum cdp_report_type type;
+	union {
+		struct cdp_ac_hist_stats ac_hist;
+		struct cdp_ac_perc_stats ac_perc;
+		struct cdp_tid_hist_stats tid_hist;
+		struct cdp_tid_perc_stats tid_perc;
+		struct cdp_aggr_hist_stats aggr_hist;
+		struct cdp_aggr_perc_stats aggr_perc;
+	};
 };
 #endif

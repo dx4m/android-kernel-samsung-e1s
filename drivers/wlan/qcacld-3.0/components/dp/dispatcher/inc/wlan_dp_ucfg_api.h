@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -35,6 +35,7 @@
 #include <cdp_txrx_misc.h>
 #include "wlan_dp_objmgr.h"
 #include "wlan_qmi_public_struct.h"
+#include <cdp_txrx_stats_struct.h>
 
 #define DP_IGNORE_NUD_FAIL                      0
 #define DP_DISCONNECT_AFTER_NUD_FAIL            1
@@ -803,6 +804,15 @@ uint8_t ucfg_dp_nud_tracking_enabled(struct wlan_objmgr_psoc *psoc);
 void ucfg_dp_nud_indicate_roam(struct wlan_objmgr_vdev *vdev);
 
 /**
+ * ucfg_dp_get_haps_config - get the haps config
+ *
+ * @psoc: PSOC Handle
+ *
+ * Return : HAPS config value.
+ */
+uint32_t ucfg_dp_get_haps_config(struct wlan_objmgr_psoc *psoc);
+
+/**
  * ucfg_dp_clear_arp_stats() - Clear ARP Stats
  * @vdev: vdev context
  *
@@ -1312,6 +1322,39 @@ void ucfg_dp_rx_skip_fisa(uint32_t value)
 }
 #endif
 
+/**
+ * ucfg_dp_spm_dump_tx_aft() - Dump TX active flow table
+ * @psoc: Objmgr psoc handle
+ *
+ * Return: None
+ */
+void ucfg_dp_spm_dump_tx_aft(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_dp_stc_print_classified_table() - Print classified flow table
+ * @psoc: Objmgr psoc handle
+ *
+ * Return: NULL
+ */
+void ucfg_dp_stc_print_classified_table(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_dp_stc_print_sampling_table() - Print sampling flow table
+ * @psoc: Objmgr psoc handle
+ *
+ * Return: NULL
+ */
+void ucfg_dp_stc_print_sampling_table(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_dp_stc_print_active_traffic_map() - Print active traffic map
+ *					    for all the peers
+ * @psoc: Objmgr psoc handle
+ *
+ * Return: NULL
+ */
+void ucfg_dp_stc_print_active_traffic_map(struct wlan_objmgr_psoc *psoc);
+
 #ifdef DP_TRAFFIC_END_INDICATION
 /**
  * ucfg_dp_traffic_end_indication_get() - Get data end indication info
@@ -1688,6 +1731,23 @@ QDF_STATUS ucfg_dp_txrx_deinit(ol_txrx_soc_handle soc);
  */
 QDF_STATUS ucfg_dp_txrx_ext_dump_stats(ol_txrx_soc_handle soc,
 				       uint8_t stats_id);
+
+/**
+ * ucfg_dp_haps_dump_stats() - print haps stats
+ * @psoc: pointer to psoc object
+ *
+ * Return: QDF_STATUS_SUCCESS on success, error qdf status on failure
+ */
+QDF_STATUS ucfg_dp_haps_dump_stats(struct wlan_objmgr_psoc *psoc);
+
+/**
+ * ucfg_dp_haps_clear_stats() - clear haps stats
+ * @psoc: pointer to psoc object
+ *
+ * Return: none
+ */
+void ucfg_dp_haps_clear_stats(struct wlan_objmgr_psoc *psoc);
+
 /**
  * ucfg_dp_txrx_set_cpu_mask() - set CPU mask for RX threads
  * @soc: ol_txrx_soc_handle object
@@ -1698,12 +1758,14 @@ QDF_STATUS ucfg_dp_txrx_ext_dump_stats(ol_txrx_soc_handle soc,
 QDF_STATUS ucfg_dp_txrx_set_cpu_mask(ol_txrx_soc_handle soc,
 				     qdf_cpu_mask *new_mask);
 
+#define DP_STAT_NUM_SINGLE_LINK 1
+#define DP_STAT_NUM_ALL_LINKS WLAN_MAX_MLD
 /**
  * ucfg_dp_get_per_link_peer_stats() - Call to get per link peer stats
  * @soc: soc handle
  * @vdev_id: vdev_id of vdev object
  * @peer_mac: mac address of the peer
- * @peer_stats: destination buffer
+ * @peer_stats: destination buffer, num_link * size of cdp_peer_stats
  * @peer_type: Peer type
  * @num_link: Number of ML links
  *
@@ -2127,5 +2189,51 @@ ucfg_dp_send_pdev_pkt_routing_vlan(struct wlan_objmgr_psoc *psoc,
  */
 int ucfg_dp_set_def_tidmap_prty(struct wlan_objmgr_vdev *vdev,
 				uint32_t pri);
+/**
+ * ucfg_dp_set_ipv4_addr() - Set IPv4 address
+ * @vdev: vdev
+ * @ip_addr: IPv4 address
+ *
+ * Return: void
+ */
+void ucfg_dp_set_ipv4_addr(struct wlan_objmgr_vdev *vdev, uint8_t *ip_addr);
 
+#ifdef NDP_TX_BW_FLOW_CTRL
+/**
+ * ucfg_dp_is_ndp_bw_flow_ctrl_enabled() - Get NDP bw flow control
+ *  enable/disable info
+ * @psoc: Objmgr psoc handle
+ *
+ * Return: true if ndp bw flow control is enabled else falses
+ */
+bool ucfg_dp_is_ndp_bw_flow_ctrl_enabled(struct wlan_objmgr_psoc *psoc);
+#else
+static inline
+bool ucfg_dp_is_ndp_bw_flow_ctrl_enabled(struct wlan_objmgr_psoc *psoc)
+{
+	return false;
+}
+#endif
+
+/**
+ * ucfg_dp_qos_latency_stats_request() - latency stats request
+ * @vdev: vdev handle
+ * @req: request pointer
+ *
+ * Return: QDF_STATUS
+ *
+ */
+QDF_STATUS ucfg_dp_qos_latency_stats_request(struct wlan_objmgr_vdev *vdev,
+					     struct cdp_qos_latency_stats *req);
+
+/**
+ * ucfg_dp_qos_latency_get_stats() - Get QoS latency stats
+ * @vdev: vdev handle
+ * @stats: Latency stats pointer
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+ucfg_dp_qos_latency_get_stats(struct wlan_objmgr_vdev *vdev,
+			      struct cdp_qos_latency_stats_req *stats);
 #endif /* _WLAN_DP_UCFG_API_H_ */

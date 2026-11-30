@@ -150,8 +150,8 @@ const struct nla_policy
 						.type = NLA_S32},
 };
 
-static bool wlan_hdd_is_tdls_allowed(struct hdd_context *hdd_ctx,
-				     struct wlan_objmgr_vdev *vdev)
+bool wlan_hdd_is_tdls_allowed(struct hdd_context *hdd_ctx,
+			      struct wlan_objmgr_vdev *vdev)
 {
 	bool tdls_support;
 	struct wlan_hdd_link_info *link_info;
@@ -607,20 +607,13 @@ static int wlan_hdd_tdls_disable(struct hdd_context *hdd_ctx,
 {
 	struct wlan_hdd_link_info *link_info;
 	struct wlan_objmgr_vdev *vdev;
-	bool tdls_chan_switch_prohibited;
 
 	hdd_adapter_for_each_active_link_info(adapter, link_info) {
 		vdev = hdd_objmgr_get_vdev_by_user(link_info, WLAN_TDLS_NB_ID);
 		if (!vdev)
 			return -EINVAL;
 
-		tdls_chan_switch_prohibited =
-				ucfg_mlme_get_tdls_chan_switch_prohibited(vdev);
-
-		wlan_tdls_notify_sta_disconnect(wlan_vdev_get_id(vdev),
-						tdls_chan_switch_prohibited,
-						true, vdev);
-
+		ucfg_tdls_teardown_links(hdd_ctx->psoc);
 		ucfg_tdls_set_user_tdls_enable(vdev, false);
 
 		if (!wlan_vdev_mlme_is_mlo_vdev(vdev)) {
@@ -746,7 +739,8 @@ static int __wlan_hdd_cfg80211_tdls_mgmt(struct wiphy *wiphy,
 				bool initiator, const uint8_t *buf,
 				size_t len, int link_id)
 
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 5, 0))
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 5, 0)) || \
+	defined(CFG80211_TDLS_MGMT_LINK_AWARE)
 static int __wlan_hdd_cfg80211_tdls_mgmt(struct wiphy *wiphy,
 				struct net_device *dev,
 				const u8 *peer, int link_id,
@@ -786,7 +780,8 @@ static int __wlan_hdd_cfg80211_tdls_mgmt(struct wiphy *wiphy,
 	struct hdd_context *hdd_ctx = wiphy_priv(wiphy);
 	bool tdls_support;
 #if !defined(TDLS_MGMT_VERSION5) && \
-	(LINUX_VERSION_CODE < KERNEL_VERSION(6, 5, 0))
+	(LINUX_VERSION_CODE < KERNEL_VERSION(6, 5, 0)) && \
+	!defined(CFG80211_TDLS_MGMT_LINK_AWARE)
 	int link_id = -1;
 #endif
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(3, 15, 0))
@@ -823,10 +818,21 @@ static int __wlan_hdd_cfg80211_tdls_mgmt(struct wiphy *wiphy,
 		int ret;
 		bool is_dbs_target = false;
 		struct wlan_objmgr_psoc *psoc = hdd_ctx->psoc;
+		enum tdls_feature_mode mode;
 
 		if (!psoc) {
 			hdd_err("psoc is null");
 			return -EINVAL;
+		}
+		mode = ucfg_tdls_get_current_mode(psoc);
+		if (action_code != TDLS_TEARDOWN) {
+			if (mode == TDLS_SUPPORT_DISABLED ||
+			    mode == TDLS_SUPPORT_SUSPENDED) {
+				hdd_debug_rl("TDLS mode is %d. action %d declined.",
+					     mode,
+					     action_code);
+				return -ENOTSUPP;
+			}
 		}
 
 		link_id = wlan_hdd_get_tdls_link_id(hdd_ctx, link_id);
@@ -884,7 +890,8 @@ int wlan_hdd_cfg80211_tdls_mgmt(struct wiphy *wiphy,
 					u32 peer_capability, bool initiator,
 					const u8 *buf, size_t len, int link_id)
 
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 5, 0))
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 5, 0)) || \
+	defined(CFG80211_TDLS_MGMT_LINK_AWARE)
 int wlan_hdd_cfg80211_tdls_mgmt(struct wiphy *wiphy,
 					struct net_device *dev,
 					const u8 *peer, int link_id,
@@ -935,7 +942,8 @@ int wlan_hdd_cfg80211_tdls_mgmt(struct wiphy *wiphy,
 					      dialog_token, status_code,
 					      peer_capability, initiator,
 					      buf, len, link_id);
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 5, 0))
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 5, 0)) || \
+	defined(CFG80211_TDLS_MGMT_LINK_AWARE)
 	errno = __wlan_hdd_cfg80211_tdls_mgmt(wiphy, dev, peer, link_id,
 					      action_code, dialog_token,
 					      status_code, peer_capability,
@@ -1130,22 +1138,11 @@ static int __wlan_hdd_cfg80211_tdls_oper(struct wiphy *wiphy,
 	if (!vdev)
 		return -EINVAL;
 
-	/*
-	 * Allow TDLS teardown & disable link operation when CSA is in progress,
-	 * this facilitates that the TDLS wakelock is released in these cases
-	 * which was acquired during TDLS setup.
-	 */
-	if ((oper == NL80211_TDLS_TEARDOWN ||
-	     oper == NL80211_TDLS_DISABLE_LINK) &&
-	    ucfg_mlme_is_chan_switch_in_progress(vdev))
-		goto tdls_oper;
-
 	if (!wlan_hdd_is_tdls_allowed(hdd_ctx, vdev)) {
 		hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_TDLS_ID);
 		return -EINVAL;
 	}
 
-tdls_oper:
 	status = wlan_cfg80211_tdls_oper(vdev, peer, oper);
 	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_TDLS_ID);
 

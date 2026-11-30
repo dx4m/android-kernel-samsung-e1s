@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2015,2020-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -31,13 +31,10 @@
 #include <wlan_cfg80211_scan.h>
 #include "wlan_mlo_mgr_sta.h"
 #include "wlan_mlo_mgr_link_switch.h"
-#ifdef CONN_MGR_ADV_FEATURE
 #include "wlan_mlme_ucfg_api.h"
-#endif
 #include "wlan_crypto_global_api.h"
 #include <osif_cm_req.h>
 
-#ifdef CONN_MGR_ADV_FEATURE
 #ifdef WLAN_FEATURE_FILS_SK
 static inline void osif_update_fils_hlp_data(struct net_device *dev,
 					     struct wlan_objmgr_vdev *vdev,
@@ -215,6 +212,7 @@ static void osif_fill_mlo_roam_params(struct wlan_objmgr_vdev *vdev,
 {
 	QDF_STATUS qdf_status;
 	uint8_t assoc_link_id;
+	struct mlo_mgr_context *g_mlo_ctx = wlan_objmgr_get_mlo_ctx();
 
 	if (!wlan_vdev_mlme_is_mlo_vdev(vdev))
 		return;
@@ -225,6 +223,10 @@ static void osif_fill_mlo_roam_params(struct wlan_objmgr_vdev *vdev,
 		osif_err("Unable to fill peer mld address: %d", qdf_status);
 		return;
 	}
+
+	if (g_mlo_ctx && g_mlo_ctx->osif_ops &&
+	    g_mlo_ctx->osif_ops->mlo_mgr_osif_clear_link_info)
+		g_mlo_ctx->osif_ops->mlo_mgr_osif_clear_link_info(rsp->vdev_id);
 
 	assoc_link_id = wlan_vdev_get_link_id(vdev);
 	osif_roam_populate_mlo_info_for_link(vdev, info,
@@ -378,7 +380,7 @@ static enum qca_roam_reason osif_get_roam_reason(uint16_t roam_scan_trigger)
 
 #ifdef WLAN_FEATURE_11BE_MLO
 
-static uint8_t *osif_get_bss_mac_addr(struct wlan_objmgr_vdev *vdev)
+uint8_t *osif_get_bss_mac_addr(struct wlan_objmgr_vdev *vdev)
 {
 	struct wlan_objmgr_peer *peer;
 
@@ -504,7 +506,7 @@ osif_send_roam_auth_mlo_links_event(struct sk_buff *skb,
 	return 0;
 }
 #else
-static uint8_t *osif_get_bss_mac_addr(struct wlan_objmgr_vdev *vdev)
+uint8_t *osif_get_bss_mac_addr(struct wlan_objmgr_vdev *vdev)
 {
 	struct wlan_objmgr_peer *peer;
 
@@ -858,4 +860,3 @@ osif_pmksa_candidate_notify(struct wlan_objmgr_vdev *vdev,
 					preauth, qdf_mem_malloc_flags());
 	return QDF_STATUS_SUCCESS;
 }
-#endif /* CONN_MGR_ADV_FEATURE */

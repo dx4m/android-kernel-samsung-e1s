@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -62,6 +62,8 @@
 #include "wlan_ll_sap_api.h"
 #include "wlan_dcs_api.h"
 #include "wlan_tdls_api.h"
+#include "wlan_mlo_link_recfg.h"
+#include "wlan_nan_api_i.h"
 
 #define SA_QUERY_REQ_MIN_LEN \
 (DOT11F_FF_CATEGORY_LEN + DOT11F_FF_ACTION_LEN + DOT11F_FF_TRANSACTIONID_LEN)
@@ -76,29 +78,21 @@
 
 static last_processed_msg rrm_link_action_frm;
 
-/**-----------------------------------------------------------------
-   \fn     lim_stop_tx_and_switch_channel
-   \brief  Stops the transmission if channel switch mode is silent and
-   starts the channel switch timer.
-
-   \param  mac
-   \return NONE
-   -----------------------------------------------------------------*/
-void lim_stop_tx_and_switch_channel(struct mac_context *mac, uint8_t sessionId)
+QDF_STATUS lim_stop_tx_and_switch_channel(struct mac_context *mac, uint8_t sessionId)
 {
 	struct pe_session *pe_session;
-	QDF_STATUS status;
+	QDF_STATUS status = QDF_STATUS_E_INVAL;
 
 	pe_session = pe_find_session_by_session_id(mac, sessionId);
 
 	if (!pe_session) {
 		pe_err("Session: %d not active", sessionId);
-		return;
+		return status;
 	}
 
 	if (pe_session->ftPEContext.pFTPreAuthReq) {
 		pe_debug("Avoid Switch Channel req during pre auth");
-		return;
+		return status;
 	}
 
 	status = policy_mgr_check_and_set_hw_mode_for_channel_switch(mac->psoc,
@@ -120,17 +114,17 @@ void lim_stop_tx_and_switch_channel(struct mac_context *mac, uint8_t sessionId)
 		pe_err("Failed to set required HW mode for channel %d freq %d, ignore CSA",
 		       pe_session->gLimChannelSwitch.primaryChannel,
 		       pe_session->gLimChannelSwitch.sw_target_freq);
-		return;
+		return status;
 	}
 
 	if (QDF_IS_STATUS_SUCCESS(status)) {
 		pe_info("Channel change will continue after HW mode change");
-		return;
+		return status;
 	}
 
-	lim_process_channel_switch(mac, pe_session->smeSessionId);
+	status = lim_process_channel_switch(mac, pe_session->smeSessionId);
 
-	return;
+	return status;
 }
 
 #ifdef WLAN_FEATURE_LL_LT_SAP
@@ -225,6 +219,14 @@ lim_process_ext_channel_switch_action_frame(struct mac_context *mac_ctx,
 	wlan_reg_chan_opclass_to_freq(ext_channel_switch_frame->ext_chan_switch_ann_action.new_channel,
 				      ext_channel_switch_frame->ext_chan_switch_ann_action.op_class,
 				      false);
+
+	if (!target_freq) {
+		pe_err_rl("Invalid op_class %d",
+			  ext_channel_switch_frame->ext_chan_switch_ann_action.op_class);
+		qdf_mem_free(ext_channel_switch_frame);
+		return;
+	}
+
 	/* Free ext_channel_switch_frame here as its no longer needed */
 	qdf_mem_free(ext_channel_switch_frame);
 
@@ -1551,12 +1553,16 @@ static void __lim_process_sa_query_request_action_frame(struct mac_context *mac,
 		 * different from current frquency.
 		 * If there is channel switch and OCI is invalid in sa_query,
 		 * deauth STA on new channel.
+		 * Reset post csa sa query flag in case that post csa sa query
+		 * timer handler is handling station deauth.
 		 */
 		if (sta_ds && sta_ds->ocv_enabled &&
-		    sta_ds->last_ocv_done_freq != pe_session->curr_op_freq)
+		    sta_ds->last_ocv_done_freq != pe_session->curr_op_freq) {
+			sta_ds->post_csa_sa_query = 0;
 			lim_send_deauth_mgmt_frame(mac, REASON_OCI_MISMATCH,
 						   mac_header->sa, pe_session,
 						   false);
+		}
 		return;
 	}
 
@@ -1564,8 +1570,10 @@ static void __lim_process_sa_query_request_action_frame(struct mac_context *mac,
 	 * Update the last ocv done freq when OCI is valid.
 	 * To support above algo, if it is moved to the current freq.
 	 */
-	if (sta_ds && sta_ds->ocv_enabled)
+	if (sta_ds && sta_ds->ocv_enabled) {
+		sta_ds->post_csa_sa_query = 0;
 		sta_ds->last_ocv_done_freq = pe_session->curr_op_freq;
+	}
 
 	/* Send 11w SA query response action frame */
 	if (lim_send_sa_query_response_frame(mac,
@@ -2503,8 +2511,13 @@ void lim_process_action_frame(struct mac_context *mac_ctx,
 					WLAN_EPCS_EV_ACTION_FRAME_RX_TEARDOWN,
 					(void *)body_ptr, frame_len);
 			break;
+		case EHT_LINK_RECONFIG_RESPONSE:
+			mlo_link_recfg_rx_rsp(session->vdev,
+					      WLAN_LINK_RECFG_SM_EV_RX_RSP,
+					      rx_pkt_info);
+			break;
 		default:
-			pe_err("Unhandled T2LM/EPCS action frame");
+			pe_err("Unhandled T2LM/EPCS/Link recfg rsp action frame");
 			break;
 		}
 		break;
@@ -2544,6 +2557,7 @@ void lim_process_action_frame_no_session(struct mac_context *mac, uint8_t *pBd)
 	uint8_t *pBody = WMA_GET_RX_MPDU_DATA(pBd);
 	tpSirMacActionFrameHdr action_hdr = (tpSirMacActionFrameHdr) pBody;
 	tpSirMacVendorSpecificPublicActionFrameHdr vendor_specific;
+	uint8_t vdev_id;
 
 	pe_debug("Received an action frame category: %d action_id: %d",
 		 action_hdr->category, (action_hdr->category ==
@@ -2586,6 +2600,13 @@ void lim_process_action_frame_no_session(struct mac_context *mac, uint8_t *pBd)
 			}
 		}
 
+		vdev_id = wlan_nan_get_vdev_id_from_bssid(mac->pdev,
+							  mac_hdr->bssId,
+							  WLAN_ACTION_OUI_ID);
+
+		if (vdev_id == INVALID_VDEV_ID)
+			vdev_id = 0;
+
 		/*
 		 * Forward all public action frame with no session to
 		 * wpa_supplicant
@@ -2593,7 +2614,7 @@ void lim_process_action_frame_no_session(struct mac_context *mac, uint8_t *pBd)
 		lim_send_sme_mgmt_frame_ind(mac, mac_hdr->fc.subType,
 					    (uint8_t *)mac_hdr,
 					    frame_len + sizeof(tSirMacMgmtHdr),
-					    0, WMA_GET_RX_FREQ(pBd),
+					    vdev_id, WMA_GET_RX_FREQ(pBd),
 					    WMA_GET_RX_RSSI_NORMALIZED(pBd),
 					    RXMGMT_FLAG_NONE);
 

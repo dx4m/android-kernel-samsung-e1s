@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -85,9 +85,7 @@
 #include "qdf_module.h"
 
 #include <target_if_cp_stats.h>
-#ifdef CRYPTO_SET_KEY_CONVERGED
 #include <target_if_crypto.h>
-#endif
 #include <target_if_vdev_mgr_tx_ops.h>
 
 #ifdef FEATURE_COEX
@@ -402,18 +400,12 @@ static QDF_STATUS target_if_green_ap_tx_ops_register(
 	return QDF_STATUS_SUCCESS;
 }
 #endif /* WLAN_SUPPORT_GREEN_AP */
-#if defined(CRYPTO_SET_KEY_CONVERGED)
+
 static void target_if_crypto_tx_ops_register(
 				struct wlan_lmac_if_tx_ops *tx_ops)
 {
 	target_if_crypto_register_tx_ops(tx_ops);
 }
-#else
-static inline void target_if_crypto_tx_ops_register(
-				struct wlan_lmac_if_tx_ops *tx_ops)
-{
-}
-#endif
 
 #ifdef FEATURE_COEX
 static QDF_STATUS
@@ -1284,5 +1276,28 @@ target_if_mlo_teardown_req(struct wlan_objmgr_pdev *pdev,
 	params.standby_active = standby_active;
 
 	return wmi_mlo_teardown_cmd_send(wmi_handle, &params);
+}
+
+QDF_STATUS
+target_if_get_psoc_target_type(struct wlan_objmgr_psoc *psoc,
+			       uint32_t *target_type)
+{
+	struct target_psoc_info *tgt_psoc_info;
+
+	if (!psoc) {
+		target_if_err("psoc is null");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	tgt_psoc_info = wlan_psoc_get_tgt_if_handle(psoc);
+
+	if (!tgt_psoc_info) {
+		target_if_err("null tgt_psoc_info");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	*target_type = target_psoc_get_target_type(tgt_psoc_info);
+
+	return QDF_STATUS_SUCCESS;
 }
 #endif /*WLAN_FEATURE_11BE_MLO && WLAN_MLO_MULTI_CHIP*/

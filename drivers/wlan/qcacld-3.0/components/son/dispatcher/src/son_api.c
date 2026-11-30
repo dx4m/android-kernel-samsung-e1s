@@ -338,7 +338,7 @@ QDF_STATUS wlan_son_peer_set_kickout_allow(struct wlan_objmgr_vdev *vdev,
 		return QDF_STATUS_E_INVAL;
 	}
 
-	peer_priv->allow_kickout = kickout_allow;
+	peer_priv->disallow_kickout = !kickout_allow;
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -375,7 +375,7 @@ bool wlan_son_peer_is_kickout_allow(struct wlan_objmgr_vdev *vdev,
 		wlan_objmgr_peer_release_ref(peer, WLAN_SON_ID);
 		return kickout_allow;
 	}
-	kickout_allow = peer_priv->allow_kickout;
+	kickout_allow = !peer_priv->disallow_kickout;
 	wlan_objmgr_peer_release_ref(peer, WLAN_SON_ID);
 
 	return kickout_allow;
@@ -1230,7 +1230,7 @@ int wlan_son_cbs_enable(struct wlan_objmgr_vdev *vdev)
 			(cbs->min_dwell_rest_time /
 			(2 * DEFAULT_BEACON_INTERVAL)) *
 			(2 * DEFAULT_BEACON_INTERVAL) +
-			(cbs->min_dwell_rest_time % 200 < 100) ? 100 : 200;
+			((cbs->min_dwell_rest_time % 200 < 100) ? 100 : 200);
 	}
 
 	wlan_son_cbs_init_dwell_params(cbs,
@@ -1320,10 +1320,10 @@ int wlan_son_set_cbs_wait_time(struct wlan_objmgr_vdev *vdev,
 	if (val % DEFAULT_BEACON_INTERVAL != 0) {
 		val = (val / (2 * DEFAULT_BEACON_INTERVAL)) *
 			(2 * DEFAULT_BEACON_INTERVAL) +
-			(val % (2 * DEFAULT_BEACON_INTERVAL) <
+			((val % (2 * DEFAULT_BEACON_INTERVAL) <
 				DEFAULT_BEACON_INTERVAL) ?
 				DEFAULT_BEACON_INTERVAL :
-				2 * DEFAULT_BEACON_INTERVAL;
+				2 * DEFAULT_BEACON_INTERVAL);
 	}
 	qdf_spin_lock_bh(&g_cbs_lock);
 	g_son_cbs[wlan_vdev_get_id(vdev)]->wait_time = val;

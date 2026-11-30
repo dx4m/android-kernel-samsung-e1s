@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -123,6 +123,9 @@
 /* Length of dtim period field */
 #define WLAN_DTIMPERIOD_LEN        1
 
+/* Length of Action fields */
+#define WLAN_ACTION_LEN            3
+
 /* Assoc resp IE offset Capability(2) + Status Code(2) + AID(2) */
 #define WLAN_ASSOC_RSP_IES_OFFSET \
 	(WLAN_CAPABILITYINFO_LEN  + WLAN_STATUSCODE_LEN + WLAN_AID_LEN)
@@ -142,6 +145,10 @@
 /* Beacon IE offset - timestamp(8) + Beacon Int(2) + Cap info(2) */
 #define WLAN_BEACON_IES_OFFSET \
 	(WLAN_TIMESTAMP_LEN + WLAN_BEACONINTERVAL_LEN + WLAN_CAPABILITYINFO_LEN)
+
+/* Action IE offset - Category(1) + Action Code(1) + Dialog token(1) */
+#define WLAN_ACTION_IES_OFFSET \
+	(WLAN_ACTION_LEN)
 
 /* Length (in bytes) of MAC header in 3 address format */
 #define WLAN_MAC_HDR_LEN_3A 24
@@ -2063,6 +2070,8 @@ struct subelem_header {
 #define EHTOP_GRP_ADDRESSED_BU_IND_LIMIT_BITS            1
 #define EHTOP_GRP_ADDRESSED_BU_IND_EXPONENT_IDX          4
 #define EHTOP_GRP_ADDRESSED_BU_IND_EXPONENT_BITS         2
+#define EHTOP_MCS15_DISABLE_IDX                          6
+#define EHTOP_MCS15_DISABLE_BITS                         1
 
 #define EHTOP_INFO_CHAN_WIDTH_IDX          0
 #define EHTOP_INFO_CHAN_WIDTH_BITS         3
@@ -2547,6 +2556,9 @@ enum wlan_ml_bv_cinfo_emlcap_transtimeout {
 /* AAR Support */
 #define WLAN_ML_BV_CINFO_MLDCAPANDOP_AARSUPPORT_IDX                      12
 #define WLAN_ML_BV_CINFO_MLDCAPANDOP_AARSUPPORT_BITS                     1
+/* Link Reconfig Support */
+#define WLAN_ML_BV_CINFO_MLDCAPANDOP_LINK_RECONFIG_IDX                   13
+#define WLAN_ML_BV_CINFO_MLDCAPANDOP_LINK_RECONFIG_BITS                  1
 
 /* Size in octets of MLD ID subfield in Basic variant Multi-Link
  * element Common Info field.
@@ -2568,6 +2580,12 @@ enum wlan_ml_bv_cinfo_emlcap_transtimeout {
 /* Recommended Max Simultaneous Links */
 #define WLAN_ML_BV_CINFO_EXTMLDCAPINFO_RECOM_MAX_SIMULT_LINKS_IDX        1
 #define WLAN_ML_BV_CINFO_EXTMLDCAPINFO_RECOM_MAX_SIMULT_LINKS_BITS       4
+/* EMLSR Enablement On One Link Support */
+#define WLAN_ML_BV_CINFO_EXTMLDCAPINFO_EMLSR_ENABLE_ONE_LINK_IDX         6
+#define WLAN_ML_BV_CINFO_EXTMLDCAPINFO_EMLSR_ENABLE_ONE_LINK_BITS        1
+/* BTM MLD Recommendation For Multiple APs Support */
+#define WLAN_ML_BV_CINFO_EXTMLDCAPINFO_BTM_MLD_RECOM_MULTI_AP_IDX        7
+#define WLAN_ML_BV_CINFO_EXTMLDCAPINFO_BTM_MLD_RECOM_MULTI_AP_BITS       1
 
 /* Max value in octets of Common Info Length subfield of Common Info field in
  * Basic variant Multi-Link element
@@ -2778,7 +2796,7 @@ struct wlan_ml_prv_linfo_perstaprof {
 /* End of definitions related to Probe Request variant Multi-Link element. */
 
 /* Definitions related to Reconfiguration variant Multi-Link element (per
- * IEEE802.11be D3.0)
+ * IEEE802.11be D7.0)
  */
 
 /* Definitions for bits in the Presence Bitmap subfield in Reconfiguration
@@ -2786,6 +2804,12 @@ struct wlan_ml_prv_linfo_perstaprof {
  */
 /* MLD MAC Address Present */
 #define WLAN_ML_RV_CTRL_PBM_MLDMACADDR_P               ((uint16_t)BIT(0))
+/* EML Capabilities Present */
+#define WLAN_ML_RV_CTRL_PBM_EMLCAP_P                   ((uint16_t)BIT(1))
+/* MLD Capabilities And Operations Present */
+#define WLAN_ML_RV_CTRL_PBM_MLDCAPANDOP_P              ((uint16_t)BIT(2))
+/* Extended MLD Capabilities And Operations Present */
+#define WLAN_ML_RV_CTRL_PBM_EXT_MLDCAPANDOP_P          ((uint16_t)BIT(3))
 
 /* Definitions related to Reconfiguration variant Multi-Link element Common Info
  * field.
@@ -2795,13 +2819,50 @@ struct wlan_ml_prv_linfo_perstaprof {
  * Reconfiguration variant Multi-Link element.
  */
 #define WLAN_ML_RV_CINFO_LENGTH_SIZE                               1
+#define WLAN_ML_RV_CINFO_MLDCAPANDOP_SIZE                          2
+#define WLAN_ML_RV_CINFO_EMLCAP_SIZE                               2
+#define WLAN_ML_RV_CINFO_EXT_MLDCAPANDOP_SIZE                      2
+#define WLAN_ML_RV_CINFO_EXT_MLDCAPANDOP_SIZE                      2
 
-/* Max value in octets of Common Info Length subfield of Common Info field in
- * Reconfiguration variant Multi-Link element
+/* Definitions related to the EML Capabilities subfield of the Common Info field
+ * of the Reconfiguration variant Multi-Link element:
+ *
+ * As per the IEEE802.11be specification, this subfield has the same definition
+ * as the EML Capabilities subfield of the Common Info field of the Basic
+ * variant Multi-Link element. Hence the definitions related to the EML
+ * Capabilities subfield of the Common Info field of the Basic variant
+ * Multi-Link element should be re-used here.
+ */
+
+/* Definitions related to the MLD Capabilities And Operations subfield of the
+ * Common Info field of the Reconfiguration variant Multi-Link element:
+ *
+ * As per the IEEE802.11be specification, this subfield has the same definition
+ * as the MLD Capabilities And Operations subfield of the Common Info field of
+ * the Basic variant Multi-Link element. Hence the definitions related to the
+ * MLD Capabilities And Operations subfield of the Common Info field of the
+ * Basic variant Multi-Link element should be re-used here.
+ */
+
+/* Definitions related to the Extended MLD Capabilities And Operations subfield
+ * of the Common Info field of the Reconfiguration variant Multi-Link element:
+ *
+ * As per the IEEE802.11be specification, this subfield has the same definition
+ * as the Extended MLD Capabilities And Operations subfield of the Common Info
+ * field of the Basic variant Multi-Link element. Hence the definitions related
+ * to the Extended MLD Capabilities And Operations subfield of the Common Info
+ * field of the Basic Multi-Link variant element should be re-used here.
+ */
+
+/* Max recognized value in octets of Common Info Length subfield of Common Info
+ * field in Reconfiguration variant Multi-Link element.
  */
 #define WLAN_ML_RV_CINFO_LENGTH_MAX \
 	(WLAN_ML_RV_CINFO_LENGTH_SIZE + \
-	 QDF_MAC_ADDR_SIZE)
+	 QDF_MAC_ADDR_SIZE + \
+	 WLAN_ML_BV_CINFO_EMLCAP_SIZE +\
+	 WLAN_ML_BV_CINFO_MLDCAPANDOP_SIZE +\
+	 WLAN_ML_BV_CINFO_EXT_MLDCAPANDOP_SIZE)
 
 /* End of definitions related to Reconfiguration variant Multi-Link element
  * Common Info field.
@@ -2826,6 +2887,7 @@ struct wlan_ml_rv_linfo_perstaprof {
 
 /* The above fixed fields may be followed by:
  * STA Info (variable size)
+ * STA Profile (variable size)
  */
 
 /* Size in octets of STA Control field of Per-STA Profile subelement in
@@ -2849,25 +2911,59 @@ struct wlan_ml_rv_linfo_perstaprof {
 /* AP Removal Timer Present */
 #define WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_APREMOVALTIMERP_IDX     6
 #define WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_APREMOVALTIMERP_BITS    1
-/* Operation Update Type */
-#define WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_OPUPDATETYPE_IDX        7
-#define WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_OPUPDATETYPE_BITS       4
+/* Reconfiguration Operation Type */
+#define WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_RECONFOPTYPE_IDX        7
+#define WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_RECONFOPTYPE_BITS       4
 /* Operation Parameters Present */
 #define WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_OPPARAMSP_IDX           11
 #define WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_OPPARAMSP_BITS          1
+/* NSTR Bitmap Size */
+#define WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_NSTRBMSZ_IDX            12
+#define WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_NSTRBMSZ_BITS           1
+/* NSTR Indication Bitmap Present */
+#define WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_NSTRINDBMP_IDX          13
+#define WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_NSTRINDBMP_BITS         1
 
 /**
- * enum wlan_ml_operation_update_type - Encoding for the Operation Update Type
- * subfield in STA Control field of Per-STA Profile subelement in
- * Reconfiguration variant Multi-Link element Link Info field. Note: In case of
- * future holes in the enumeration, scheme for reserved value determination
- * should be changed.
- * @WLAN_ML_OPERATION_UPDATE_TYPE_OPPARAMUPDATE: Operation Parameter Update
- * @WLAN_ML_OPERATION_UPDATE_TYPE_RESERVEDSTART: Start of reserved value range
+ * enum wlan_ml_rv_linfo_perstaprof_stactrl_reconfoptype - Encoding for the
+ * Reconfiguration Operation Type subfield in STA Control field of Per-STA
+ * Profile subelement in Reconfiguration variant Multi-Link element Link Info
+ * field. Note: In case of future holes in the enumeration, scheme for reserved
+ * value determination should be changed.
+ * @WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_RECONFOPTYPE_APREMOVAL: AP Removal
+ * @WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_RECONFOPTYPE_OPPARAMUPDATE: Operation
+ * Parameter Update
+ * @WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_RECONFOPTYPE_ADDLINK: Add Link
+ * @WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_RECONFOPTYPE_DELETELINK: Delete Link
+ * @WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_RECONFOPTYPE_NSTRSTATUSUPDATE: NSTR
+ * Status Update
+ * @WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_RECONFOPTYPE_RESERVEDSTART: Start of
+ * reserved value range
  */
-enum wlan_ml_operation_update_type {
-	WLAN_ML_OPERATION_UPDATE_TYPE_OPPARAMUPDATE = 0,
-	WLAN_ML_OPERATION_UPDATE_TYPE_RESERVEDSTART,
+enum wlan_ml_rv_linfo_perstaprof_stactrl_reconfoptype {
+	WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_RECONFOPTYPE_APREMOVAL = 0,
+	WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_RECONFOPTYPE_OPPARAMUPDATE = 1,
+	WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_RECONFOPTYPE_ADDLINK = 2,
+	WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_RECONFOPTYPE_DELETELINK = 3,
+	WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_RECONFOPTYPE_NSTRSTATUSUPDATE = 4,
+	WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_RECONFOPTYPE_RESERVEDSTART,
+};
+
+/**
+ * enum wlan_ml_rv_linfo_perstaprof_stactrl_nstrbmsz - Encoding for
+ * NSTR Bitmap Size in STA Control field of Per-STA Profile subelement
+ * in Reconfiguration variant Multi-Link element Link Info field.
+ * @WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_NSTRBMSZ_1_OCTET: NSTR Indication
+ * Bitmap size of 1 octet
+ * @WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_NSTRBMSZ_2_OCTETS: NSTR Indication
+ * Bitmap size of 2 octets
+ * @WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_NSTRBMSZ_INVALIDSTART: Start of invalid
+ * value range
+ */
+enum wlan_ml_rv_linfo_perstaprof_stactrl_nstrbmsz {
+	WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_NSTRBMSZ_1_OCTET = 0,
+	WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_NSTRBMSZ_2_OCTETS = 1,
+	WLAN_ML_RV_LINFO_PERSTAPROF_STACTRL_NSTRBMSZ_INVALIDSTART,
 };
 
 /* Definitions for subfields in STA Info field of Per-STA Profile subelement
@@ -2912,18 +3008,39 @@ struct wlan_ml_rv_linfo_perstaprof_stainfo_opparams {
  * the IEEE802.11be standard.
  */
 
-/* Max value in octets of STA Info Length in STA Info field of Per-STA Profile
- * subelement in Reconfiguration variant Multi-Link element Link Info field.
+/* Max size in octets of the NSTR Indication Bitmap subfield in STA info field
+ * of Per-STA Profile subelement in Reconfiguration variant Multi-Link element
+ * Link Info field.
+ */
+#define WLAN_ML_RV_LINFO_PERSTAPROF_STAINFO_NSTRINDBM_MAXSIZE       2
+
+/* Max recognized value in octets of STA Info Length in STA Info field of
+ * Per-STA Profile subelement in Reconfiguration variant Multi-Link element Link
+ * Info field.
  */
 #define WLAN_ML_RV_LINFO_PERSTAPROF_STAINFO_LENGTH_MAX \
 	(WLAN_ML_RV_LINFO_PERSTAPROF_STAINFO_LENGTH_SIZE + \
 	 QDF_MAC_ADDR_SIZE + \
 	 WLAN_ML_RV_LINFO_PERSTAPROF_STAINFO_APREMOVALTIMER_SIZE + \
-	 sizeof(struct wlan_ml_rv_linfo_perstaprof_stainfo_opparams))
+	 sizeof(struct wlan_ml_rv_linfo_perstaprof_stainfo_opparams) + \
+	 WLAN_ML_RV_LINFO_PERSTAPROF_STAINFO_NSTRINDBM_MAXSIZE)
 
 /* End of definitions related to Reconfiguration variant Multi-Link element Link
  * Info field.
  */
+
+/* Max length of element info and common info in Reconfiguration variant
+ * Multi-Link IE
+ */
+#define WLAN_ML_RV_ELEM_COMMON_MAX_LEN \
+	(sizeof(struct wlan_ie_multilink) + \
+	 WLAN_ML_RV_CINFO_LENGTH_MAX)
+
+/* Max link info length of Reconfiguration variant Multi-Link IE */
+#define WLAN_ML_RV_LINK_INFO_MAX_LEN \
+	(sizeof(struct wlan_ml_rv_linfo_perstaprof) + \
+	  WLAN_ML_RV_LINFO_PERSTAPROF_STAINFO_LENGTH_MAX + \
+	  WLAN_STA_PROFILE_MAX_LEN)
 
 /* End of definitions related to Reconfiguration variant Multi-Link element. */
 
@@ -3129,6 +3246,7 @@ struct wlan_action_frame_args {
  * @primary_channel: HE 6GHz Primary channel number
  * @width: HE 6GHz BSS Channel Width
  * @duplicate_beacon: HE 6GHz Duplicate beacon field
+ * @reg_info: Power mode
  * @reserved: Reserved bits
  * @chan_freq_seg0: HE 6GHz Channel Centre Frequency Segment 0
  * @chan_freq_seg1: HE 6GHz Channel Centre Frequency Segment 1
@@ -3138,7 +3256,8 @@ struct he_oper_6g_param {
 	uint8_t primary_channel;
 	uint8_t width:2,
 		duplicate_beacon:1,
-		reserved:5;
+		reg_info:4,
+		reserved:1;
 	uint8_t chan_freq_seg0;
 	uint8_t chan_freq_seg1;
 	uint8_t minimum_rate;

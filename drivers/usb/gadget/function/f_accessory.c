@@ -504,7 +504,7 @@ static void acc_complete_send_hid_event(struct usb_ep *ep,
 		return;
 	}
 
-	hid_report_raw_event(hid->hid, HID_INPUT_REPORT, req->buf, length, 1);
+	__hid_report_raw_event(hid->hid, HID_INPUT_REPORT, req->buf, length, length, 1);
 }
 
 static int acc_hid_parse(struct hid_device *hid)
@@ -753,8 +753,14 @@ requeue_req:
 	}
 
 	/* wait for a request to complete */
+rx_done_wait_event:
 	ret = wait_event_interruptible(dev->read_wq, dev->rx_done);
 	if (ret < 0) {
+		pr_info("usb: %s: rx_done event break:%d\n",__func__, ret);
+		if (ret == -ERESTARTSYS) {
+			usleep_range(1000, 2000);
+			goto rx_done_wait_event;
+		}
 		r = ret;
 		ret = usb_ep_dequeue(dev->ep_out, req);
 		if (ret != 0) {
@@ -762,6 +768,7 @@ requeue_req:
 			// it will be retrieved in the next read.
 			pr_debug("acc_read: cancelling failed %d", ret);
 		}
+		pr_info("usb: %s: rx dequeue:%d\n",__func__, ret);
 		goto done;
 	}
 

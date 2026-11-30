@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -545,8 +545,8 @@
 /* <ini>
  * gtsf_irq_host_gpio_pin
  * @Min: 0
- * @Max: 254
- * @Default: 255
+ * @Max: 512
+ * @Default: 512
  *
  * TSF irq GPIO pin of host platform
  *
@@ -559,8 +559,8 @@
 #define CFG_SET_TSF_IRQ_HOST_GPIO_PIN CFG_INI_INT( \
 		"gtsf_irq_host_gpio_pin", \
 		0, \
-		255, \
-		255, \
+		512, \
+		512, \
 		CFG_VALUE_OR_DEFAULT, \
 		"TSF irq GPIO pin of host platform")
 
@@ -603,7 +603,7 @@
 #define __CFG_SET_TSF_SYNC_HOST_GPIO_PIN
 #endif
 
-#if defined(WLAN_FEATURE_TSF) && defined(WLAN_FEATURE_TSF_PLUS)
+#ifdef WLAN_FEATURE_TSF_PLUS
 /* <ini>
  * g_enable_tsf_sync: Enable TSF sync feature
  * @Min: 0
@@ -974,6 +974,12 @@
 		1, \
 		"enable pci gen")
 
+#ifdef FEATURE_ETM_TRACE_SUPPORT
+#define PCIE_CONFIG 1
+#else
+#define PCIE_CONFIG 0
+#endif
+
 /*
  * <ini>
  * pcie_config - Ini to control pcie gen and lane params
@@ -1001,7 +1007,7 @@
 				"pcie_config", \
 				0, \
 				4, \
-				0, \
+				PCIE_CONFIG, \
 				CFG_VALUE_OR_DEFAULT, \
 				"to control pcie gen and lane")
 

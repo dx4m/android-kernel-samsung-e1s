@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -49,12 +49,14 @@
 #include "wlan_mlo_mgr_sta.h"
 #include "wlan_cp_stats_mc_tgt_api.h"
 #include "wlan_objmgr_pdev_obj.h"
-#ifdef WLAN_FEATURE_LL_LT_SAP
 #include "wlan_ll_sap_api.h"
-#endif
 #include "wlan_nan_api_i.h"
 #include "wlan_tdls_api.h"
 #include <wlan_p2p_api.h>
+#include "wlan_mlme_api.h"
+#ifdef WLAN_FEATURE_MLO_SAP_LINK_REMOVAL
+#include "wlan_mlo_mgr_ap.h"
+#endif
 
 static struct vdev_mlme_ops sta_mlme_ops;
 static struct vdev_mlme_ops ap_mlme_ops;
@@ -673,6 +675,68 @@ void wlan_handle_emlsr_sta_concurrency(struct wlan_objmgr_psoc *psoc,
 {
 	policy_mgr_handle_emlsr_sta_concurrency(psoc, conc_con_coming_up,
 						emlsr_sta_coming_up);
+}
+#endif
+
+#ifdef WLAN_FEATURE_MLO_SAP_LINK_REMOVAL
+/**
+ * ap_mlme_vdev_send_link_removal() - callback to send link removal wmi
+ * @vdev_mlme: vdev mlme object
+ * @data_len: event data length
+ * @data: event data
+ *
+ * This function is called to indicate link is going be removed
+ *
+ * Return: QDF_STATUS
+ */
+static QDF_STATUS
+ap_mlme_vdev_send_link_removal(struct vdev_mlme_obj *vdev_mlme,
+			       uint16_t data_len, void *data)
+{
+	QDF_STATUS status;
+	struct wlan_objmgr_psoc *psoc;
+	uint8_t vdev_id;
+
+	if (!vdev_mlme || !vdev_mlme->vdev) {
+		mlme_legacy_err("vdev_mlme or vdev is NULL");
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	vdev_id = wlan_vdev_get_id(vdev_mlme->vdev);
+	if (vdev_id == WLAN_INVALID_VDEV_ID) {
+		mlme_legacy_err("Invalid vdev ID");
+		return QDF_STATUS_E_INVAL;
+	}
+
+	psoc = wlan_vdev_get_psoc(vdev_mlme->vdev);
+	if (!psoc) {
+		mlme_legacy_err("invalid psoc for vdev: %d", vdev_id);
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	if (!data || !data_len) {
+		mlme_legacy_err("Invalid data parameters for vdev: %d",
+				wlan_vdev_get_id(vdev_mlme->vdev));
+		return QDF_STATUS_E_NULL_VALUE;
+	}
+
+	mlme_legacy_debug("Vdev:%d is going to be removed",
+			  wlan_vdev_get_id(vdev_mlme->vdev));
+
+	status = wlan_mlo_link_removal_cmd(vdev_mlme->vdev, psoc,
+					   data, data_len);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		mlme_legacy_err("Failed to send link removal cmd for vdev: %d, status: %d",
+				wlan_vdev_get_id(vdev_mlme->vdev), status);
+	}
+	return status;
+}
+#else
+static inline
+QDF_STATUS ap_mlme_vdev_send_link_removal(struct vdev_mlme_obj *vdev_mlme,
+					  uint16_t data_len, void *data)
+{
+	return QDF_STATUS_SUCCESS;
 }
 #endif
 
@@ -1441,20 +1505,6 @@ QDF_STATUS mlme_set_mbssid_info(struct wlan_objmgr_vdev *vdev,
 	return QDF_STATUS_SUCCESS;
 }
 
-void mlme_get_mbssid_info(struct wlan_objmgr_vdev *vdev,
-			  struct vdev_mlme_mbss_11ax *mbss_11ax)
-{
-	struct vdev_mlme_obj *vdev_mlme;
-
-	vdev_mlme = wlan_vdev_mlme_get_cmpt_obj(vdev);
-	if (!vdev_mlme) {
-		mlme_legacy_err("vdev component object is NULL");
-		return;
-	}
-
-	mbss_11ax = &vdev_mlme->mgmt.mbss_11ax;
-}
-
 QDF_STATUS mlme_set_tx_power(struct wlan_objmgr_vdev *vdev,
 			     int8_t tx_power)
 {
@@ -1667,12 +1717,17 @@ static void mlme_ext_handler_destroy(struct vdev_mlme_obj *vdev_mlme)
 		&vdev_mlme->ext_vdev_ptr->bss_color_change_wakelock);
 	qdf_runtime_lock_deinit(
 		&vdev_mlme->ext_vdev_ptr->disconnect_runtime_lock);
+	qdf_runtime_lock_deinit(
+			&vdev_mlme->ext_vdev_ptr->peer_set_key_rt_wakelock);
+	qdf_wake_lock_destroy(
+		&vdev_mlme->ext_vdev_ptr->peer_set_key_wakelock);
+	qdf_atomic_set(&vdev_mlme->ext_vdev_ptr->set_key_wakelock_counter, 0);
 	mlme_free_peer_disconnect_ies(vdev_mlme->vdev);
 	mlme_free_sae_auth_retry(vdev_mlme->vdev);
 	mlme_deinit_wait_for_key_timer(&vdev_mlme->ext_vdev_ptr->wait_key_timer);
 	mlme_free_fils_info(&vdev_mlme->ext_vdev_ptr->connect_info);
 	mlme_cm_free_roam_stats_info(vdev_mlme->ext_vdev_ptr);
-	qdf_mem_free(vdev_mlme->ext_vdev_ptr);
+	qdf_mem_common_free(vdev_mlme->ext_vdev_ptr);
 	vdev_mlme->ext_vdev_ptr = NULL;
 }
 
@@ -1753,7 +1808,7 @@ QDF_STATUS vdevmgr_mlme_ext_hdl_create(struct vdev_mlme_obj *vdev_mlme)
 	mlme_legacy_debug("vdev id = %d ",
 			  vdev_mlme->vdev->vdev_objmgr.vdev_id);
 	vdev_mlme->ext_vdev_ptr =
-		qdf_mem_malloc(sizeof(struct mlme_legacy_priv));
+		qdf_mem_common_alloc(sizeof(struct mlme_legacy_priv));
 	if (!vdev_mlme->ext_vdev_ptr)
 		return QDF_STATUS_E_NOMEM;
 
@@ -1784,6 +1839,12 @@ QDF_STATUS vdevmgr_mlme_ext_hdl_create(struct vdev_mlme_obj *vdev_mlme)
 		mlme_ext_handler_destroy(vdev_mlme);
 		return status;
 	}
+
+	qdf_atomic_init(&vdev_mlme->ext_vdev_ptr->set_key_wakelock_counter);
+	qdf_wake_lock_create(&vdev_mlme->ext_vdev_ptr->peer_set_key_wakelock,
+			     "peer_set_key");
+	qdf_runtime_lock_init(
+			&vdev_mlme->ext_vdev_ptr->peer_set_key_rt_wakelock);
 
 	status = vdev_mgr_create_send(vdev_mlme);
 	if (QDF_IS_STATUS_ERROR(status)) {
@@ -1923,6 +1984,9 @@ static QDF_STATUS mon_mlme_vdev_disconnect_peers(
 
 	mlme_legacy_debug("vdev id = %d",
 			  vdev_mlme->vdev->vdev_objmgr.vdev_id);
+#ifdef DRIVER_PASSTHRU_MODE
+	lim_passthru_mlme_vdev_disconnect_peers(vdev_mlme, data_len, data);
+#endif
 	return wlan_vdev_mlme_sm_deliver_evt(
 				vdev_mlme->vdev,
 				WLAN_VDEV_SM_EV_DISCONNECT_COMPLETE,
@@ -2092,6 +2156,7 @@ QDF_STATUS psoc_mlme_ext_hdl_create(struct psoc_mlme_obj *psoc_mlme)
 
 	target_if_mlme_register_tx_ops(
 			&psoc_mlme->ext_psoc_ptr->mlme_tx_ops);
+	wlan_mlme_init_miracast_opt(psoc_mlme->ext_psoc_ptr);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -2111,6 +2176,7 @@ QDF_STATUS psoc_mlme_ext_hdl_destroy(struct psoc_mlme_obj *psoc_mlme)
 	}
 
 	if (psoc_mlme->ext_psoc_ptr) {
+		wlan_mlme_deinit_miracast_opt(psoc_mlme->ext_psoc_ptr);
 		qdf_mem_free(psoc_mlme->ext_psoc_ptr);
 		psoc_mlme->ext_psoc_ptr = NULL;
 	}
@@ -2426,12 +2492,22 @@ static QDF_STATUS ap_mlme_vdev_csa_complete(struct vdev_mlme_obj *vdev_mlme)
 	return QDF_STATUS_SUCCESS;
 }
 
+uint32_t wlan_sap_get_acs_weight_adjustable(enum phy_ch_width cur_bw)
+{
+	return wlansap_get_acs_weight_adjustable(cur_bw);
+}
+
+bool wlan_sap_is_ch_non_overlap(uint8_t vdev_id, qdf_freq_t freq)
+{
+	return wlansap_is_ch_non_overlap(vdev_id, freq);
+}
+
 #ifdef WLAN_FEATURE_LL_LT_SAP
 QDF_STATUS
 wlan_ll_sap_sort_channel_list(uint8_t vdev_id, qdf_list_t *list,
 			      struct sap_sel_ch_info *ch_info)
 {
-	return wlansap_sort_channel_list(vdev_id, list, ch_info);
+	return wlansap_sort_channel_list(vdev_id, list, ch_info, false);
 }
 
 void wlan_ll_sap_free_chan_info(struct sap_sel_ch_info *ch_param)
@@ -2532,6 +2608,7 @@ static struct vdev_mlme_ops ap_mlme_ops = {
 	.mlme_vdev_ext_peer_delete_all_rsp =
 				vdevmgr_vdev_peer_delete_all_rsp_handle,
 	.mlme_vdev_csa_complete = ap_mlme_vdev_csa_complete,
+	.mlme_vdev_link_reconfig_remove = ap_mlme_vdev_send_link_removal,
 };
 
 static struct vdev_mlme_ops mon_mlme_ops = {
@@ -2584,5 +2661,6 @@ static struct mlo_mlme_ext_ops mlo_ext_ops = {
 	.mlo_mlme_ext_assoc_resp = lim_mlo_ap_sta_assoc_suc,
 	.mlo_mlme_ext_handle_sta_csa_param = lim_handle_mlo_sta_csa_param,
 	.mlo_mlme_ext_teardown_tdls = wlan_tdls_teardown_links_for_non_dbs,
+	.mlo_mlme_ext_link_add_join_continue = lim_mlo_link_add_join_continue,
 };
 #endif

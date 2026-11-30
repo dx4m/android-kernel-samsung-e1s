@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -2391,10 +2391,10 @@ int hif_pci_bus_suspend(struct hif_softc *scn)
 	 */
 	ret = hif_drain_fw_diag_ce(scn);
 	if (ret)
-		hif_err("draining fw_diag_ce not got cleaned");
+		hif_err("draining fw_diag_ce not got cleaned %d", ret);
 
-	ret = hif_try_complete_tasks(scn);
-	if (QDF_IS_STATUS_ERROR(ret)) {
+	if (QDF_IS_STATUS_ERROR(hif_try_complete_tasks(scn)) ||
+	    (ret == -EAGAIN)) {
 		hif_apps_irqs_enable(GET_HIF_OPAQUE_HDL(scn));
 		return -EBUSY;
 	}
@@ -3764,6 +3764,7 @@ static bool hif_is_pld_based_target(struct hif_pci_softc *sc,
 	case MANGO_DEVICE_ID:
 	case PEACH_DEVICE_ID:
 	case QCC2072_DEVICE_ID:
+	case FIG_DEVICE_ID:
 		return true;
 	}
 	return false;
@@ -3794,6 +3795,8 @@ static void hif_pci_init_reg_windowing_support(struct hif_pci_softc *sc,
 	case TARGET_TYPE_KIWI:
 	case TARGET_TYPE_MANGO:
 	case TARGET_TYPE_PEACH:
+	case TARGET_TYPE_QCC2072:
+	case TARGET_TYPE_FIG:
 		sc->use_register_windowing = true;
 		qdf_spinlock_create(&sc->register_access_lock);
 		sc->register_window = 0;
@@ -4018,7 +4021,9 @@ int hif_pci_addr_in_boundary(struct hif_softc *scn, uint32_t offset)
 	    tgt_info->target_type == TARGET_TYPE_AR6320 ||
 	    tgt_info->target_type == TARGET_TYPE_KIWI ||
 	    tgt_info->target_type == TARGET_TYPE_MANGO ||
-	    tgt_info->target_type == TARGET_TYPE_PEACH) {
+	    tgt_info->target_type == TARGET_TYPE_PEACH ||
+	    tgt_info->target_type == TARGET_TYPE_QCC2072 ||
+	    tgt_info->target_type == TARGET_TYPE_FIG) {
 		/*
 		 * Need to consider offset's memtype for QCA6290/QCA8074,
 		 * also mem_len and DRAM_BASE_ADDRESS/DRAM_SIZE need to be
@@ -4351,6 +4356,16 @@ void hif_allow_l1(struct hif_opaque_softc *hif)
 		hif_info("opt_dp: pcie link down count %d",
 			 qdf_atomic_read(&hif_softc->opt_wifi_dp_rtpm_cnt));
 	}
+}
+
+QDF_STATUS hif_disable_rtpm(struct hif_opaque_softc *hif, uint32_t id)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+QDF_STATUS hif_enable_rtpm(struct hif_opaque_softc *hif, uint32_t id)
+{
+	return QDF_STATUS_SUCCESS;
 }
 #endif
 

@@ -24,9 +24,15 @@
 #if defined(CONFIG_SLSI_WLAN_CP_COEX)
 #include "ril_notifier.h"
 #endif
-
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+#include "slsi_wondertap.h"
+#endif
 #define SLSI_NOA_CONFIG_REQUEST_ID          (1)
 #define SLSI_MLME_ARP_DROP_FREE_SLOTS_COUNT 16
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+#define WONDERTAP_TX_RATE_OUI_LEN      5   /* OUI(3) + Type(1) + Subtype(1) */
+#define WONDERTAP_TX_RATE_FIXED_LEN    5   /* preamble + bw + nss + gi + legacy */
+#endif
 
 static bool missing_cfm_ind_panic = true;
 module_param(missing_cfm_ind_panic, bool, S_IRUGO | S_IWUSR);
@@ -8122,6 +8128,270 @@ int slsi_mlme_ml_tid_mapping_request(struct slsi_dev *sdev, struct net_device *d
 			     fapi_get_u16(rx, u.mlme_mlo_set_ttlm_ind.result_code));
 	}
 	kfree_skb(rx);
+	return r;
+}
+#endif
+
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+static size_t slsi_relay_tx_rate_vse_len(const struct vendor_hardware_ctx *ctx)
+{
+	if (!ctx || ctx->tx_rate.nss > 2)
+		return 0;
+
+	return WONDERTAP_TX_RATE_OUI_LEN + WONDERTAP_TX_RATE_FIXED_LEN + 8 * ctx->tx_rate.nss;
+}
+
+static size_t slsi_relay_tx_rate_tlv_total_len(const struct vendor_hardware_ctx *ctx)
+{
+	/* Element ID + Length + VSE body */
+	return 2 + slsi_relay_tx_rate_vse_len(ctx);
+}
+
+static int slsi_relay_tx_rate(struct sk_buff *req, struct vendor_hardware_ctx *ctx)
+{
+	u8				*p;
+	size_t			vse_len;
+	u16				val;
+	u16				*target = NULL;
+
+	u8				tx_rate_header[] = {
+		0xDD,					/* Element ID: Vendor Specific */
+		0x00,					/* Dynamic Length */
+		0x00, 0x16, 0x32,		/* OUI: Samsung Electronics Co. */
+		0x15,					/* OUI Type:  Relay */
+		0x00					/* OUI Subtype: Tx Rate */
+	};
+
+	vse_len = slsi_relay_tx_rate_vse_len(ctx);
+	if (vse_len > 0xFF || vse_len == 0)
+		return -EINVAL;
+
+	tx_rate_header[1] = (u8)vse_len;
+
+	p = fapi_append_data(req, tx_rate_header, sizeof(tx_rate_header));
+	p = fapi_append_data_u8(req, BIT(ctx->tx_rate.preamble));
+	p = fapi_append_data_u8(req, BIT(ctx->tx_rate.bw));
+	if (ctx->tx_rate.nss == 1 || ctx->tx_rate.nss == 2)
+		p = fapi_append_data_u8(req, BIT(ctx->tx_rate.nss - 1));
+	else
+		return -EINVAL;
+	p = fapi_append_data_u8(req, BIT(ctx->tx_rate.gi));
+	if(ctx->rate_mask.legacy_rates)
+		p = fapi_append_data_u8(req, BIT(0));
+	else
+		p = fapi_append_data_u8(req, 0);
+
+	val = BIT(ctx->tx_rate.mcs);
+
+	switch (ctx->tx_rate.preamble) {
+	case WONDERTAP_RATE_PREAMBLE_HT:
+		target = ctx->rate_mask.ht_mcs;
+		break;
+	case WONDERTAP_RATE_PREAMBLE_VHT:
+		target = ctx->rate_mask.vht_mcs;
+		break;
+	case WONDERTAP_RATE_PREAMBLE_HE:
+		target = ctx->rate_mask.he_mcs;
+		break;
+	case WONDERTAP_RATE_PREAMBLE_EHT:
+		target = ctx->rate_mask.eht_mcs;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	if (ctx->tx_rate.nss == 1) {
+		p = fapi_append_data_u16(req, (target == ctx->rate_mask.ht_mcs)  ? val : ctx->rate_mask.ht_mcs[0]);
+		p = fapi_append_data_u16(req, (target == ctx->rate_mask.vht_mcs) ? val : ctx->rate_mask.vht_mcs[0]);
+		p = fapi_append_data_u16(req, (target == ctx->rate_mask.he_mcs)  ? val : ctx->rate_mask.he_mcs[0]);
+		p = fapi_append_data_u16(req, (target == ctx->rate_mask.eht_mcs) ? val : ctx->rate_mask.eht_mcs[0]);
+	} else if (ctx->tx_rate.nss == 2) {
+		p = fapi_append_data_u16(req, ctx->rate_mask.ht_mcs[0]);
+		p = fapi_append_data_u16(req, (target == ctx->rate_mask.ht_mcs)  ? val : ctx->rate_mask.ht_mcs[1]);
+
+		p = fapi_append_data_u16(req, ctx->rate_mask.vht_mcs[0]);
+		p = fapi_append_data_u16(req, (target == ctx->rate_mask.vht_mcs) ? val : ctx->rate_mask.vht_mcs[1]);
+
+		p = fapi_append_data_u16(req, ctx->rate_mask.he_mcs[0]);
+		p = fapi_append_data_u16(req, (target == ctx->rate_mask.he_mcs)  ? val : ctx->rate_mask.he_mcs[1]);
+
+		p = fapi_append_data_u16(req, ctx->rate_mask.eht_mcs[0]);
+		p = fapi_append_data_u16(req, (target == ctx->rate_mask.eht_mcs) ? val : ctx->rate_mask.eht_mcs[1]);
+
+	} else {
+		return -EINVAL;
+	}
+
+	if (p)
+		return 0;
+	return -EINVAL;
+}
+
+
+int slsi_mlme_relay_start_request(struct slsi_dev *sdev, struct net_device *dev, struct vendor_hardware_ctx *ctx)
+{
+	struct netdev_vif *ndev_vif = netdev_priv(dev);
+	struct sk_buff	  *req;
+	struct sk_buff	  *cfm;
+	int 			  r = 0;
+	u16 channel_information = 0;
+	u16 bandwidth = 0;
+	u16 position = 0x00;
+	size_t extra_len;
+
+	if (!ctx) {
+		SLSI_NET_ERR(dev, "ctx is NULL\n");
+		return -EINVAL;
+	}
+
+	extra_len = slsi_relay_tx_rate_tlv_total_len(ctx);
+	if (extra_len == 2)
+		return -EINVAL;
+
+	req = fapi_alloc(mlme_relay_start_req, MLME_RELAY_START_REQ,
+			 ndev_vif->vifnum, extra_len);
+	if (!req) {
+		SLSI_NET_ERR(dev, "fapi alloc failure\n");
+		return -ENOMEM;
+	}
+
+	fapi_set_memcpy(req, u.mlme_relay_start_req.bssid, ctx->mac_addr);
+	fapi_set_u16(req, u.mlme_relay_start_req.channel_frequency, (u16)((ctx->freq.freq) * 2));
+
+	if(ctx->freq.bandwidth == WONDERTAP_RATE_BW_20)
+		bandwidth = 0x14;
+	else if(ctx->freq.bandwidth == WONDERTAP_RATE_BW_40)
+		bandwidth = 0x28;
+	else if(ctx->freq.bandwidth == WONDERTAP_RATE_BW_80)
+		bandwidth = 0x50;
+	else if(ctx->freq.bandwidth == WONDERTAP_RATE_BW_160)
+		bandwidth = 0xA0;
+	else if(ctx->freq.bandwidth == WONDERTAP_RATE_BW_320)
+		bandwidth = 0xB0;
+	else
+		SLSI_NET_ERR(dev, "[Wonder] Invalid bandwidth\n");
+
+	channel_information = ((position & 0xFF) << 8) | (bandwidth & 0xFF);
+	fapi_set_u16(req, u.mlme_relay_start_req.channel_information, channel_information);
+
+	r = slsi_relay_tx_rate(req, ctx);
+	if (r) {
+		SLSI_NET_ERR(dev, "[Wonder] Error Relay Tx Rate TLV\n");
+		kfree_skb(req);
+		return r;
+	}
+	SCSC_BIN_TAG_INFO(BIN_WIFI_PM, req->data, req->len > 128 ? 128 : req->len);
+
+	cfm = slsi_mlme_req_cfm(sdev, dev, req, MLME_RELAY_START_CFM);
+	if (!cfm)
+		return -EIO;
+
+	if (fapi_get_u16(cfm, u.mlme_relay_start_cfm.result_code) != FAPI_RESULTCODE_SUCCESS) {
+		SLSI_NET_ERR(dev, "MLME_RELAY_START_REQUEST_CFM(res:0x%04x)\n",
+			     fapi_get_u16(cfm, u.mlme_relay_start_cfm.result_code));
+		r = -EINVAL;
+	}
+
+	kfree_skb(cfm);
+	return r;
+}
+
+int slsi_mlme_relay_set_channel_request(struct slsi_dev *sdev, struct net_device *dev, const struct wondertap_set_freq_params *params)
+{
+	struct netdev_vif *ndev_vif = netdev_priv(dev);
+	struct sk_buff	  *req;
+	struct sk_buff	  *cfm;
+	int 			  r = 0;
+	u16 channel_information = 0;
+	u16 bandwidth = 0;
+	u16 position = 0x00;
+
+	if (!params) {
+		SLSI_NET_ERR(dev, "params is NULL\n");
+		return -EINVAL;
+	}
+
+	req = fapi_alloc(mlme_relay_set_channel_req, MLME_RELAY_SET_CHANNEL_REQ,
+			 ndev_vif->vifnum, 0);
+	if (!req) {
+		SLSI_NET_ERR(dev, "fapi alloc failure\n");
+		return -ENOMEM;
+	}
+
+	fapi_set_u16(req, u.mlme_relay_set_channel_req.channel_frequency, (u16)((params->freq) * 2));
+
+	if(params->bandwidth== WONDERTAP_RATE_BW_20)
+		bandwidth = 0x14;
+	else if(params->bandwidth == WONDERTAP_RATE_BW_40)
+		bandwidth = 0x28;
+	else if(params->bandwidth == WONDERTAP_RATE_BW_80)
+		bandwidth = 0x50;
+	else if(params->bandwidth == WONDERTAP_RATE_BW_160)
+		bandwidth = 0xA0;
+	else if(params->bandwidth == WONDERTAP_RATE_BW_320)
+		bandwidth = 0xB0;
+	else
+		SLSI_NET_ERR(dev, "[Wonder] Invalid bandwidth\n");
+
+	channel_information = ((position & 0xFF) << 8) | (bandwidth & 0xFF);
+	fapi_set_u16(req, u.mlme_relay_set_channel_req.channel_information, channel_information);
+
+	cfm = slsi_mlme_req_cfm(sdev, dev, req, MLME_RELAY_SET_CHANNEL_CFM);
+	if (!cfm)
+		return -EIO;
+
+	if (fapi_get_u16(cfm, u.mlme_relay_set_channel_cfm.result_code) != FAPI_RESULTCODE_SUCCESS) {
+		SLSI_NET_ERR(dev, "MLME_RELAY_SET_CHANNEL_CFM(res:0x%04x)\n",
+			     fapi_get_u16(cfm, u.mlme_relay_set_channel_cfm.result_code));
+		r = -EINVAL;
+	}
+
+	kfree_skb(cfm);
+	return r;
+}
+
+int slsi_mlme_relay_set_tx_rate_request(struct slsi_dev *sdev, struct net_device *dev, struct vendor_hardware_ctx *ctx)
+{
+	struct netdev_vif *ndev_vif = netdev_priv(dev);
+	struct sk_buff	  *req;
+	struct sk_buff	  *cfm;
+	int 			  r = 0;
+	size_t extra_len;
+
+	if (!ctx) {
+		SLSI_NET_ERR(dev, "ctx is NULL\n");
+		return -EINVAL;
+	}
+
+	extra_len = slsi_relay_tx_rate_tlv_total_len(ctx);
+	if (extra_len == 2)
+		return -EINVAL;
+
+	req = fapi_alloc(mlme_relay_set_tx_rate_req, MLME_RELAY_SET_TX_RATE_REQ,
+			 ndev_vif->vifnum, extra_len);
+	if (!req) {
+		SLSI_NET_ERR(dev, "fapi alloc failure\n");
+		return -ENOMEM;
+	}
+
+	r = slsi_relay_tx_rate(req, ctx);
+	if (r) {
+		SLSI_NET_ERR(dev, "[Wonder] Error Relay Tx Rate TLV\n");
+		kfree_skb(req);
+		return r;
+	}
+
+	cfm = slsi_mlme_req_cfm(sdev, dev, req, MLME_RELAY_SET_TX_RATE_CFM);
+	if (!cfm)
+		return -EIO;
+
+	if (fapi_get_u16(cfm, u.mlme_relay_set_tx_rate_cfm.result_code) != FAPI_RESULTCODE_SUCCESS) {
+		SLSI_NET_ERR(dev, "MLME_RELAY_SET_TX_RATE_CFM(res:0x%04x)\n",
+			     fapi_get_u16(cfm, u.mlme_relay_set_tx_rate_cfm.result_code));
+		r = -EINVAL;
+	}
+
+	kfree_skb(cfm);
 	return r;
 }
 #endif

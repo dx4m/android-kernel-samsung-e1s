@@ -6830,7 +6830,7 @@ static int slsi_rsno_get_bss_sec(const u8 *rsnie, int len)
 	return slsi_rsn_get_bss_sec(&rsnie[pos], akm_suite_count);
 }
 
-u8 slsi_bss_connect_type_get(struct slsi_dev *sdev, const u8 *ie, size_t ie_len, u8 *ie_type)
+u8 slsi_bss_connect_type_get(struct slsi_dev *sdev, const u8 *ie, size_t ie_len)
 {
 	const u8 *rsn, *rsne_o1, *rsne_o2;
 	const u8 *wpa_ie;
@@ -6864,9 +6864,6 @@ u8 slsi_bss_connect_type_get(struct slsi_dev *sdev, const u8 *ie, size_t ie_len,
 		rsne_o2 = cfg80211_find_vendor_ie(WLAN_OUI_WFA, SLSI_RSNE_OVERRIDE_2_IE_VENDOR_TYPE, ie, ie_len);
 		if (rsne_o2)
 			sec_type |= slsi_rsno_get_bss_sec(rsne_o2, ie_len);
-
-		if (ie_type)
-			*ie_type = SLSI_BSS_RSN_IE;
 	} else if (wpa_ie) {
 		int pos = 0;
 		int wpa_ie_len = wpa_ie[1] + 2;
@@ -6899,12 +6896,8 @@ u8 slsi_bss_connect_type_get(struct slsi_dev *sdev, const u8 *ie, size_t ie_len,
 			}
 			pos += 4;
 		}
-		if (ie_type)
-			*ie_type = SLSI_BSS_WPA_IE;
 	} else {
 		sec_type = SLSI_BSS_SECURED_NO;
-		if (ie_type)
-			*ie_type = SLSI_BSS_NO_IE;
 	}
 
 	return sec_type;

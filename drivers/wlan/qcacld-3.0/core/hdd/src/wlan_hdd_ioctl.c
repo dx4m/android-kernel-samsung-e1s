@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -310,6 +310,13 @@ static bool hdd_check_and_fill_freq(uint32_t in_chan, qdf_freq_t *freq,
 		 WLAN_REG_IS_6GHZ_CHAN_FREQ(in_chan))
 		*freq = in_chan;
 	else
+		return false;
+
+	hdd_debug("channel num: %d, freq: %d", in_chan, *freq);
+
+	/* freq = 0 is a valid input, so return true */
+	if (*freq &&
+	    !wlan_reg_is_freq_enabled(pdev, *freq, REG_CURRENT_PWR_MODE))
 		return false;
 
 	return true;
@@ -2550,7 +2557,7 @@ int wlan_hdd_set_mc_rate(struct wlan_hdd_link_info *link_info, int target_rate)
 	QDF_STATUS status;
 	struct hdd_adapter *adapter = link_info->adapter;
 	struct hdd_context *hdd_ctx = WLAN_HDD_GET_CTX(adapter);
-	bool bval = false;
+	uint8_t enable_mimo = WLAN_MIMO_CAP_DISABLE;
 
 	if (!hdd_ctx) {
 		hdd_err("HDD context is null");
@@ -2565,12 +2572,12 @@ int wlan_hdd_set_mc_rate(struct wlan_hdd_link_info *link_info, int target_rate)
 		return -EINVAL;
 	}
 
-	status = ucfg_mlme_get_vht_enable2x2(hdd_ctx->psoc, &bval);
+	status = ucfg_mlme_get_vht_mimo_cap(hdd_ctx->psoc, &enable_mimo);
 	if (!QDF_IS_STATUS_SUCCESS(status)) {
 		hdd_err("unable to get vht_enable2x2");
 		return -EINVAL;
 	}
-	rate_update.nss = (bval == 0) ? 0 : 1;
+	rate_update.nss = enable_mimo ? 1 : 0;
 
 	rate_update.dev_mode = adapter->device_mode;
 	rate_update.mcastDataRate24GHz = target_rate;
@@ -3268,9 +3275,7 @@ static int drv_cmd_set_suspend_mode(struct wlan_hdd_link_info *link_info,
 	struct hdd_adapter *adapter = link_info->adapter;
 	int errno;
 	uint8_t *value = command;
-	QDF_STATUS status;
 	uint8_t idle_monitor;
-	struct wlan_objmgr_vdev *vdev;
 
 	if (QDF_STA_MODE != adapter->device_mode) {
 		hdd_debug("Non-STA interface");
@@ -3294,6 +3299,109 @@ static int drv_cmd_set_suspend_mode(struct wlan_hdd_link_info *link_info,
 	hdd_debug("idle_monitor:%d, configure apf per screen state = %d",
 		  idle_monitor,
 		  ucfg_pmo_is_configure_apf_per_screen_state(hdd_ctx->psoc));
+
+	if (idle_monitor == 1) {
+		/*
+		 * Screen OFF: if DHCP is in progress, defer the idle roam
+		 * monitor enable command. It will be sent once DHCP completes
+		 * via __wlan_hdd_ipv4_changed().
+		 */
+		if (sme_get_dhcp_status(hdd_ctx->mac_handle,
+					link_info->vdev_id)) {
+			hdd_nofl_debug("DHCP in progress. Defer SETSUSPENDMODE 1");
+			adapter->dhcp_config_setsuspend = true;
+			return 0;
+		}
+
+		/*
+		 * If idle roam monitor was already enabled in this screen-off
+		 * state, skip re-enabling it. This handles the case where the
+		 * framework re-sends SETSUSPENDMODE 1 after a roam (without
+		 * SETSUSPENDMODE 0 in between) and DHCP has already completed
+		 * by the time the command arrives (so it is not deferred).
+		 */
+		if (adapter->idle_roam_monitor_enabled) {
+			hdd_nofl_debug("Idle roam already enabled this screen-off, skip re-enable");
+			return 0;
+		}
+
+		errno = hdd_handle_apf_mode_on_idle(hdd_ctx, link_info,
+						    idle_monitor);
+		if (errno)
+			return errno;
+
+		errno = hdd_send_idle_roam_suspend_mode(hdd_ctx, idle_monitor);
+		if (!errno)
+			/*
+			 * Track that idle roam monitor is now enabled for this
+			 * screen-off state. This prevents re-enabling it if
+			 * the framework re-sends SETSUSPENDMODE 1 after a roam
+			 * (without SETSUSPENDMODE 0 in between) regardless of
+			 * whether DHCP is in progress at that point.
+			 *
+			 * Sequence that triggers the duplicate idle roam:
+			 *  1. Screen OFF → SETSUSPENDMODE 1 → WMI enable sent
+			 *     → idle_roam_monitor_enabled = true
+			 *  2. Idle roam triggered → roam to new AP (screen
+			 *     still off)
+			 *  3. Post-roam DHCP renewal starts (screen still off)
+			 *  4. Framework re-sends SETSUSPENDMODE 1 after roam
+			 *     (no SETSUSPENDMODE 0 in between, screen still
+				off)
+			 *     → DHCP in progress → deferred
+			 *     (dhcp_config_setsuspend=true)
+			 *  5. DHCP completes → dhcp_config_setsuspend==true
+			 *     [BUG: WMI enable sent again → second idle roam]
+			 *
+			 * With this fix, step 5 checks
+			 * idle_roam_monitor_enabled and skips the re-enable.
+			 */
+			adapter->idle_roam_monitor_enabled = true;
+		return errno;
+	}
+
+	/*
+	 * Screen ON (idle_monitor == 0):
+	 * Clear the deferred flag to prevent idle roaming from being
+	 * triggered after the screen is already ON.
+	 *
+	 * Without this fix, the following sequence causes idle roaming to
+	 * be triggered twice / at the wrong time:
+	 *   1. DHCP starts
+	 *   2. SETSUSPENDMODE 1 received → deferred
+		(dhcp_config_setsuspend=true)
+	 *   3. SETSUSPENDMODE 0 received → WMI disable sent
+	 *      [BUG: dhcp_config_setsuspend NOT cleared in original code]
+	 *   4. DHCP completes → __wlan_hdd_ipv4_changed sees
+	 *      dhcp_config_setsuspend==true → sends WMI enable UNEXPECTEDLY
+	 *      even though screen is already ON (idle roaming triggered twice)
+	 *
+	 * clear dhcp_config_setsuspend here so that step 4 above does
+	 * not send the WMI enable command after SETSUSPENDMODE 0 was received.
+	 */
+	adapter->dhcp_config_setsuspend = false;
+
+	errno = hdd_handle_apf_mode_on_idle(hdd_ctx, link_info, idle_monitor);
+	if (errno)
+		return errno;
+
+	errno = hdd_send_idle_roam_suspend_mode(hdd_ctx, idle_monitor);
+	if (!errno)
+		/*
+		 * Reset the per-screen-off idle roam state so that the next
+		 * screen-off cycle can enable idle roaming again.
+		 */
+		adapter->idle_roam_monitor_enabled = false;
+	return errno;
+}
+
+int hdd_handle_apf_mode_on_idle(struct hdd_context *hdd_ctx,
+				struct wlan_hdd_link_info *link_info,
+				uint8_t idle_monitor)
+{
+	struct hdd_adapter *adapter = link_info->adapter;
+	struct wlan_objmgr_vdev *vdev;
+
 	if (ucfg_pmo_is_configure_apf_per_screen_state(hdd_ctx->psoc)) {
 		if (idle_monitor == 0) {
 			hdd_disable_active_apf_mode(link_info);
@@ -3319,10 +3427,25 @@ static int drv_cmd_set_suspend_mode(struct wlan_hdd_link_info *link_info,
 		}
 	}
 
-	if (sme_get_dhcp_status(hdd_ctx->mac_handle, link_info->vdev_id)) {
-		hdd_nofl_debug("DHCP in progress. Ignore SETSUSPEND command");
-		return 0;
-	}
+	return 0;
+}
+
+/**
+ * hdd_send_idle_roam_suspend_mode() - Send idle roam suspend mode to firmware
+ * @hdd_ctx: Pointer to hdd context
+ * @idle_monitor: Idle monitor value (0 = active/screen-on, 1 = idle/screen-off)
+ *
+ * This function sends the idle roam suspend mode to firmware via PMO.
+ * It is decoupled from hdd_handle_apf_mode_on_idle() so that APF mode
+ * handling and idle roam suspend mode notification can be invoked
+ * independently by callers.
+ *
+ * Return: 0 for success, non-zero for failure
+ */
+int hdd_send_idle_roam_suspend_mode(struct hdd_context *hdd_ctx,
+				    uint8_t idle_monitor)
+{
+	QDF_STATUS status;
 
 	status = ucfg_pmo_tgt_psoc_send_idle_roam_suspend_mode(hdd_ctx->psoc,
 							       idle_monitor);
@@ -4890,15 +5013,15 @@ static int drv_cmd_miracast(struct wlan_hdd_link_info *link_info,
 	case MIRACAST_SINK:
 		break;
 	case MIRACAST_CONN_OPT_ENABLED:
+		ucfg_mlme_start_miracast_opt(hdd_ctx->psoc);
+		wma_cli_set_command(0, wmi_pdev_param_power_collapse_enable, 0,
+				    PDEV_CMD);
+		return 0;
 	case MIRACAST_CONN_OPT_DISABLED:
-		{
-			wma_cli_set_command(
-				link_info->vdev_id,
-				wmi_pdev_param_power_collapse_enable,
-				(filter_type == MIRACAST_CONN_OPT_ENABLED ?
-				 0 : 1), PDEV_CMD);
-			return 0;
-		}
+		wma_cli_set_command(0, wmi_pdev_param_power_collapse_enable, 1,
+				    PDEV_CMD);
+		ucfg_mlme_stop_miracast_opt(hdd_ctx->psoc);
+		return 0;
 	default:
 		hdd_err("accepted Values: 0-Disabled, 1-Source, 2-Sink, 128,129");
 		ret = -EINVAL;
@@ -6053,31 +6176,6 @@ static int hdd_parse_setantennamode_command(const uint8_t *value)
 }
 
 /**
- * hdd_is_supported_chain_mask_2x2() - Verify if supported chain
- * mask is 2x2 mode
- * @hdd_ctx: Pointer to hdd context
- *
- * Return: true if supported chain mask 2x2 else false
- */
-static bool hdd_is_supported_chain_mask_2x2(struct hdd_context *hdd_ctx)
-{
-	QDF_STATUS status;
-	bool bval = false;
-
-/*
-	 * Revisit and the update logic to determine the number
-	 * of TX/RX chains supported in the system when
-	 * antenna sharing per band chain mask support is
-	 * brought in
-	 */
-	status = ucfg_mlme_get_vht_enable2x2(hdd_ctx->psoc, &bval);
-	if (!QDF_IS_STATUS_SUCCESS(status))
-		hdd_err("unable to get vht_enable2x2");
-
-	return (bval == 0x01) ? true : false;
-}
-
-/**
  * hdd_is_supported_chain_mask_1x1() - Verify if the supported
  * chain mask is 1x1
  * @hdd_ctx: Pointer to hdd context
@@ -6087,7 +6185,7 @@ static bool hdd_is_supported_chain_mask_2x2(struct hdd_context *hdd_ctx)
 static bool hdd_is_supported_chain_mask_1x1(struct hdd_context *hdd_ctx)
 {
 	QDF_STATUS status;
-	bool bval = false;
+	uint8_t enable_mimo = WLAN_MIMO_CAP_DISABLE;
 
 	/*
 	 * Revisit and update the logic to determine the number
@@ -6095,11 +6193,23 @@ static bool hdd_is_supported_chain_mask_1x1(struct hdd_context *hdd_ctx)
 	 * antenna sharing per band chain mask support is
 	 * brought in
 	 */
-	status = ucfg_mlme_get_vht_enable2x2(hdd_ctx->psoc, &bval);
+	status = ucfg_mlme_get_vht_mimo_cap(hdd_ctx->psoc, &enable_mimo);
 	if (!QDF_IS_STATUS_SUCCESS(status))
 		hdd_err("unable to get vht_enable2x2");
 
-	return (!bval) ? true : false;
+	return !enable_mimo;
+}
+
+/**
+ * hdd_is_supported_chain_mask_2x2() - Verify if supported chain
+ * mask is 2x2 mode
+ * @hdd_ctx: Pointer to hdd context
+ *
+ * Return: true if supported chain mask 2x2 else false
+ */
+static inline bool hdd_is_supported_chain_mask_2x2(struct hdd_context *hdd_ctx)
+{
+	return !hdd_is_supported_chain_mask_1x1(hdd_ctx);
 }
 
 QDF_STATUS hdd_update_smps_antenna_mode(struct hdd_context *hdd_ctx, int mode)
@@ -6394,14 +6504,16 @@ static int drv_cmd_invalid(struct hdd_adapter *adapter,
 }
 
 /**
- * hdd_apply_fcc_constraint() - Set FCC constraint
+ * hdd_apply_fcc_rules() - Set FCC constraint and modify unii 1 and 2A band
  * @hdd_ctx: Pointer to hdd context
  * @fcc_constraint: Fcc constraint flag
+ * @disable_unii_1_2a: Disable UNII 1 and 2A band
  *
  * Return: Return 0 incase of success else return error number
  */
-static int hdd_apply_fcc_constraint(struct hdd_context *hdd_ctx,
-				    bool fcc_constraint)
+static int hdd_apply_fcc_rules(struct hdd_context *hdd_ctx,
+			       bool fcc_constraint,
+			       bool disable_unii_1_2a)
 {
 	QDF_STATUS status;
 
@@ -6409,6 +6521,13 @@ static int hdd_apply_fcc_constraint(struct hdd_context *hdd_ctx,
 					     fcc_constraint);
 	if (QDF_IS_STATUS_ERROR(status)) {
 		hdd_err("Failed to update tx power for channels 12/13");
+		return qdf_status_to_os_return(status);
+	}
+
+	status = ucfg_reg_set_disable_unii_1_2a(hdd_ctx->pdev,
+						disable_unii_1_2a);
+	if (status) {
+		hdd_err("Failed to update disable UNII 1 & 2A");
 		return qdf_status_to_os_return(status);
 	}
 
@@ -6423,22 +6542,25 @@ static int hdd_apply_fcc_constraint(struct hdd_context *hdd_ctx,
 }
 
 /**
- * hdd_apply_fcc_constraint_update_band() - Set FCC constraint and update band
+ * hdd_apply_fcc_rules_and_update_band() - Set FCC constraint and update band
+ * and modify unii 1 and 2A band
  * @link_info: Link info pointer in HDD adapter
  * @hdd_ctx: Pointer to hdd context
  * @fcc_constraint: FCC constraint flag
  * @dis_6g_keep_sta_cli_conn: Disable 6 GHz band and keep STA, P2P client
  *                            connection flag
  * @band_bitmap: Band bitmap
+ * @disable_unii_1_2a: Disable UNII 1 and 2A band
  *
  * Return:  Return 0 incase of success else return error number
  */
 static int
-hdd_apply_fcc_constraint_update_band(struct wlan_hdd_link_info *link_info,
-				     struct hdd_context *hdd_ctx,
-				     bool fcc_constraint,
-				     bool dis_6g_keep_sta_cli_conn,
-				     uint32_t band_bitmap)
+hdd_apply_fcc_rules_and_update_band(struct wlan_hdd_link_info *link_info,
+				    struct hdd_context *hdd_ctx,
+				    bool fcc_constraint,
+				    bool dis_6g_keep_sta_cli_conn,
+				    uint32_t band_bitmap,
+				    bool disable_unii_1_2a)
 {
 	QDF_STATUS status;
 
@@ -6456,6 +6578,13 @@ hdd_apply_fcc_constraint_update_band(struct wlan_hdd_link_info *link_info,
 		return qdf_status_to_os_return(status);
 	}
 
+	status = ucfg_reg_set_disable_unii_1_2a(hdd_ctx->pdev,
+						disable_unii_1_2a);
+	if (status) {
+		hdd_err("Failed to update disable UNII 1 & 2A");
+		return qdf_status_to_os_return(status);
+	}
+
 	return hdd_reg_set_band(link_info->adapter->dev, band_bitmap);
 }
 
@@ -6463,7 +6592,7 @@ hdd_apply_fcc_constraint_update_band(struct wlan_hdd_link_info *link_info,
  * drv_cmd_set_fcc_channel() - Handle fcc constraint request
  * @link_info: Link info pointer in HDD adapter
  * @hdd_ctx: HDD context
- * @command: command ptr, SET_FCC_CHANNEL 0/1/2/-1 is the command
+ * @command: command ptr, SET_FCC_CHANNEL 0/1/2/3/-1 is the command
  * @command_len: command len
  * @priv_data: private data
  *
@@ -6481,6 +6610,7 @@ static int drv_cmd_set_fcc_channel(struct wlan_hdd_link_info *link_info,
 	uint32_t band_bitmap = 0, curr_band_bitmap;
 	bool rf_test_mode, fcc_constraint, dis_6g_keep_sta_cli_conn;
 	bool modify_band = false;
+	bool disable_unii_1_2a;
 
 	/*
 	 * This command would be called by user-space when it detects WLAN
@@ -6489,11 +6619,18 @@ static int drv_cmd_set_fcc_channel(struct wlan_hdd_link_info *link_info,
 	 * off, WLAN would turn back on. So at that point the command is
 	 * expected to come down.
 	 * a) 0 means reduce power as per fcc constraint and disable 6 GHz band
-	 *    but keep existing STA/P2P Client connections intact.
-	 * b) 1 means reduce power as per fcc constraint and enable 6 GHz band.
+	 *    but keep existing STA/P2P Client connections intact and enable
+	 *    UNII 1/2A band.
+	 * b) 1 means reduce power as per fcc constraint and enable 6 GHz band
+	 *    and enable UNII 1/2A band.
 	 * c) 2 means reset fcc constraint but disable 6 GHz band but keep
-	 *    existing STA/P2P Client connections intact.
-	 * d) -1 means reset fcc constraint and enable 6 GHz band.
+	 *    existing STA/P2P Client connections intact and enable UNII 1/2A
+	 *    band.
+	 * d) -1 means reset fcc constraint and enable 6 GHz band and enable
+	 *    UNII 1/2A band
+	 * e) 3  means reduce power as per fcc constraint and disable 6 GHz
+	 *    band but keep existing STA/P2P Client connections intact,
+	 *    disable UNII 1/2A band if operating country is CA.
 	 */
 
 	err = kstrtos8(command + command_len + 1, 10, &input_value);
@@ -6508,18 +6645,28 @@ static int drv_cmd_set_fcc_channel(struct wlan_hdd_link_info *link_info,
 	case -1:
 		fcc_constraint = false;
 		dis_6g_keep_sta_cli_conn = false;
+		disable_unii_1_2a = false;
 		break;
 	case 0:
 		fcc_constraint = true;
 		dis_6g_keep_sta_cli_conn = true;
+		disable_unii_1_2a = false;
 		break;
 	case 1:
 		fcc_constraint = true;
 		dis_6g_keep_sta_cli_conn = false;
+		disable_unii_1_2a = false;
 		break;
 	case 2:
 		fcc_constraint = false;
 		dis_6g_keep_sta_cli_conn = true;
+		disable_unii_1_2a = false;
+		break;
+	case 3:
+		fcc_constraint = true;
+		dis_6g_keep_sta_cli_conn = true;
+		if (ucfg_reg_disable_unii_1_2a_for_current_cc(hdd_ctx->pdev))
+			disable_unii_1_2a = true;
 		break;
 	default:
 		hdd_err("Invalie input value");
@@ -6559,15 +6706,18 @@ static int drv_cmd_set_fcc_channel(struct wlan_hdd_link_info *link_info,
 		if (ucfg_reg_is_fcc_constraint_set(hdd_ctx->pdev) ==
 		    fcc_constraint &&
 		    ucfg_reg_get_keep_6ghz_sta_cli_connection(hdd_ctx->pdev) ==
-		    dis_6g_keep_sta_cli_conn) {
-			hdd_debug("Same FCC constraint and band bitmap value");
+		    dis_6g_keep_sta_cli_conn && !modify_band &&
+		    ucfg_reg_get_disable_unii_1_2a(hdd_ctx->pdev) ==
+		    disable_unii_1_2a) {
+			hdd_debug("Same FCC constraint and band bitmap and disable UNII 1 & 2A value");
 			return 0;
 		} else if (modify_band) {
-			return hdd_apply_fcc_constraint_update_band(link_info,
+			return hdd_apply_fcc_rules_and_update_band(link_info,
 						hdd_ctx,
 						fcc_constraint,
 						dis_6g_keep_sta_cli_conn,
-						band_bitmap);
+						band_bitmap,
+						disable_unii_1_2a);
 		}
 	} else {
 		if (ucfg_reg_is_fcc_constraint_set(hdd_ctx->pdev) ==
@@ -6577,7 +6727,7 @@ static int drv_cmd_set_fcc_channel(struct wlan_hdd_link_info *link_info,
 		}
 	}
 
-	return hdd_apply_fcc_constraint(hdd_ctx, fcc_constraint);
+	return hdd_apply_fcc_rules(hdd_ctx, fcc_constraint, disable_unii_1_2a);
 }
 
 /**
@@ -6666,7 +6816,7 @@ static int drv_cmd_set_channel_switch(struct wlan_hdd_link_info *link_info,
 		return -EINVAL;
 	}
 
-	if (!qdf_atomic_test_bit(SOFTAP_BSS_STARTED, &link_info->link_flags)) {
+	if (!qdf_atomic_test_bit(SOFTAP_BSS_STARTED, link_info->link_flags)) {
 		hdd_err("SAP not started");
 		return -EINVAL;
 	}
@@ -6969,8 +7119,10 @@ static int hdd_parse_disable_chan_cmd(struct hdd_adapter *adapter, uint8_t *ptr)
 	num_channels = temp_int;
 
 	chan_freq_list = qdf_mem_malloc(num_channels * sizeof(qdf_freq_t));
-	if (!chan_freq_list)
-		return -ENOMEM;
+	if (!chan_freq_list) {
+		ret = -ENOMEM;
+		goto mem_alloc_failed;
+	}
 
 	for (j = 0; j < num_channels; j++) {
 		/*

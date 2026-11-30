@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2015-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -58,6 +58,8 @@
 #include "ce_internal.h"
 #include <qdf_tracepoint.h>
 #include "qdf_ssr_driver_dump.h"
+
+bool g_target_access_allowed = true;
 
 void hif_dump(struct hif_opaque_softc *hif_ctx, uint8_t cmd_id, bool start)
 {
@@ -119,6 +121,13 @@ void hif_shutdown_notifier_cb(void *hif_ctx)
 	struct hif_softc *scn = HIF_GET_SOFTC(hif_ctx);
 
 	scn->recovery = true;
+}
+
+bool hif_target_recovery_in_progress(struct hif_opaque_softc *hif_ctx)
+{
+	struct hif_softc *scn = HIF_GET_SOFTC(hif_ctx);
+
+	return scn->recovery;
 }
 #endif
 
@@ -380,6 +389,11 @@ static const struct qwlan_hw qwlan_hw_list[] = {
 		.name = "MANGO_V1",
 	},
 	{
+		.id = FIG_V1,
+		.subid = 0,
+		.name = "FIG_V1",
+	},
+	{
 		.id = PEACH_V1,
 		.subid = 0,
 		.name = "PEACH_V1",
@@ -413,6 +427,11 @@ static const struct qwlan_hw qwlan_hw_list[] = {
 		.id = WCN7750_V1,
 		.subid = 0,
 		.name = "WCN7750_V1",
+	},
+	{
+		.id = WCN7750_V2,
+		.subid = 0,
+		.name = "WCN7750_V2",
 	},
 	{
 		.id = QCC2072_V1,
@@ -488,7 +507,13 @@ static const struct qwlan_hw qwlan_hw_list[] = {
 		.id = WCN3990_CLARENCE,
 		.subid = 0,
 		.name = "WCN3990",
+	},
+	{
+		.id = WCN7760_COLOGNE,
+		.subid = 0,
+		.name = "WCN7760",
 	}
+
 };
 
 /**
@@ -497,7 +522,7 @@ static const struct qwlan_hw qwlan_hw_list[] = {
  *
  * Return: human readable name for the underlying wifi hardware.
  */
-static const char *hif_get_hw_name(struct hif_target_info *info)
+const char *hif_get_hw_name(struct hif_target_info *info)
 {
 	int i;
 
@@ -1339,6 +1364,7 @@ struct hif_opaque_softc *hif_open(qdf_device_t qdf_ctx,
 	hif_ce_desc_history_log_register(scn);
 	hif_desc_history_log_register();
 	qdf_ssr_driver_dump_register_region("hif", scn, sizeof(*scn));
+	hif_set_target_access_allowed(true);
 
 out:
 	return GET_HIF_OPAQUE_HDL(scn);
@@ -1447,6 +1473,82 @@ static inline int hif_get_num_pending_work(struct hif_softc *scn)
 }
 #endif
 
+#if defined(QCA_WIFI_KIWI) && !defined(QCA_WIFI_WCN6450)
+/**
+ * hif_print_ce() - print CE HP TP values
+ * @scn: HIF context
+ * @print_type: print type
+ *
+ * Returns: QDF_STATUS_SUCCESS if all the rings are empty
+ *	QDF error code, if any ring is not empty
+ */
+QDF_STATUS hif_print_ce(struct hif_softc *scn, uint8_t print_type)
+{
+	struct HIF_CE_state *hif_ce_state = (struct HIF_CE_state *)scn;
+	struct ce_tasklet_entry *tasklet_entry;
+	struct CE_state *CE_state;
+	uint32_t hp = 0, tp = 0;
+	uint8_t ce_id = 0;
+	uint8_t non_empty = 0;
+
+	if (print_type == DIAG_PRINT) {
+		if (!hif_get_fw_diag_ce_id(scn, &ce_id)) {
+			CE_state = scn->ce_id_to_state[ce_id];
+			if (CE_state->status_ring) {
+				hal_get_sw_hptp(scn->hal_soc,
+						CE_state->status_ring->srng_ctx,
+						&tp, &hp);
+				hif_info("diag ce=%d HP=%d, TP=%d",
+					 ce_id, hp, tp);
+			}
+		}
+		return QDF_STATUS_SUCCESS;
+	}
+
+	for (ce_id = 0; ce_id < scn->ce_count; ce_id++) {
+		tasklet_entry = &hif_ce_state->tasklets[ce_id];
+		if (print_type ||
+		    (qdf_atomic_test_bit(TASKLET_STATE_SCHED,
+					 &tasklet_entry->intr_tq.state) ||
+		     qdf_atomic_test_bit(TASKLET_STATE_RUN,
+					 &tasklet_entry->intr_tq.state))) {
+			CE_state = scn->ce_id_to_state[ce_id];
+			if (CE_state->status_ring) {
+				hal_get_sw_hptp(scn->hal_soc,
+						CE_state->status_ring->srng_ctx,
+						&tp, &hp);
+				hif_info("ce=%d sts%sHP=%d, TP=%d",
+					 ce_id, print_type ? " " : " pending ",
+					 hp, tp);
+				if (hp != tp)
+					non_empty++;
+			} else if (CE_state->src_ring) {
+				hal_get_sw_hptp(scn->hal_soc,
+						CE_state->src_ring->srng_ctx,
+						&tp, &hp);
+				hif_info("ce=%d src%sHP=%d, TP=%d",
+					 ce_id, print_type ? " " : " pending ",
+					 hp, tp);
+				if (hp != tp)
+					non_empty++;
+			}
+		}
+	}
+
+	if (print_type && non_empty) {
+		hif_info("full print shows %d rings are not empty", non_empty);
+		return QDF_STATUS_E_FAULT;
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+#else
+QDF_STATUS hif_print_ce(struct hif_softc *scn, uint8_t print_type)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif
+
 QDF_STATUS hif_try_complete_tasks(struct hif_softc *scn)
 {
 	uint32_t task_drain_wait_cnt = 0;
@@ -1476,12 +1578,19 @@ QDF_STATUS hif_try_complete_tasks(struct hif_softc *scn)
 						oom_work);
 			return QDF_STATUS_E_FAULT;
 		}
+
 		hif_info("waiting for tasklets %d grp tasklets %d work %d oom_work %d",
 			 tasklet, grp_tasklet, work, oom_work);
+
+		if (tasklet)
+			hif_print_ce(scn, BUSY_PRINT);
+
 		msleep(10);
 	}
 
-	return QDF_STATUS_SUCCESS;
+	hif_info("CE HP-TP data:");
+
+	return hif_print_ce(scn, FULL_PRINT);
 }
 
 QDF_STATUS hif_try_complete_dp_tasks(struct hif_opaque_softc *hif_ctx)
@@ -1797,6 +1906,7 @@ static void hif_reg_write_work(void *arg)
 
 		qdf_trace_dp_del_reg_write(ring_id, q_elem->enqueue_val,
 					   q_elem->dequeue_val,
+					   q_elem->work_scheduled_time,
 					   q_elem->enqueue_time,
 					   q_elem->dequeue_time);
 		num_processed++;
@@ -1820,6 +1930,24 @@ static void hif_reg_write_work(void *arg)
 	qdf_atomic_sub(num_processed, &scn->active_work_cnt);
 }
 
+static inline void
+__hif_flush_delayed_reg_write_work(struct hif_softc *scn)
+{
+	qdf_flush_work(&scn->reg_write_work);
+	qdf_disable_work(&scn->reg_write_work);
+}
+
+/**
+ * hif_flush_delayed_reg_write_work() - flush pending reg write work
+ * @scn: hif_softc pointer
+ *
+ * Return: None
+ */
+void hif_flush_delayed_reg_write_work(struct hif_softc *scn)
+{
+	__hif_flush_delayed_reg_write_work(scn);
+}
+
 /**
  * hif_delayed_reg_write_deinit() - De-Initialize delayed reg write processing
  * @scn: hif_softc pointer
@@ -1831,8 +1959,7 @@ static void hif_reg_write_work(void *arg)
  */
 static void hif_delayed_reg_write_deinit(struct hif_softc *scn)
 {
-	qdf_flush_work(&scn->reg_write_work);
-	qdf_disable_work(&scn->reg_write_work);
+	__hif_flush_delayed_reg_write_work(scn);
 	qdf_flush_workqueue(0, scn->reg_write_wq);
 	qdf_destroy_workqueue(0, scn->reg_write_wq);
 	qdf_mem_free(scn->reg_write_queue);
@@ -2092,7 +2219,7 @@ QDF_STATUS hif_enable(struct hif_opaque_softc *hif_ctx, struct device *dev,
 	if (hif_bus_configure(scn)) {
 		hif_err("Target probe failed");
 		status = QDF_STATUS_E_FAILURE;
-		goto hal_detach;
+		goto free_delayed_reg_mem;
 	}
 
 	hif_ut_suspend_init(scn);
@@ -2113,6 +2240,8 @@ QDF_STATUS hif_enable(struct hif_opaque_softc *hif_ctx, struct device *dev,
 
 	return QDF_STATUS_SUCCESS;
 
+free_delayed_reg_mem:
+	hif_delayed_reg_write_deinit(scn);
 hal_detach:
 	hif_hal_detach(scn);
 disable_bus:
@@ -2450,6 +2579,12 @@ int hif_get_device_type(uint32_t device_id,
 		*hif_type = HIF_TYPE_PEACH;
 		*target_type = TARGET_TYPE_PEACH;
 		hif_info(" *********** PEACH *************");
+		break;
+
+	case FIG_DEVICE_ID:
+		*hif_type = HIF_TYPE_FIG;
+		*target_type = TARGET_TYPE_FIG;
+		hif_info(" *********** FIG *************");
 		break;
 
 	case QCA8074V2_DEVICE_ID:
@@ -3465,3 +3600,16 @@ void hif_set_load_balance_enabled_flag(struct hif_opaque_softc *hif_ctx)
 	scn->is_load_balance_enabled = true;
 }
 #endif
+
+/**
+ * hif_set_target_access_allowed() - Set target access value
+ * @access_allowed: True if access to target is allowed false otherwise
+ *
+ * Return: None
+ */
+void hif_set_target_access_allowed(bool access_allowed)
+{
+	g_target_access_allowed = access_allowed;
+
+	hif_info("Target access allowed: %u", access_allowed);
+}

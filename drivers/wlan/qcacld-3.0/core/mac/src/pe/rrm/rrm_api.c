@@ -256,7 +256,7 @@ rrm_process_link_measurement_request(struct mac_context *mac,
 				pLinkReq->MaxTxPower.maxTxPower;
 		/* Set is_power_constraint_abs to true to calculate tpc power */
 		mlme_obj->reg_tpc_obj.is_power_constraint_abs = true;
-		lim_calculate_tpc(mac, pe_session);
+		lim_calculate_tpc(mac, pe_session, false);
 
 		LinkReport.txPower =
 			mlme_obj->reg_tpc_obj.chan_power_info[0].tx_power;
@@ -278,6 +278,8 @@ rrm_process_link_measurement_request(struct mac_context *mac,
 
 		if (pLinkReq->MaxTxPower.maxTxPower != ap_pwr_constraint) {
 			tx_ops = wlan_reg_get_tx_ops(mac->psoc);
+			if (!tx_ops)
+				return QDF_STATUS_E_FAILURE;
 
 			if (tx_ops->set_tpc_power)
 				tx_ops->set_tpc_power(mac->psoc,
@@ -526,7 +528,7 @@ void rrm_get_country_code_from_connected_profile(struct mac_context *mac,
 /**
  * wlan_diag_log_beacon_rpt_req_event() - Send Beacon Report Request logging
  * event.
- * @token: Dialog token
+ * @token: Measurement token
  * @mode: Measurement mode
  * @op_class: operating class
  * @chan: channel number
@@ -549,7 +551,7 @@ wlan_diag_log_beacon_rpt_req_event(uint8_t token, uint8_t mode,
 	wlan_diag_event.diag_cmn.ktime_us =  qdf_ktime_to_us(qdf_ktime_get());
 
 	wlan_diag_event.subtype = WLAN_CONN_DIAG_BCN_RPT_REQ_EVENT;
-	wlan_diag_event.version = DIAG_BCN_RPT_VERSION_2;
+	wlan_diag_event.version = DIAG_BCN_RPT_VERSION_3;
 
 	if (mlo_is_mld_sta(pe_session->vdev))
 		wlan_diag_event.band =
@@ -1819,7 +1821,7 @@ rrm_process_beacon_report_xmit(struct mac_context *mac_ctx,
 			 * If last beacon report indication is not supported,
 			 * truncate and move on to the next beacon.
 			 */
-			if (rem_len &&
+			if (rem_len && bss_desc &&
 			    curr_req->request.Beacon.
 			    last_beacon_report_indication) {
 				offset = GET_IE_LEN_IN_BSS(
@@ -1896,8 +1898,7 @@ end:
 		rrm_cleanup(mac_ctx, beacon_xmit_ind->measurement_idx);
 	}
 
-	if (report)
-		qdf_mem_free(report);
+	qdf_mem_free(report);
 
 	return status;
 }
@@ -2431,11 +2432,10 @@ QDF_STATUS rrm_reject_req(tpSirMacRadioMeasureReport *radiomes_report,
 {
 	tpSirMacRadioMeasureReport report;
 
-	if (!*radiomes_report) {
 	/*
-	 * Allocate memory to send reports for
-	 * any subsequent requests.
+	 * Allocate memory to send reports for any subsequent requests.
 	 */
+	if (!*radiomes_report) {
 		*radiomes_report = qdf_mem_malloc(sizeof(*report) *
 				(rrm_req->num_MeasurementRequest - index));
 		if (!*radiomes_report)
@@ -2481,6 +2481,7 @@ rrm_process_radio_measurement_request(struct mac_context *mac_ctx,
 	uint8_t i, index;
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
 	tpSirMacRadioMeasureReport report = NULL;
+	tDot11fIEMeasurementRequest *req;
 	uint8_t num_report = 0;
 	bool reject = false;
 
@@ -2497,10 +2498,36 @@ rrm_process_radio_measurement_request(struct mac_context *mac_ctx,
 		qdf_mem_free(report);
 		return QDF_STATUS_E_FAILURE;
 	}
+
+	if (QDF_IS_STATUS_ERROR(wlan_vdev_is_up(session_entry->vdev))) {
+		pe_info_rl("Vdev:%d is not up, reject RRM request",
+			   session_entry->vdev_id);
+		req = &rrm_req->MeasurementRequest[0];
+		wlan_diag_log_beacon_rpt_req_event(
+			req->measurement_token,
+			req->measurement_request.Beacon.meas_mode,
+			req->measurement_request.Beacon.regClass,
+			req->measurement_request.Beacon.channel,
+			req->measurement_type,
+			req->measurement_request.Beacon.meas_duration,
+			session_entry);
+		reject = true;
+		goto reject;
+	}
+
 	/* PF Fix */
 	if (rrm_req->NumOfRepetitions.repetitions > 0) {
 		pe_info("RX: [802.11 RRM] number of repetitions %d, sending incapable report",
 			rrm_req->NumOfRepetitions.repetitions);
+		req = &rrm_req->MeasurementRequest[0];
+		wlan_diag_log_beacon_rpt_req_event(
+			req->measurement_token,
+			req->measurement_request.Beacon.meas_mode,
+			req->measurement_request.Beacon.regClass,
+			req->measurement_request.Beacon.channel,
+			req->measurement_type,
+			req->measurement_request.Beacon.meas_duration,
+			session_entry);
 		/*
 		 * Send a report with incapable bit set.
 		 * Not supporting repetitions.
@@ -2515,14 +2542,24 @@ rrm_process_radio_measurement_request(struct mac_context *mac_ctx,
 	}
 
 	for (index = 0; index < MAX_MEASUREMENT_REQUEST; index++) {
-		if (mac_ctx->rrm.rrmPEContext.pCurrentReq[index]) {
-			reject = true;
-			pe_debug("RRM req for index: %d is already in progress",
-				 index);
-			break;
-		}
+		if (!mac_ctx->rrm.rrmPEContext.pCurrentReq[index])
+			continue;
+		req = &rrm_req->MeasurementRequest[index];
+		wlan_diag_log_beacon_rpt_req_event(
+				req->measurement_token,
+				req->measurement_request.Beacon.meas_mode,
+				req->measurement_request.Beacon.regClass,
+				req->measurement_request.Beacon.channel,
+				req->measurement_type,
+				req->measurement_request.Beacon.meas_duration,
+				session_entry);
+		reject = true;
+		pe_debug("RRM req for index: %d is already in progress",
+			 index);
+		break;
 	}
 
+reject:
 	if (reject) {
 		for (i = 0; i < rrm_req->num_MeasurementRequest &&
 		     i < MAX_MEASUREMENT_REQUEST; i++) {

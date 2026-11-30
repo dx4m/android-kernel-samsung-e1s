@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -37,11 +37,12 @@
 #include "wlan_mlo_mgr_sta.h"
 #include "wlan_mlme_api.h"
 #include "osif_vdev_mgr_util.h"
+#include "wlan_hdd_main.h"
 
 #define MAX_NO_OF_2_4_CHANNELS 14
 #define MAX_OFFCHAN_TIME_FOR_DNBS 150
 
-#ifdef FEATURE_WLAN_SUPPORT_USD
+#if defined(FEATURE_WLAN_SUPPORT_USD) || defined(FEATURE_WLAN_SUPPORT_P2P_R2)
 const struct nla_policy
 p2p_usd_chan_config_policy[QCA_WLAN_VENDOR_ATTR_USD_CHAN_CONFIG_MAX + 1] = {
 	[QCA_WLAN_VENDOR_ATTR_USD_CHAN_CONFIG_DEFAULT_FREQ] = {
@@ -95,7 +96,14 @@ p2p_usd_attr_policy[QCA_WLAN_VENDOR_ATTR_USD_MAX + 1] = {
 		.type = NLA_U8,
 	},
 };
-#endif /* FEATURE_WLAN_SUPPORT_USD */
+
+#ifdef FEATURE_WLAN_SUPPORT_P2P_R2
+const struct nla_policy
+p2p_wfdr2_attr_policy[QCA_WLAN_VENDOR_ATTR_SET_P2P_MODE_MAX + 1] = {
+	[QCA_WLAN_VENDOR_ATTR_SET_P2P_MODE_CONFIG] = {.type = NLA_U8,},
+};
+#endif /* FEATURE_WLAN_SUPPORT_P2P_R2 */
+#endif /* FEATURE_WLAN_SUPPORT_USD || FEATURE_WLAN_SUPPORT_P2P_R2 */
 
 #define DST_MAC_ADDRESS_OFFSET 4
 #define MGMT_FRAME_MATCH_LEN 6
@@ -117,7 +125,6 @@ static void wlan_p2p_rx_callback(void *user_data,
 	struct vdev_osif_priv *osif_priv;
 	struct wireless_dev *wdev;
 	enum QDF_OPMODE opmode;
-	uint32_t mgmt_frm_registration_update = 0;
 	uint8_t *dst_macaddr = NULL;
 	struct qdf_mac_addr p2p_mac_addr = {0};
 	uint8_t match[MGMT_FRAME_MATCH_LEN] = {0}, hdr_len;
@@ -135,16 +142,6 @@ static void wlan_p2p_rx_callback(void *user_data,
 	if (!vdev) {
 		osif_err("vdev is null");
 		return;
-	}
-
-	if (rx_frame->frm_type == MGMT_PROBE_REQ) {
-		mgmt_frm_registration_update =
-			ucfg_p2p_get_mgmt_frm_registration_update(psoc);
-		if (!(mgmt_frm_registration_update & BIT(MGMT_SUBTYPE_PROBE_REQ >> 4))) {
-			osif_debug("Drop mgmt frame_type %d, kernel registration is not open",
-				   rx_frame->frm_type);
-			goto fail;
-		}
 	}
 
 	assoc_vdev = vdev;
@@ -640,7 +637,7 @@ int wlan_cfg80211_mgmt_tx_cancel(struct wlan_objmgr_vdev *vdev,
 		ucfg_p2p_mgmt_tx_cancel(psoc, vdev, cookie, opmode));
 }
 
-#ifdef FEATURE_WLAN_SUPPORT_USD
+#if defined(FEATURE_WLAN_SUPPORT_USD) || defined(FEATURE_WLAN_SUPPORT_P2P_R2)
 /**
  * osif_p2p_op_type_convert_qca_enum_to_p2p_enum() - this API convert
  * QCA_WLAN_VENDOR_USD_OP_TYPE_XX to P2P_USD_OP_TYPE_XX
@@ -863,7 +860,7 @@ int osif_p2p_send_usd_params(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id,
 						nla_len(tb2[freq_config]);
 
 		usd_param->freq_config.freq_list.freq =
-			qdf_mem_malloc(usd_param->service_info.len);
+			qdf_mem_malloc(usd_param->freq_config.freq_list.len);
 		if (!usd_param->freq_config.freq_list.freq)
 			goto mem_free;
 
@@ -930,4 +927,67 @@ mem_free:
 
 	return ret;
 }
-#endif /* FEATURE_WLAN_SUPPORT_USD */
+
+#ifdef FEATURE_WLAN_SUPPORT_P2P_R2
+/**
+ * osif_p2p_mode_convert_qca_enum_to_p2p_enum() - This API converts
+ * QCA_P2P_MODE_WFD_XX to P2P_MODE_WFD_XX
+ *
+ * @qca_type: QCA WLAN vendor attribute WFD mode type
+ * @p2p_type: pointer to P2P mode type
+ *
+ * Return: 0 in case of success else error value
+ */
+static int
+osif_p2p_mode_convert_qca_enum_to_p2p_enum(enum qca_wlan_vendor_p2p_mode qca_type,
+					   enum p2p_mode_type *p2p_type)
+{
+	switch (qca_type) {
+	case QCA_P2P_MODE_WFD_R1:
+		*p2p_type = P2P_MODE_WFD_R1;
+		break;
+	case QCA_P2P_MODE_WFD_R2:
+		*p2p_type = P2P_MODE_WFD_R2;
+		break;
+	case QCA_P2P_MODE_WFD_PCC:
+		*p2p_type = P2P_MODE_WFD_PCC;
+		break;
+	default:
+		osif_debug("invalid p2p mode type %d", qca_type);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+int osif_p2p_parse_wfd_params(struct hdd_adapter *adapter, const void *data,
+			      int data_len)
+{
+	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_SET_P2P_MODE_MAX + 1];
+	enum qca_wlan_vendor_p2p_mode qca_enum;
+	enum p2p_mode_type p2p_enum;
+	int ret = 0;
+
+	/* Parse and fetch USD params*/
+	if (wlan_cfg80211_nla_parse(tb, QCA_WLAN_VENDOR_ATTR_SET_P2P_MODE_MAX,
+				    data, data_len, p2p_wfdr2_attr_policy)) {
+		osif_debug("Invalid P2P vendor command attributes");
+		return -EINVAL;
+	}
+
+	if (!tb[QCA_WLAN_VENDOR_ATTR_SET_P2P_MODE_CONFIG]) {
+		osif_debug("P2P USD OP type parse failed");
+		return -EINVAL;
+	}
+
+	qca_enum = nla_get_u8(tb[QCA_WLAN_VENDOR_ATTR_SET_P2P_MODE_CONFIG]);
+	osif_debug("p2p_mode %d", qca_enum);
+
+	ret = osif_p2p_mode_convert_qca_enum_to_p2p_enum(qca_enum, &p2p_enum);
+	if (!ret)
+		adapter->wfd_mode = p2p_enum;
+
+	return ret;
+}
+#endif /* FEATURE_WLAN_SUPPORT_P2P_R2 */
+#endif /* FEATURE_WLAN_SUPPORT_USD || FEATURE_WLAN_SUPPORT_P2P_R2 */

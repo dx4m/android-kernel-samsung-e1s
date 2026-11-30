@@ -92,17 +92,6 @@ static const struct drm_prop_enum_list color_mode_list[] = {
 	{ HAL_COLOR_MODE_CUSTOM_29, "CUSTOM-29" },
 };
 
-static const struct drm_prop_enum_list render_intent_list[] = {
-	{ HAL_RENDER_INTENT_COLORIMETRIC, "Colorimetric" },
-	{ HAL_RENDER_INTENT_ENHANCE, "Enhance" },
-	{ HAL_RENDER_INTENT_TONE_MAP_COLORIMETRIC, "Tone Map Colorimetric" },
-	{ HAL_RENDER_INTENT_TONE_MAP_ENHANCE, "Tone Map Enhance" },
-	{ HAL_RENDER_INTENT_CUSTOM_0, "CUSTOM-0" },
-	{ HAL_RENDER_INTENT_CUSTOM_1, "CUSTOM-1" },
-	{ HAL_RENDER_INTENT_CUSTOM_2, "CUSTOM-2" },
-	{ HAL_RENDER_INTENT_CUSTOM_3, "CUSTOM-3" },
-};
-
 static const struct drm_prop_enum_list op_mode_list[] = {
 	{ EXYNOS_VIDEO_MODE, "video_mode" },
 	{ EXYNOS_COMMAND_MODE, "command_mode" },
@@ -785,8 +774,8 @@ int exynos_drm_crtc_create_properties(struct drm_device *drm_dev)
 	if (!p->color_mode)
 		return -ENOMEM;
 
-	p->render_intent = drm_property_create_enum(drm_dev, 0, "render intent",
-			render_intent_list, ARRAY_SIZE(render_intent_list));
+	p->render_intent = drm_property_create_range(drm_dev, 0, "render intent",
+			0, HAL_RENDER_INTENT_CUSTOM_MAX);
 	if (!p->render_intent)
 		return -ENOMEM;
 

@@ -973,6 +973,19 @@ int edid_update_drm(struct dp_device *dp)
 		if (ret > 0) {
 			dp_sad_to_audio_info(dp, sads, ret);
 			kfree(sads);
+		} else {
+			/* check basic audio */
+			if (drm_detect_monitor_audio(edid)) {
+				/* 2ch, 48KHz, 16bit */
+				dp_info(dp, "Basic audio support\n");
+				audio_channels = 2;
+				audio_sample_rates = FB_AUDIO_48KHZ; /*default audio info*/
+				audio_bit_rates = FB_AUDIO_16BIT;
+				return 0;
+			} else {
+				dp_info(dp, "No audio support\n");
+				return 0;
+			}
 		}
 	}
 
@@ -1114,6 +1127,7 @@ int edid_read(struct dp_device *dp)
 {
 	int block = 0;
 	int block_cnt = 0;
+	int valid_block = 0;
 	int ret = 0;
 	int retry_num = 5;
 	u8 *edid_buf = dp->rx_edid_data.edid_buf;
@@ -1132,9 +1146,10 @@ EDID_READ_RETRY:
 
 	ret = edid_checksum(dp, edid_buf, block);
 	if (ret) {
-		if (retry_num > 0) {
+		if (retry_num > 0 && dp->hpd_current_state) {
 			msleep(100);
 			retry_num--;
+			dp_err(dp, "edid read retry\n");
 			goto EDID_READ_RETRY;
 		} else {
 			dp_err(dp, "edid read error\n");
@@ -1150,16 +1165,19 @@ EDID_READ_RETRY:
 		return 1;
 	}
 
+	valid_block = 1;
 	while (++block < block_cnt) {
-		u8 *edid_ext = edid_buf + (block * EDID_BLOCK_SIZE);
+		u8 *edid_ext = edid_buf + (valid_block * EDID_BLOCK_SIZE);
 
 		ret = edid_read_block(dp, block, edid_ext, EDID_BLOCK_SIZE);
 
 		/* check error, extension tag and checksum */
 		if (ret || edid_check_extension_tag(dp, *edid_ext) ||
 				edid_checksum(dp, edid_ext, block)) {
-			dp_info(dp, "block_cnt:%d/%d, ret: %d\n", block, block_cnt, ret);
-			return block;
+			dp_edid_dump(dp, edid_ext, EDID_BLOCK_SIZE);
+			dp_info(dp, "block_cnt:%d/%d has a problem. ret: %d, valid: %d\n",
+				block + 1, block_cnt, ret, valid_block);
+			continue;
 		}
 #ifdef FEATURE_HF_EEODB_SUPPORT
 		if (block == 1) {
@@ -1167,14 +1185,17 @@ EDID_READ_RETRY:
 			if (eeodb_cnt > block_cnt && eeodb_cnt <= MAX_EDID_BLOCK) {
 				dp_info(dp, "eeodb block_cnt = %d\n", eeodb_cnt);
 				block_cnt = eeodb_cnt;
-				/* edid parser still does not refer to the eeodb count so change ext count */
-				edid_hfeeodb_change_extension_count(edid_buf, eeodb_cnt - 1);
 			}
+		} else if (block > 1 && eeodb_cnt > 0) {
+			dp_info(dp, "edit ext block count by current block_cnt(%d)\n", valid_block);
+			/* edid parser still does not refer to the eeodb count so change ext count */
+			edid_hfeeodb_change_extension_count(edid_buf, valid_block - 1);
 		}
 #endif
+		valid_block++;
 	}
 
-	return block_cnt;
+	return valid_block;
 }
 #else
 int edid_read(struct dp_device *dp)

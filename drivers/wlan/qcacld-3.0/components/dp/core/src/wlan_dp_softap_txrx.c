@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -498,6 +498,29 @@ dp_softap_is_mlo_dev(struct wlan_dp_link *dp_link)
 						WLAN_VDEV_FEXT2_MLO);
 }
 
+#ifdef CONFIG_BORON
+static inline
+void dp_softap_get_bss_peer_tx_flow_idx(void *soc, qdf_nbuf_t nbuf,
+					uint8_t *link_id)
+{
+	struct cdp_peer_output_param peer_info = {0};
+	struct qdf_mac_addr *src_mac_addr;
+
+	src_mac_addr = (struct qdf_mac_addr *)(qdf_nbuf_data(nbuf) +
+					       QDF_NBUF_SRC_MAC_OFFSET);
+	cdp_peer_get_info_by_peer_addr(soc, src_mac_addr->bytes, *link_id,
+				       &peer_info);
+	dp_set_peer_search_idx(nbuf, &peer_info);
+}
+
+#else
+static inline
+void dp_softap_get_bss_peer_tx_flow_idx(void *soc, qdf_nbuf_t nbuf,
+					uint8_t *link_id)
+{
+}
+#endif
+
 static QDF_STATUS
 dp_softap_validate_peer_state(struct wlan_dp_link *dp_link,
 			      qdf_nbuf_t nbuf,
@@ -515,40 +538,46 @@ dp_softap_validate_peer_state(struct wlan_dp_link *dp_link,
 	dest_mac_addr = (struct qdf_mac_addr *)(qdf_nbuf_data(nbuf) +
 						QDF_NBUF_DEST_MAC_OFFSET);
 
-	if (QDF_NBUF_CB_GET_IS_BCAST(nbuf) || QDF_NBUF_CB_GET_IS_MCAST(nbuf))
+	soc = cds_get_context(QDF_MODULE_ID_SOC);
+	QDF_BUG(soc);
+
+	if (QDF_NBUF_CB_GET_IS_BCAST(nbuf) || QDF_NBUF_CB_GET_IS_MCAST(nbuf)) {
+		dp_softap_get_bss_peer_tx_flow_idx(soc, nbuf, link_id);
 		return QDF_STATUS_SUCCESS;
+	}
 
 	/* for a unicast frame */
 	qdf_copy_macaddr(&mac_addr, dest_mac_addr);
-	soc = cds_get_context(QDF_MODULE_ID_SOC);
-	QDF_BUG(soc);
 	dp_wds_replace_peer_mac(soc, dp_link, mac_addr.bytes);
 
 	cdp_peer_get_info_by_peer_addr(soc, mac_addr.bytes, *link_id,
 				       &peer_info);
+	dp_set_peer_search_idx(nbuf, &peer_info);
+
 	*link_id = peer_info.vdev_id;
 	peer_state = peer_info.state;
 
 	if (peer_state == OL_TXRX_PEER_STATE_AUTH)
-		return QDF_STATUS_SUCCESS;
+		goto update_sa;
 
 	if (peer_state == OL_TXRX_PEER_STATE_INVALID)
 		return dp_get_hlp_peer_state(dp_link->dp_intf, &mac_addr);
 
 	if (peer_state != OL_TXRX_PEER_STATE_CONN &&
 	    peer_state != OL_TXRX_PEER_STATE_AUTH) {
-		dp_debug_rl("Station not connected yet");
+		dp_err_rl("Station not connected yet");
 		return QDF_STATUS_E_FAILURE;
 	}
 
 	if (peer_state == OL_TXRX_PEER_STATE_CONN) {
 		if (qdf_ntohs(qdf_nbuf_get_protocol(nbuf)) != ETHERTYPE_PAE &&
 		    qdf_ntohs(qdf_nbuf_get_protocol(nbuf)) != ETHERTYPE_WAI) {
-			dp_debug_rl("NON-EAPOL/WAPI pkt in non-Auth state");
+			dp_err_rl("NON-EAPOL/WAPI pkt in non-Auth state");
 			return QDF_STATUS_E_FAILURE;
 		}
 	}
 
+update_sa:
 	if (qdf_ntohs(qdf_nbuf_get_protocol(nbuf)) == ETHERTYPE_PAE) {
 		/*
 		 * update the sa for legacy link peer that
@@ -892,7 +921,7 @@ QDF_STATUS dp_softap_start_xmit(qdf_nbuf_t nbuf, struct wlan_dp_link *dp_link)
 
 	if (qdf_likely(!except)) {
 		if (dp_intf->txrx_ops.tx.tx(soc, dp_link->link_id, nbuf)) {
-			dp_debug("Failed to send packet to txrx for sta: "
+			dp_err_rl("Failed to send packet to txrx for sta: "
 				 QDF_MAC_ADDR_FMT,
 				 QDF_MAC_ADDR_REF(dest_mac_addr->bytes));
 			goto drop_pkt_and_release_skb;
@@ -1015,6 +1044,39 @@ static inline bool dp_nbuf_dst_addr_is_mld_addr(struct wlan_dp_intf *dp_intf,
 }
 #endif
 
+#ifdef WLAN_FEATURE_11BE_MLO
+static void dp_softap_update_eapol_da_non_mld_peer(struct wlan_dp_link *dp_link,
+						   qdf_nbuf_t nbuf)
+{
+	struct qdf_mac_addr *src_mac;
+	struct cdp_peer_output_param peer_info = {0};
+	struct wlan_dp_intf *dp_intf = NULL;
+	struct wlan_dp_psoc_context *dp_ctx = NULL;
+
+	src_mac = (struct qdf_mac_addr *)qdf_nbuf_data(nbuf) +
+		   QDF_NBUF_SRC_MAC_OFFSET;
+	dp_intf = dp_link->dp_intf;
+	dp_ctx = dp_intf->dp_ctx;
+
+	cdp_peer_get_info_by_peer_addr(dp_ctx->cdp_soc,
+				       src_mac->bytes,
+				       dp_link->link_id,
+				       &peer_info);
+	if (peer_info.mld_peer)
+		return;
+
+	qdf_mem_copy(qdf_nbuf_data(nbuf) + QDF_NBUF_DEST_MAC_OFFSET,
+		     &dp_intf->mac_addr, QDF_MAC_ADDR_SIZE);
+	dp_debug_rl("update DA to " QDF_MAC_ADDR_FMT,
+		    QDF_MAC_ADDR_REF(dp_intf->mac_addr.bytes));
+}
+#else
+static void dp_softap_update_eapol_da_non_mld_peer(struct wlan_dp_link *dp_link,
+						   qdf_nbuf_t nbuf)
+{
+}
+#endif
+
 QDF_STATUS dp_softap_rx_packet_cbk(void *link_ctx, qdf_nbuf_t rx_buf)
 {
 	struct wlan_dp_intf *dp_intf = NULL;
@@ -1074,13 +1136,16 @@ QDF_STATUS dp_softap_rx_packet_cbk(void *link_ctx, qdf_nbuf_t rx_buf)
 			continue;
 		}
 
+		if (qdf_unlikely(is_eapol))
+			dp_softap_update_eapol_da_non_mld_peer(dp_link, nbuf);
+
 		wlan_dp_pkt_add_timestamp(dp_intf,
 					  QDF_PKT_RX_DRIVER_EXIT, nbuf);
 
 		dp_event_eapol_log(nbuf, QDF_RX);
 		qdf_dp_trace_log_pkt(dp_link->link_id,
 				     nbuf, QDF_RX, QDF_TRACE_DEFAULT_PDEV_ID,
-				     dp_intf->device_mode);
+				     dp_intf->device_mode, 0);
 		DPTRACE(qdf_dp_trace(nbuf,
 				     QDF_DP_TRACE_RX_PACKET_PTR_RECORD,
 				     QDF_TRACE_DEFAULT_PDEV_ID,

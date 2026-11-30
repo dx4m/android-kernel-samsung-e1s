@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -458,7 +458,7 @@ static QDF_STATUS lim_populate_fd_tmpl_frame(struct mac_context *mac,
 	/* Add TPE IE */
 	if ((wlan_reg_is_6ghz_chan_freq(cur_chan_freq)) ||
 	    (pe_session->vhtCapability)) {
-		populate_dot11f_tx_power_env(mac, &tpe[0], chwidth,
+		populate_dot11f_tx_power_env(mac, pe_session, &tpe[0], chwidth,
 					     cur_chan_freq, &tpe_num, false);
 		if (tpe_num > WLAN_MAX_NUM_TPE_IE) {
 			pe_err("tpe_num  %d greater than max size", tpe_num);
@@ -578,6 +578,9 @@ lim_get_concurrent_ap_vdevid(struct mac_context *mac_ctx,
 
 	vdev_num = policy_mgr_get_sap_mode_info(mac_ctx->psoc, freq_list,
 						vdev_id_list);
+	if (vdev_num >= MAX_NUMBER_OF_CONC_CONNECTIONS)
+		return INVALID_VDEV_ID;
+
 	for (i = 0; i < vdev_num; i++) {
 		if (wlan_reg_is_24ghz_ch_freq(freq_list[i]) ||
 		    wlan_reg_is_5ghz_ch_freq(freq_list[i])) {
@@ -873,6 +876,15 @@ uint32_t lim_send_probe_rsp_template_to_hal(struct mac_context *mac,
 					true);
 		populate_dot11f_bcn_prot_extcaps(mac, pe_session,
 						 &prb_rsp_frm->ExtCap);
+
+		/*
+		 * TWT extended capabilities should be populated after the
+		 * intersection of beacon caps and self caps is done because
+		 * the bits for TWT are unique to STA and AP and cannot be
+		 * intersected.
+		 */
+		populate_dot11f_twt_extended_caps(mac, pe_session->vdev_id,
+						  &prb_rsp_frm->ExtCap);
 	}
 
 	nStatus = dot11f_get_packed_probe_response_size(mac,
@@ -999,6 +1011,7 @@ uint32_t lim_send_probe_rsp_template_to_hal(struct mac_context *mac,
 	}
 
 	if (tpe_ie_buf_cons &&
+	    (tpe_ie_buf_cons <= tpe_ie_buf_max_size) &&
 	    ((prb_rsp_ie_len + tpe_ie_buf_cons) <= prb_rsp_ie_max_len)) {
 		qdf_mem_copy(prb_rsp_ie_ptr + prb_rsp_ie_len,
 			     tpe_ie_buf, tpe_ie_buf_cons);
@@ -1020,6 +1033,11 @@ uint32_t lim_send_probe_rsp_template_to_hal(struct mac_context *mac,
 
 	nBytes = sizeof(tSirMacMgmtHdr) + WLAN_PROBE_RESP_IES_OFFSET +
 		 prb_rsp_ie_len;
+
+	if (nBytes > SIR_MAX_PROBE_RESP_SIZE) {
+		pe_err("nBytes %d greater than max size after IE fill", nBytes);
+		return retCode;
+	}
 
 	pprobeRespParams = qdf_mem_malloc(sizeof(tSendProbeRespParams));
 	if (!pprobeRespParams) {

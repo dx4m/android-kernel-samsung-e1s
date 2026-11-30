@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2019 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022, 2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -280,6 +280,17 @@ void tdls_peer_idle_timers_destroy(struct tdls_vdev_priv_obj *vdev_obj);
  */
 void tdls_free_peer_list(struct tdls_vdev_priv_obj *vdev_obj);
 
+/**
+ * tdls_update_peer_kickout_count() - Update peer kickout count for the given
+ * TDLS peer
+ * @vdev:  Vdev object pointer
+ * @macaddr: Mac address of the TDLS peer
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS tdls_update_peer_kickout_count(struct wlan_objmgr_vdev *vdev,
+					  uint8_t *macaddr);
+
 #ifdef TDLS_WOW_ENABLED
 /**
  * tdls_allow_suspend(): Allow suspend for TDLS
@@ -294,5 +305,5 @@ void tdls_allow_suspend(struct tdls_soc_priv_obj *tdls_soc);
 static inline
 void tdls_allow_suspend(struct tdls_soc_priv_obj *tdls_soc)
 {}
-#endif /* TDLS WoW Enabled */
+#endif
 #endif

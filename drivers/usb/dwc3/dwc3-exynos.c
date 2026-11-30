@@ -620,6 +620,7 @@ int dwc3_exynos_id_event(struct device *dev, int state)
 	if (!exynos)
 		return -ENOENT;
 
+	exynos->id_active = !state;
 	if (!exynos->usb_data_enabled) {
 		dev_info(exynos->dev, "skip the notification due to USB enumeration disabled\n");
 		return NOTIFY_OK;

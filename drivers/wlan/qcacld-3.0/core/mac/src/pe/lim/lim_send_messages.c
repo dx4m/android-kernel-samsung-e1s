@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -37,6 +37,7 @@
 #include "lim_utils.h"
 #include "wma.h"
 #include "../../core/src/vdev_mgr_ops.h"
+#include "wlan_scan_api.h"
 
 /* Max debug string size in bytes  */
 #define LIM_DEBUG_STRING_SIZE    512
@@ -116,11 +117,14 @@ QDF_STATUS lim_send_switch_chnl_params(struct mac_context *mac,
 		pe_err("vdev component object is NULL");
 		return QDF_STATUS_E_FAILURE;
 	}
+
+	session->ch_switch_in_progress = true;
+
+	/* Clean post csa ocv sa query state */
+	lim_post_csa_ocv_sa_query_check(mac, session, false);
 	status = lim_pre_vdev_start(mac, mlme_obj, session);
 	if (QDF_IS_STATUS_ERROR(status))
 		goto send_resp;
-
-	session->ch_switch_in_progress = true;
 
 	/* we need to defer the message until we
 	 * get the response back from WMA
@@ -254,7 +258,8 @@ void lim_set_active_edca_params(struct mac_context *mac_ctx,
 		}
 	}
 
-	pe_debug("adAdmitMask: uplink 0x%x downlink 0x%x, %s",
+	pe_debug("Vdev_id: %d adAdmitMask: uplink 0x%x downlink 0x%x,  %s",
+		 pe_session->vdev_id,
 		 pe_session->gAcAdmitMask[SIR_MAC_DIRECTION_UPLINK],
 		 pe_session->gAcAdmitMask[SIR_MAC_DIRECTION_DNLINK], debug_str);
 	qdf_mem_free(debug_str);
@@ -296,8 +301,10 @@ QDF_STATUS lim_send_mode_update(struct mac_context *mac,
 				   struct pe_session *pe_session)
 {
 	tUpdateVHTOpMode *pVhtOpMode = NULL;
-	QDF_STATUS retCode = QDF_STATUS_SUCCESS;
+	QDF_STATUS retCode = QDF_STATUS_SUCCESS, status;
 	struct scheduler_msg msgQ = {0};
+	enum QDF_OPMODE op_mode;
+
 
 	pVhtOpMode = qdf_mem_malloc(sizeof(tUpdateVHTOpMode));
 	if (!pVhtOpMode)
@@ -321,6 +328,17 @@ QDF_STATUS lim_send_mode_update(struct mac_context *mac,
 		qdf_mem_free(pVhtOpMode);
 		pe_err("Posting WMA_UPDATE_OP_MODE failed, reason=%X",
 			retCode);
+	}
+
+	// Update channel width to mlme priv obj
+	op_mode = wlan_vdev_mlme_get_opmode(pe_session->vdev);
+	if (op_mode == QDF_STA_MODE) {
+		status = wlan_mlme_update_cur_ch_width(pe_session->vdev,
+						       pTempParam->chwidth,
+						       true);
+		if (status != QDF_STATUS_SUCCESS)
+			pe_err("Failed to update chwidth %d",
+			       pTempParam->chwidth);
 	}
 
 	return retCode;
@@ -438,7 +456,7 @@ QDF_STATUS lim_set_user_pos(struct mac_context *mac,
  * Return: status of operation
  */
 QDF_STATUS lim_send_ht40_obss_scanind(struct mac_context *mac_ctx,
-						struct pe_session *session)
+				      struct pe_session *session)
 {
 	QDF_STATUS ret = QDF_STATUS_SUCCESS;
 	struct obss_ht40_scanind *ht40_obss_scanind;
@@ -507,6 +525,8 @@ QDF_STATUS lim_send_ht40_obss_scanind(struct mac_context *mac_ctx,
 			ret);
 		qdf_mem_free(ht40_obss_scanind);
 	}
+
+	wlan_scan_set_obss_scan_enable(session->vdev);
 	return ret;
 }
 

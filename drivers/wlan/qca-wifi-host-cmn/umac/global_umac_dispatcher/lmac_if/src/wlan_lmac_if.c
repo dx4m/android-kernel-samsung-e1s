@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -86,6 +86,7 @@
 #ifdef WLAN_FEATURE_11BE_MLO
 #include "wlan_mlo_mgr_cmn.h"
 #include <wlan_mlo_t2lm.h>
+#include "wlan_mlo_link_recfg.h"
 #endif
 
 #include <wlan_twt_tgt_if_rx_api.h>
@@ -403,6 +404,20 @@ static void wlan_lmac_if_umac_rx_ops_register_wifi_pos(
 }
 #endif /* WIFI_POS_CONVERGED */
 
+#if defined(CONFIG_REG_CLIENT) && defined(CONFIG_BAND_6GHZ)
+static void wlan_lmac_if_register_c2c_detect_event_handler(
+				struct wlan_lmac_if_rx_ops *rx_ops)
+{
+	rx_ops->reg_rx_ops.c2c_detect_evt_handler =
+				tgt_reg_process_c2c_detect_evt;
+}
+#else
+static inline void wlan_lmac_if_register_c2c_detect_event_handler(
+				struct wlan_lmac_if_rx_ops *rx_ops)
+{
+}
+#endif
+
 #ifdef CONFIG_BAND_6GHZ
 static void wlan_lmac_if_register_master_list_ext_handler(
 					struct wlan_lmac_if_rx_ops *rx_ops)
@@ -509,6 +524,21 @@ static void wlan_lmac_if_umac_reg_rx_ops_register_po(
 }
 #endif
 
+#ifdef FEATURE_WLAN_TX_POWERBOOST
+static void wlan_lmac_if_register_txpb_event_handler(
+					struct wlan_lmac_if_rx_ops *rx_ops)
+{
+	rx_ops->reg_rx_ops.txpb_event_handler =
+		tgt_reg_process_txpb_event_handler;
+}
+#else
+static inline
+void wlan_lmac_if_register_txpb_event_handler(
+					struct wlan_lmac_if_rx_ops *rx_ops)
+{
+}
+#endif
+
 static void wlan_lmac_if_umac_reg_rx_ops_register(
 	struct wlan_lmac_if_rx_ops *rx_ops)
 {
@@ -516,6 +546,7 @@ static void wlan_lmac_if_umac_reg_rx_ops_register(
 		tgt_reg_process_master_chan_list;
 
 	wlan_lmac_if_register_master_list_ext_handler(rx_ops);
+	wlan_lmac_if_register_c2c_detect_event_handler(rx_ops);
 
 	rx_ops->reg_rx_ops.reg_11d_new_cc_handler =
 		tgt_reg_process_11d_new_country;
@@ -589,6 +620,8 @@ static void wlan_lmac_if_umac_reg_rx_ops_register(
 
 	rx_ops->reg_rx_ops.reg_is_5dot9_ghz_supported =
 		wlan_reg_is_5dot9_ghz_supported;
+
+	wlan_lmac_if_register_txpb_event_handler(rx_ops);
 }
 
 #ifdef CONVERGED_P2P_ENABLE
@@ -1032,6 +1065,10 @@ wlan_lmac_if_mlo_rx_link_switch_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
 					mlo_mgr_link_switch_request_params;
 	rx_ops->mlo_rx_ops.mlo_link_state_switch_event_handler =
 					mlo_mgr_link_state_switch_info_handler;
+	rx_ops->mlo_rx_ops.mlo_link_recfg_indication_event_handler =
+			mlo_mgr_link_recfg_indication_event_handler;
+	rx_ops->mlo_rx_ops.mlo_mgr_link_recfg_req_cmd_handler =
+			mlo_mgr_link_recfg_req_cmd_handler;
 }
 #else
 static inline void
@@ -1060,6 +1097,8 @@ wlan_lmac_if_mlo_mgr_rx_ops_register(struct wlan_lmac_if_rx_ops *rx_ops)
 		wlan_handle_ml_link_state_info_event;
 	rx_ops->mlo_rx_ops.mlo_link_disable_request_handler =
 		wlan_mlo_link_disable_request_handler;
+	rx_ops->mlo_rx_ops.mlo_link_removal_handler =
+			wlan_mlo_link_remove_event_handler;
 
 	wlan_lmac_if_mlo_rx_link_switch_ops_register(rx_ops);
 }

@@ -1332,10 +1332,10 @@ static int slsi_add_to_scan_list(struct slsi_dev *sdev, struct netdev_vif *ndev_
 #if !(defined(SCSC_SEP_VERSION) && SCSC_SEP_VERSION < 11)
 		if (ieee80211_is_beacon(mgmt->frame_control))
 			current_result->akm_type = slsi_bss_connect_type_get(sdev, mgmt->u.beacon.variable,
-									     fapi_get_mgmtlen(skb) - (mgmt->u.beacon.variable - (u8 *)mgmt), NULL);
+									     fapi_get_mgmtlen(skb) - (mgmt->u.beacon.variable - (u8 *)mgmt));
 		else
 			current_result->akm_type = slsi_bss_connect_type_get(sdev, mgmt->u.probe_resp.variable,
-									     fapi_get_mgmtlen(skb) - (mgmt->u.probe_resp.variable - (u8 *)mgmt), NULL);
+									     fapi_get_mgmtlen(skb) - (mgmt->u.probe_resp.variable - (u8 *)mgmt));
 #endif
 		if (scan_ssid && scan_ssid[1]) {
 			memcpy(current_result->ssid, &scan_ssid[2], scan_ssid[1]);
@@ -1418,91 +1418,24 @@ static int slsi_add_to_p2p_scan_list(struct slsi_dev *sdev, struct netdev_vif *n
 	return 0;
 }
 
-#ifdef CONFIG_SCSC_WLAN_SUPPORT_6G
-static inline char *slsi_print_bss_sec(u8 sec_ie, u8 akm_type)
-{
-	switch (sec_ie) {
-	case SLSI_BSS_RSN_IE:
-		if (akm_type & SLSI_BSS_SECURED_SAE)
-			return "WPA3-SAE";
-		if (akm_type & SLSI_BSS_SECURED_PSK)
-			return "WPA2-PSK";
-		if (akm_type & SLSI_BSS_SECURED_1x)
-			return "WPA2-DOT1X";
-		return "UNKNOWN";
-	case SLSI_BSS_WPA_IE:
-		if (akm_type & SLSI_BSS_SECURED_SAE)
-			return "WPA-SAE";
-		if (akm_type & SLSI_BSS_SECURED_PSK)
-			return "WPA-PSK";
-		if (akm_type & SLSI_BSS_SECURED_1x)
-			return "WPA-DOT1X";
-		if (akm_type & SLSI_BSS_SECURED_NO)
-			return "WPA";
-		return "UNKNOWN";
-	case SLSI_BSS_NO_IE:
-		return "OPEN";
-	default:
-		return "UNKNOWN";
-	}
-}
-
-static bool slsi_rx_6g_bss_filter(struct slsi_dev *sdev, struct sk_buff *skb, size_t ie_len)
-{
-	struct ieee80211_mgmt *mgmt = fapi_get_mgmt(skb);
-	struct ieee80211_channel *channel = NULL;
-	const u8 *scan_ssid = NULL;
-	const u8 *rsnx;
-	u8 akm_type = 0, sec_ie = 0;
-
-	if (sdev->wifi_safe_mode || slsi_is_rf_test_mode_enabled())
-		return false;
-
-	akm_type = slsi_bss_connect_type_get(sdev, mgmt->u.probe_resp.variable, ie_len, &sec_ie);
-
-	/* Block security types - NONE|WEP|WPA|WPA2|WPA3-Hunting&Pecking */
-	if (sec_ie == 0 || sec_ie == SLSI_BSS_NO_IE)
-		goto bss_dump;
-	if (sec_ie == SLSI_BSS_WPA_IE) {
-		if (akm_type & (SLSI_BSS_SECURED_NO | SLSI_BSS_SECURED_1x | SLSI_BSS_SECURED_PSK |
-				SLSI_BSS_SECURED_SAE))
-			goto bss_dump;
-	}
-	if (sec_ie == SLSI_BSS_RSN_IE) {
-		if (akm_type & SLSI_BSS_SECURED_SAE) {
-			rsnx = cfg80211_find_ie(WLAN_EID_RSNX, mgmt->u.probe_resp.variable, ie_len);
-			if (rsnx && (ie_len >= 3 + rsnx - mgmt->u.probe_resp.variable) &&
-			    rsnx[1] >= 1 && (!(rsnx[2] & SLSI_RSNX_H2E)))
-					goto bss_dump;
-		} else if (akm_type & (SLSI_BSS_SECURED_NO | SLSI_BSS_SECURED_1x |
-				       SLSI_BSS_SECURED_PSK)) {
-			goto bss_dump;
-		}
-	}
-	return false;
-bss_dump:
-	scan_ssid = cfg80211_find_ie(WLAN_EID_SSID, mgmt->u.probe_resp.variable, ie_len);
-	channel = ieee80211_get_channel(sdev->wiphy,
-					fapi_get_s16(skb, u.mlme_scan_ind.channel_frequency) / 2);
-	SLSI_ERR(sdev, "Dropping scan result due to unsupported security mode "
-			"(ssid: %.*s bssid: " MACSTR " channel: %d bss_security: %s)\n",
-			scan_ssid[1], &scan_ssid[2], MAC2STR(fapi_get_mgmt(skb)->bssid),
-			channel->hw_value, slsi_print_bss_sec(sec_ie, akm_type));
-	return true;
-}
-#endif
-
 void slsi_rx_scan_ind(struct slsi_dev *sdev, struct net_device *dev, struct sk_buff *skb)
 {
 	u16               scan_id = fapi_get_u16(skb, u.mlme_scan_ind.scan_id);
 	struct netdev_vif *ndev_vif = netdev_priv(dev);
 	struct ieee80211_mgmt *mgmt = fapi_get_mgmt(skb);
-	size_t mgmt_len = fapi_get_mgmtlen(skb);
-	size_t ie_len = mgmt_len - offsetof(struct ieee80211_mgmt, u.probe_resp.variable);
+	size_t mgmt_len;
+	size_t ie_len;
 	const u8 *scan_ssid = NULL;
-#ifdef CONFIG_SCSC_WLAN_SUPPORT_6G
-	int band;
-#endif
+
+	mgmt_len = fapi_get_mgmtlen(skb) > 0 ? fapi_get_mgmtlen(skb) : 0;
+	if (mgmt_len > offsetof(struct ieee80211_mgmt, u.probe_resp.variable)) {
+		ie_len = mgmt_len - offsetof(struct ieee80211_mgmt, u.probe_resp.variable);
+	} else {
+		SLSI_NET_ERR(dev, "Invalid ie_len = %d - %d\n", mgmt_len,
+			     offsetof(struct ieee80211_mgmt, u.probe_resp.variable));
+		kfree_skb(skb);
+		return;
+	}
 
 #ifdef CONFIG_SCSC_WLAN_GSCAN_ENABLE
 	if (slsi_is_gscan_id(scan_id)) {
@@ -1528,15 +1461,6 @@ void slsi_rx_scan_ind(struct slsi_dev *sdev, struct net_device *dev, struct sk_b
 		kfree_skb(skb);
 		return;
 	}
-
-#ifdef CONFIG_SCSC_WLAN_SUPPORT_6G
-	band = slsi_freq_to_band(fapi_get_s16(skb, u.mlme_scan_ind.channel_frequency) / 2);
-	if (band == SLSI_FREQ_BAND_6GHZ &&
-	    slsi_rx_6g_bss_filter(sdev, skb, ie_len)) {
-		kfree_skb(skb);
-		return;
-	}
-#endif
 
 	if (sdev->p2p_certif && ndev_vif->iftype == NL80211_IFTYPE_P2P_CLIENT &&
 	    (scan_id == (ndev_vif->ifnum << 8 | SLSI_SCAN_HW_ID))) {

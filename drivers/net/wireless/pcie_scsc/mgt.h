@@ -903,7 +903,7 @@ int slsi_send_forward_beacon_abort_vendor_event(struct slsi_dev *sdev, struct ne
 #endif
 void slsi_wlan_dump_public_action_subtype(struct slsi_dev *sdev, struct ieee80211_mgmt *mgmt, bool tx);
 #if !(defined(SCSC_SEP_VERSION) && SCSC_SEP_VERSION < 11) || defined(CONFIG_SCSC_WLAN_SUPPORT_6G)
-u8 slsi_bss_connect_type_get(struct slsi_dev *sdev, const u8 *ie, size_t ie_len, u8 *sec_ie);
+u8 slsi_bss_connect_type_get(struct slsi_dev *sdev, const u8 *ie, size_t ie_len);
 #endif
 void slsi_reset_channel_flags(struct slsi_dev *sdev);
 int slsi_merge_lists(u16 ar1[], int len1, u16 ar2[], int len2, u16 result[]);

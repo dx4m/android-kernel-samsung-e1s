@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -203,7 +203,6 @@ struct pld_platform_cap {
  * @PLD_FW_HANG_EVENT: firmware update hang event
  * @PLD_BUS_EVENT: update bus/link event
  * @PLD_SMMU_FAULT: SMMU fault
- * @PLD_SYS_REBOOT: system is rebooting
  */
 enum pld_uevent {
 	PLD_FW_DOWN,
@@ -212,7 +211,6 @@ enum pld_uevent {
 	PLD_FW_HANG_EVENT,
 	PLD_BUS_EVENT,
 	PLD_SMMU_FAULT,
-	PLD_SYS_REBOOT,
 };
 
 /**
@@ -283,6 +281,21 @@ struct pld_ce_tgt_pipe_cfg {
 	u32 flags;
 	u32 reserved;
 };
+
+#ifdef CONFIG_CE_CMN_REG_CFG_QMI
+/**
+ * struct pld_ce_cmn_register_config - CE common register configuration
+ * structure
+ * @offset: offset of common register from base address of CE register.
+ * @mask: bit mask for values which are going to be set.
+ * @value: final value of the ce common register
+ */
+struct pld_ce_cmn_register_config {
+	u32 offset;
+	u32 mask;
+	u32 value;
+};
+#endif
 
 /**
  * struct pld_ce_svc_pipe_cfg - copy engine service pipe configuration
@@ -355,6 +368,8 @@ struct pld_rri_over_ddr_cfg {
  * @rri_over_ddr_cfg: rri over ddr config
  * @num_shadow_reg_v3_cfg: number of shadow register version 3 configuration
  * @shadow_reg_v3_cfg: shadow register version 3 configuration
+ * @num_ce_cmn_reg_config: Number of common CE register configurations
+ * @ce_cmn_reg_cfg: CE common registers configuration
  *
  * pld_wlan_enable_cfg stores WLAN FW configurations. It will be
  * passed to WLAN FW when WLAN host driver calls wlan_enable.
@@ -373,6 +388,10 @@ struct pld_wlan_enable_cfg {
 #ifdef CONFIG_SHADOW_V3
 	u32 num_shadow_reg_v3_cfg;
 	struct pld_shadow_reg_v3_cfg *shadow_reg_v3_cfg;
+#endif
+#ifdef CONFIG_CE_CMN_REG_CFG_QMI
+	u32 num_ce_cmn_reg_config;
+	struct pld_ce_cmn_register_config *ce_cmn_reg_cfg;
 #endif
 };
 
@@ -738,6 +757,18 @@ int pld_set_fw_log_mode(struct device *dev, u8 fw_log_mode);
  * Return: void
  */
 void pld_get_default_fw_files(struct pld_fw_files *pfw_files);
+
+/**
+ * pld_set_host_param() - Set host param
+ * @dev: device
+ * @chip_name: chipname
+ *
+ * This function sets host params.
+ *
+ * Return: 0 for success
+ *         Non zero failure code for errors
+ */
+int pld_set_host_param(struct device *dev, const char *chip_name);
 
 /**
  * pld_get_fw_files_for_target() - Get FW file names
@@ -1221,6 +1252,16 @@ int pld_force_wake_request(struct device *dev);
 bool pld_is_direct_link_supported(struct device *dev);
 
 /**
+ * pld_ce_cmn_cfg_supported() - Get whether ce cmn register config is supported
+ *                              by FW or not
+ * @dev: device
+ *
+ * Return: true if supported
+ *         false on failure or if not supported
+ */
+bool pld_ce_cmn_cfg_supported(struct device *dev);
+
+/**
  * pld_audio_is_direct_link_supported() - Get whether direct_link is supported
  *					  by Audio or not
  * @dev: device
@@ -1239,6 +1280,16 @@ bool pld_audio_is_direct_link_supported(struct device *dev);
  *         false on failure or if not supported
  */
 bool pld_is_audio_shared_iommu_group(struct device *dev);
+
+/**
+ * pld_get_direct_link_sid() - get direct link use case SID value
+ * @dev: device
+ * @sid: SID value to get
+ *
+ * Return: 0 for success
+ *         Non zero failure code for errors
+ */
+int pld_get_direct_link_sid(struct device *dev, uint16_t *sid);
 
 /**
  * pld_is_ipa_shared_smmu_enable() - Get whether shared ctx bank is supported
@@ -1490,7 +1541,8 @@ void *pld_smmu_get_mapping(struct device *dev);
 int pld_smmu_map(struct device *dev, phys_addr_t paddr,
 		 uint32_t *iova_addr, size_t size);
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
+#if ((LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)) || \
+	defined(CNSS_PLAT_WIFI_KOBJ_SUPPORT))
 struct kobject *pld_get_wifi_kobj(struct device *dev);
 #else
 static inline struct kobject *pld_get_wifi_kobj(struct device *dev)
@@ -1957,6 +2009,14 @@ int pld_get_thermal_state(struct device *dev, unsigned long *thermal_state,
 void pld_set_tsf_sync_period(struct device *dev, u32 val);
 
 /**
+ * pld_get_tsf_gpio() - Get GPIO pin number for GPIO IRQ based TSF sync
+ * @dev: device
+ *
+ * Return: GPIO pin number; Negative error code for failure
+ */
+int pld_get_tsf_gpio(struct device *dev);
+
+/**
  * pld_reset_tsf_sync_period() - Reset TSF sync period
  * @dev: device
  *
@@ -2230,6 +2290,16 @@ static inline void
 pld_get_cpumask_for_wlan_tx_comp_interrupts(struct device *dev,
 					    unsigned int *cpumask)
 {
+}
+#endif
+
+#if defined(DP_FEATURE_RX_BUFFER_RECYCLE) && defined(IPA_OFFLOAD)
+int pld_get_iova_info(struct device *dev, uint64_t *addr, uint64_t *size);
+#else
+static inline int
+pld_get_iova_info(struct device *dev, uint64_t *addr, uint64_t *size)
+{
+	return -EINVAL;
 }
 #endif
 

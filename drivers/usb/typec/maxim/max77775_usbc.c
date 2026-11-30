@@ -3510,9 +3510,6 @@ static int pdic_handle_usb_external_notifier_notification(struct notifier_block 
 			max77775_set_enable_alternate_mode(ALTERNATE_MODE_STOP);
 			if (usbpd_data->dp_is_connect)
 				max77775_dp_detach(usbpd_data);
-		} else {
-			if (usbpd_data->dp_is_connect)
-				max77775_dp_detach(usbpd_data);
 		}
 		break;
 	case EXTERNAL_NOTIFY_HOSTBLOCK_POST:

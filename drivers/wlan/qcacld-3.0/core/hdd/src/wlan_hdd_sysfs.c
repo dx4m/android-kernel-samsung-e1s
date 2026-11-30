@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -99,6 +99,8 @@
 #include <wlan_hdd_sysfs_rf_test_mode.h>
 #include "wlan_module_ids.h"
 #include <wlan_coex_ucfg_api.h>
+#include <wlan_hdd_sysfs_apfmode.h>
+#include <wlan_hdd_sysfs_tas.h>
 
 #define MAX_PSOC_ID_SIZE 10
 
@@ -553,7 +555,7 @@ static void hdd_sysfs_create_version_interface(struct wlan_objmgr_psoc *psoc)
 	}
 
 	psoc_id = wlan_psoc_get_nif_phy_version(psoc);
-	scnprintf(buf, PAGE_SIZE, "%d", psoc_id);
+	scnprintf(buf, MAX_PSOC_ID_SIZE, "%d", psoc_id);
 
 	psoc_kobject = kobject_create_and_add(buf, fw_kobject);
 	if (!psoc_kobject) {
@@ -767,7 +769,7 @@ hdd_sysfs_create_max_chipset_log_size_interface(struct kobject *wifi_kobject,
 	error = sysfs_create_file(wifi_kobject,
 				  &max_chipset_log_size_attribute.attr);
 	if (error)
-		hdd_err("could not create max_chipset_log_size sysfs file");
+		hdd_err("could not create max_chipset_log_size sysfs file : error(%d)", error);
 	else
 		hdd_init_max_chipset_log_size(hdd_ctx);
 }
@@ -944,6 +946,16 @@ void hdd_create_rtpm_interface_sysfs_file(void)
 void hdd_destroy_rtpm_interface_sysfs_file(void)
 {
 	hdd_sysfs_destroy_rtpm_interface(wifi_kobject);
+}
+
+void hdd_create_apfmode_interface_sysfs_file(void)
+{
+	hdd_sysfs_create_apfmode_interface(wifi_kobject);
+}
+
+void hdd_destroy_apfmode_interface_sysfs_file(void)
+{
+	hdd_sysfs_destroy_apfmode_interface(wifi_kobject);
 }
 
 int hdd_sysfs_print(void *ctx, const char *fmt, ...)
@@ -1313,11 +1325,13 @@ hdd_sysfs_create_monitor_adapter_root_obj(struct hdd_adapter *adapter)
 {
 	hdd_sysfs_txrx_stats_create(adapter);
 	hdd_sysfs_monitor_mode_channel_create(adapter);
+	hdd_sysfs_unit_test_target_create(adapter);
 }
 
 static void
 hdd_sysfs_destroy_monitor_adapter_root_obj(struct hdd_adapter *adapter)
 {
+	hdd_sysfs_unit_test_target_destroy(adapter);
 	hdd_sysfs_monitor_mode_channel_destroy(adapter);
 	hdd_sysfs_txrx_stats_destroy(adapter);
 }
@@ -1333,6 +1347,9 @@ void hdd_create_sysfs_files(struct hdd_context *hdd_ctx)
 	hdd_sysfs_mem_stats_create(wlan_kobject);
 	if  (QDF_GLOBAL_MISSION_MODE == hdd_get_conparam()) {
 		hdd_sysfs_create_powerstats_interface();
+#if defined(CONFIG_SEC_SS_CNSS_FEATURE_SYSFS)
+		if (!kobj)
+#endif
 		hdd_sysfs_create_max_chipset_log_size_interface(wifi_kobject,
 								hdd_ctx);
 		if (!kobj)
@@ -1350,7 +1367,7 @@ void hdd_create_sysfs_files(struct hdd_context *hdd_ctx)
 		hdd_sysfs_pm_cinfo_create(driver_kobject);
 		hdd_sysfs_pm_pcl_create(driver_kobject);
 		hdd_sysfs_dp_aggregation_create(driver_kobject);
-		hdd_sysfs_dp_stc_logmask_create(driver_kobject);
+		hdd_sysfs_dp_stc_create(driver_kobject);
 		hdd_sysfs_dp_swlm_create(driver_kobject);
 		hdd_sysfs_create_wakeup_logs_to_console();
 		hdd_sysfs_dp_txrx_stats_sysfs_create(driver_kobject);
@@ -1361,9 +1378,11 @@ void hdd_create_sysfs_files(struct hdd_context *hdd_ctx)
 		hdd_sysfs_wds_mode_create(driver_kobject);
 		hdd_sysfs_roam_trigger_bitmap_create(driver_kobject);
 		hdd_sysfs_rf_test_mode_create(driver_kobject);
+		hdd_sysfs_tas_create(driver_kobject);
 		hdd_sysfs_create_logging_config_interface(driver_kobject);
 		hdd_sysfs_ipa_opt_dp_ctrl_create(driver_kobject);
 		hdd_sysfs_ipa_opt_dp_ctrl_rm_create(driver_kobject);
+		hdd_sysfs_apfmode_create(driver_kobject);
 	}
 }
 
@@ -1377,6 +1396,7 @@ void hdd_destroy_sysfs_files(void)
 		hdd_sysfs_ipa_opt_dp_ctrl_rm_destroy(driver_kobject);
 		hdd_sysfs_ipa_opt_dp_ctrl_destroy(driver_kobject);
 		hdd_sysfs_destroy_logging_config_interface(driver_kobject);
+		hdd_sysfs_tas_destroy(driver_kobject);
 		hdd_sysfs_rf_test_mode_destroy(driver_kobject);
 		hdd_sysfs_roam_trigger_bitmap_destroy(driver_kobject);
 		hdd_sysfs_wds_mode_destroy(driver_kobject);
@@ -1388,7 +1408,7 @@ void hdd_destroy_sysfs_files(void)
 		hdd_sysfs_destroy_wakeup_logs_to_console();
 		hdd_sysfs_dp_swlm_destroy(driver_kobject);
 		hdd_sysfs_dp_aggregation_destroy(driver_kobject);
-		hdd_sysfs_dp_stc_logmask_destroy(driver_kobject);
+		hdd_sysfs_dp_stc_destroy(driver_kobject);
 		hdd_sysfs_pm_pcl_destroy(driver_kobject);
 		hdd_sysfs_pm_cinfo_destroy(driver_kobject);
 		hdd_sysfs_pktlog_destroy(driver_kobject);
@@ -1402,8 +1422,13 @@ void hdd_destroy_sysfs_files(void)
 		if (!kobj)
 			hdd_sysfs_destroy_dump_in_progress_interface(
 								  wifi_kobject);
+#if defined(CONFIG_SEC_SS_CNSS_FEATURE_SYSFS)
+		if (!kobj)
+#endif
 		hdd_sysfs_destroy_max_chipset_log_size_interface(wifi_kobject);
 		hdd_sysfs_destroy_powerstats_interface();
+		hdd_sysfs_apfmode_destroy(driver_kobject);
+
 	}
 	hdd_sysfs_mem_stats_destroy(wlan_kobject);
 	hdd_sysfs_destroy_version_interface();
@@ -1421,11 +1446,13 @@ hdd_sysfs_create_ndi_adapter_root_obj(struct hdd_adapter *adapter)
 {
 	hdd_sysfs_unit_test_target_create(adapter);
 	hdd_sysfs_11be_rate_create(adapter);
+	hdd_sysfs_dp_tx_delay_stats_create(adapter);
 }
 
 static void
 hdd_sysfs_destroy_ndi_adapter_root_obj(struct hdd_adapter *adapter)
 {
+	hdd_sysfs_dp_tx_delay_stats_destroy(adapter);
 	hdd_sysfs_11be_rate_destroy(adapter);
 	hdd_sysfs_unit_test_target_destroy(adapter);
 }

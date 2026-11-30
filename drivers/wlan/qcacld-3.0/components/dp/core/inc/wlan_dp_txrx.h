@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -749,5 +749,36 @@ void dp_rx_pkt_da_check(struct wlan_dp_intf *dp_intf, qdf_nbuf_t nbuf)
 {
 }
 #endif
+
+#ifdef CONFIG_BORON
+static inline
+void dp_set_peer_search_idx(qdf_nbuf_t nbuf,
+			    struct cdp_peer_output_param *peer_info)
+{
+	if (qdf_likely(peer_info->txpt_classify_idx_valid)) {
+		QDF_NBUF_CB_PEER_SEARCH_IDX_VALID(nbuf) = 1;
+		QDF_NBUF_CB_PEER_SEARCH_IDX_VALUE(nbuf) =
+						peer_info->txpt_classify_idx;
+	}
+}
+#else
+#if defined(CONFIG_BERYLLIUM) && defined(DRIVER_PASSTHRU_MODE)
+static inline
+void dp_set_peer_search_idx(qdf_nbuf_t nbuf,
+			    struct cdp_peer_output_param *peer_info)
+{
+	if (qdf_likely(peer_info->ast_idx != CDP_INVALID_PEER_AST_IDX)) {
+		QDF_NBUF_CB_PEER_SEARCH_IDX_VALID(nbuf) = 1;
+		QDF_NBUF_CB_PEER_SEARCH_IDX_VALUE(nbuf) = peer_info->ast_idx;
+	}
+}
+#else
+static inline
+void dp_set_peer_search_idx(qdf_nbuf_t nbuf,
+			    struct cdp_peer_output_param *peer_info)
+{
+}
+#endif /* CONFIG_BERYLLIUM and DRIVER_PASSTHRU_MODE */
+#endif /* CONFIG_BORON */
 
 #endif

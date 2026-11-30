@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -498,7 +498,6 @@ void hal_write_address_32_mb(struct hal_soc *hal_soc,
 	else
 		hal_write32_mb(hal_soc, offset, value);
 }
-
 
 #ifdef DP_HAL_MULTIWINDOW_DIRECT_ACCESS
 static inline void hal_srng_write_address_32_mb(struct hal_soc *hal_soc,
@@ -1303,6 +1302,7 @@ void *hal_srng_setup_idx(void *hal_soc, int ring_type, int ring_num,
 
 /* Remapping ids of REO rings */
 #define REO_REMAP_TCL 0
+#define REO_REMAP_SW0 0
 #define REO_REMAP_SW1 1
 #define REO_REMAP_SW2 2
 #define REO_REMAP_SW3 3
@@ -1319,6 +1319,8 @@ void *hal_srng_setup_idx(void *hal_soc, int ring_type, int ring_num,
 #define REO_REMAP_SW6 8
 #define REO_REMAP_SW7 9
 #define REO_REMAP_SW8 10
+/* In Boron, 11 is introduced for SW9 */
+#define REO_REMAP_SW9 11
 
 /*
  * Macro to access HWIO_REO_R0_ERROR_DESTINATION_RING_CTRL_IX_0
@@ -1388,6 +1390,16 @@ void hal_reo_read_write_ctrl_ix(hal_soc_handle_t hal_soc_hdl, bool read,
  */
 void hal_srng_dst_set_hp_paddr_confirm(struct hal_srng *sring,
 				       uint64_t paddr);
+
+/**
+ * hal_srng_dst_get_hp_paddr() - Get physical address of dest SRNG head
+ * @sring: sring pointer
+ * @headp: pointer to store hp paddr
+ *
+ * Return: None
+ */
+void hal_srng_dst_get_hp_paddr(struct hal_srng *sring,
+			       uint64_t *headp);
 
 /**
  * hal_srng_dst_init_hp() - Initialize head pointer with cached head pointer
@@ -2643,6 +2655,17 @@ hal_srng_rtpm_access_end(hal_soc_handle_t hal_soc_hdl,
 #define hal_le_srng_access_end_in_cpu_order \
 	hal_srng_access_end
 
+static inline void
+hal_srng_update_hp_direct(void *hal_soc, hal_ring_handle_t hal_ring_hdl)
+{
+	struct hal_srng *srng = (struct hal_srng *)hal_ring_hdl;
+
+	if (srng->ring_dir == HAL_SRNG_SRC_RING)
+		hal_write_address_32_mb(hal_soc, srng->u.src_ring.hp_addr,
+					srng->u.src_ring.hp, false);
+	SRNG_UNLOCK(&srng->lock);
+}
+
 /**
  * hal_srng_access_end_reap() - Unlock ring access
  * @hal_soc: Opaque HAL SOC handle
@@ -3700,6 +3723,20 @@ uint32_t hal_srng_src_get_hp(hal_ring_handle_t hal_ring_hdl)
 }
 
 /**
+ * hal_srng_src_get_cached_tp() - get cached tp idx.
+ * @hal_ring_hdl: srng handle
+ *
+ * Return: Cached tail idx
+ */
+static inline
+uint32_t hal_srng_src_get_cached_tp(hal_ring_handle_t hal_ring_hdl)
+{
+	struct hal_srng *srng = (struct hal_srng *)hal_ring_hdl;
+
+	return srng->u.src_ring.cached_tp;
+}
+
+/**
  * hal_srng_dst_get_tp() - get tail idx.
  * @hal_ring_hdl: srng handle
  *
@@ -3789,4 +3826,29 @@ hal_srng_set_msi_irq_config(hal_soc_handle_t hal_soc_hdl,
 	return QDF_STATUS_E_NOSUPPORT;
 }
 #endif
+
+/**
+ * hal_srng_dst_get_num_avail_words() - Get num available words in dst ring
+ *
+ * @hal_soc_hdl: hal soc handle
+ * @hal_ring_hdl: srng handle
+ * @num_avail: Num available words
+ *
+ * Return: QDF status
+ */
+static inline QDF_STATUS
+hal_srng_dst_get_num_avail_words(hal_soc_handle_t hal_soc_hdl,
+				 hal_ring_handle_t hal_ring_hdl,
+				 uint16_t *num_avail)
+{
+	struct hal_soc *hal_soc = (struct hal_soc *)hal_soc_hdl;
+
+	if (!hal_soc->ops->hal_srng_dst_get_num_avail_words)
+		return QDF_STATUS_E_NOSUPPORT;
+
+	*num_avail =
+		hal_soc->ops->hal_srng_dst_get_num_avail_words(hal_ring_hdl);
+
+	return QDF_STATUS_SUCCESS;
+}
 #endif /* _HAL_APIH_ */

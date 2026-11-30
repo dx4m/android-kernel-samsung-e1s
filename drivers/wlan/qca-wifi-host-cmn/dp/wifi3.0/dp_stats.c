@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -595,6 +595,9 @@ static void dp_print_tx_pdev_stats_cmn_tlv(uint32_t *tag_buf)
 		       dp_stats_buf->mpdu_count_tqm);
 	DP_PRINT_STATS("msdu_count_tqm = %u",
 		       dp_stats_buf->msdu_count_tqm);
+	DP_PRINT_STATS("bytes_sent = %llu",
+		       (uint64_t)dp_stats_buf->bytes_sent.high_32 << 32 |
+		       dp_stats_buf->bytes_sent.low_32);
 	DP_PRINT_STATS("mpdu_removed_tqm = %u",
 		       dp_stats_buf->mpdu_removed_tqm);
 	DP_PRINT_STATS("msdu_removed_tqm = %u",
@@ -4235,6 +4238,9 @@ static void dp_print_rx_pdev_fw_stats_tlv(uint32_t *tag_buf)
 		       dp_stats_buf->mpdu_cnt_fcs_ok);
 	DP_PRINT_STATS("mpdu_cnt_fcs_err = %u",
 		       dp_stats_buf->mpdu_cnt_fcs_err);
+	DP_PRINT_STATS("bytes_received = %llu",
+		       (uint64_t)dp_stats_buf->bytes_received.high_32 << 32 |
+		       dp_stats_buf->bytes_received.low_32);
 	DP_PRINT_STATS("tcp_msdu_cnt = %u",
 		       dp_stats_buf->tcp_msdu_cnt);
 	DP_PRINT_STATS("tcp_ack_msdu_cnt = %u",
@@ -4330,8 +4336,10 @@ static void dp_print_rx_pdev_fw_stats_tlv(uint32_t *tag_buf)
 		       dp_stats_buf->rx_ring_switch_cnt);
 	DP_PRINT_STATS("rx_ring_restore_cnt = %u",
 		       dp_stats_buf->rx_ring_restore_cnt);
-	DP_PRINT_STATS("rx_flush_cnt = %u\n",
+	DP_PRINT_STATS("rx_flush_cnt = %u",
 		       dp_stats_buf->rx_flush_cnt);
+	/* Hard code for now */
+	DP_PRINT_STATS("rx_packets_other_cnt = 0\n");
 }
 
 /**
@@ -4529,6 +4537,38 @@ static void dp_print_rx_pdev_fw_stats_phy_err_tlv(uint32_t *tag_buf)
 
 	DP_PRINT_STATS("phy_errs: %s\n",  phy_errs);
 }
+
+#ifdef CONFIG_AP_PLATFORM
+static inline void dp_print_phy_counters_tlv(uint32_t *tag_buf)
+{
+}
+#else
+/*
+ * dp_print_phy_counters_tlv() - Accounts for per_blk_err_cnt
+ *
+ * tag_buf - Buffer
+ * Return - void
+ */
+static inline void dp_print_phy_counters_tlv(uint32_t *tag_buf)
+{
+	htt_phy_counters_tlv *dp_stats_buf =
+		(htt_phy_counters_tlv *)tag_buf;
+
+	uint8_t i;
+	uint16_t index = 0;
+	char per_blk_err_cnt[DP_MAX_STRING_LEN];
+
+	DP_PRINT_STATS("HTT_PHY_COUNTERS_TLV");
+
+	for (i = 0; i < HTT_MAX_PER_BLK_ERR_CNT; i++) {
+		index += snprintf(&per_blk_err_cnt[index],
+				DP_MAX_STRING_LEN - index,
+				" %u:%u,", i, dp_stats_buf->per_blk_err_cnt[i]);
+	}
+
+	DP_PRINT_STATS("per_blk_err_cnt: %s\n", per_blk_err_cnt);
+}
+#endif /* CONFIG_AP_PLATFORM */
 
 void dp_htt_stats_print_tag(struct dp_pdev *pdev,
 			    uint8_t tag_type, uint32_t *tag_buf)
@@ -4833,6 +4873,10 @@ void dp_htt_stats_print_tag(struct dp_pdev *pdev,
 		dp_print_rx_pdev_fw_stats_phy_err_tlv(tag_buf);
 		break;
 
+	case HTT_STATS_PHY_COUNTERS_TAG:
+		dp_print_phy_counters_tlv(tag_buf);
+		break;
+
 	default:
 		break;
 	}
@@ -5124,11 +5168,11 @@ void dp_print_tsf_tx_delay_hist(struct cdp_hist_stats *hist_stats, uint8_t type)
 	if (type == UL_DELAY) {
 		dp_info(" Delay hist polled by STA_INFO cmd");
 		dp_info("         Pkts_per_delay_bucket%60s | Min | Max | Avg |",
-			"", "");
+			"");
 	} else {
 		dp_info(" Delay jitter hist polled by STA_INFO cmd");
 		dp_info("         Pkts_per_jitter_bucket%60s | Min | Max | Avg |",
-			"", "");
+			"");
 	}
 
 	pos = 0;
@@ -5162,6 +5206,27 @@ void dp_print_tsf_tx_delay_hist(struct cdp_hist_stats *hist_stats, uint8_t type)
 #endif
 
 #if defined(QCA_ENH_V3_STATS_SUPPORT) || defined(HW_TX_DELAY_STATS_ENABLE)
+#ifdef HW_TX_DELAY_STATS_ENABLE
+static inline
+uint32_t dp_sum_avg_with_weightage(uint32_t avg1, uint64_t count1,
+				   uint32_t avg2, uint64_t count2)
+{
+	uint8_t weightage1, weightage2;
+
+	weightage1 = (count1 * 100) / (count1 + count2);
+	weightage2 = (count2 * 100) / (count1 + count2);
+
+	return (((weightage1 * avg1) + (weightage2 * avg2)) / 100);
+}
+#else
+static inline
+uint32_t dp_sum_avg_with_weightage(uint32_t avg1, uint64_t count1,
+				   uint32_t avg2, uint64_t count2)
+{
+	return ((avg1 + avg2) >> 1);
+}
+#endif
+
 /**
  * dp_accumulate_delay_stats() - Update delay stats members
  * @total: Update stats total structure
@@ -5174,12 +5239,23 @@ dp_accumulate_delay_stats(struct cdp_delay_stats *total,
 			  struct cdp_delay_stats *per_ring)
 {
 	uint8_t index;
+	uint64_t count = 0;
 
-	for (index = 0; index < CDP_DELAY_BUCKET_MAX; index++)
+	for (index = 0; index < CDP_DELAY_BUCKET_MAX; index++) {
 		total->delay_bucket[index] += per_ring->delay_bucket[index];
-	total->min_delay = QDF_MIN(total->min_delay, per_ring->min_delay);
+		count += per_ring->delay_bucket[index];
+	}
+
+	if (!count)
+		return;
+
+	total->count += count;
 	total->max_delay = QDF_MAX(total->max_delay, per_ring->max_delay);
-	total->avg_delay = ((total->avg_delay + per_ring->avg_delay) >> 1);
+	total->min_delay = !total->min_delay ? per_ring->min_delay :
+		QDF_MIN(total->min_delay, per_ring->min_delay);
+	total->avg_delay = !total->avg_delay ? per_ring->avg_delay :
+		dp_sum_avg_with_weightage(total->avg_delay, total->count,
+					  per_ring->avg_delay, count);
 }
 #endif
 
@@ -6362,6 +6438,23 @@ dp_print_wbm2sw_ring_stats_from_hal(struct dp_pdev *pdev)
 }
 #endif
 #else
+#ifdef CONFIG_BORON
+static inline void
+dp_print_wbm2sw_ring_stats_from_hal(struct dp_pdev *pdev)
+{
+}
+
+static inline void
+dp_print_tqm2sw_ring_stats_from_hal(struct dp_pdev *pdev)
+{
+	uint8_t i = 0;
+
+	for (i = 0; i < pdev->soc->num_tcl_data_rings; i++)
+		dp_print_ring_stat_from_hal(pdev->soc,
+					    &pdev->soc->tx_comp_ring[i],
+					    TQM2SW_RELEASE);
+}
+#else /* !CONFIG_BORON */
 static inline void
 dp_print_wbm2sw_ring_stats_from_hal(struct dp_pdev *pdev)
 {
@@ -6372,6 +6465,12 @@ dp_print_wbm2sw_ring_stats_from_hal(struct dp_pdev *pdev)
 					    &pdev->soc->tx_comp_ring[i],
 					    WBM2SW_RELEASE);
 }
+
+static inline void
+dp_print_tqm2sw_ring_stats_from_hal(struct dp_pdev *pdev)
+{
+}
+#endif /* !CONFIG_BORON */
 #endif
 
 /*
@@ -6472,6 +6571,7 @@ static inline void dp_print_umac_ring_stats(struct dp_pdev *pdev)
 					    &pdev->soc->tcl_data_ring[i],
 					    TCL_DATA);
 	dp_print_wbm2sw_ring_stats_from_hal(pdev);
+	dp_print_tqm2sw_ring_stats_from_hal(pdev);
 }
 
 static inline void dp_print_ce_ring_stats(struct dp_pdev *pdev) {}
@@ -6535,6 +6635,8 @@ dp_print_rx_err_stats(struct dp_soc *soc, struct dp_pdev *pdev)
 		       soc->stats.rx.err.invalid_cookie);
 	DP_PRINT_STATS("RX stale cookie: %d",
 		       soc->stats.rx.err.stale_cookie);
+	DP_PRINT_STATS("RX stale reo desc: %d",
+		       soc->stats.rx.err.stale_rx_desc);
 	DP_PRINT_STATS("2k jump delba sent: %u",
 		       pdev->soc->stats.rx.err.rx_2k_jump_delba_sent);
 	DP_PRINT_STATS("2k jump msdu to stack: %u",
@@ -6675,6 +6777,10 @@ void dp_print_soc_tx_stats(struct dp_soc *soc)
 		       soc->stats.tx.invalid_release_source);
 	DP_PRINT_STATS("TX invalid Desc from completion ring = %u",
 		       soc->stats.tx.invalid_tx_comp_desc);
+	DP_PRINT_STATS("	Validation fail = %llu",
+		       soc->stats.tx.tx_comp_desc_val_fail);
+	DP_PRINT_STATS("	PADDR sanity fail = %llu",
+		       soc->stats.tx.tx_comp_paddr_sanity_fail);
 	DP_PRINT_STATS("Tx comp wbm internal error = %d : [%d %d %d %d]",
 		       soc->stats.tx.wbm_internal_error[WBM_INT_ERROR_ALL],
 		       soc->stats.tx.wbm_internal_error[WBM_INT_ERROR_REO_NULL_BUFFER],
@@ -6815,8 +6921,12 @@ dp_print_rx_err_stats(struct dp_soc *soc, struct dp_pdev *pdev)
 		       soc->stats.rx.err.intrabss_eapol_drop);
 	DP_PRINT_STATS("mic errors %u",
 		       pdev->stats.rx.err.mic_err);
+	DP_PRINT_STATS("2k jump msdu to stack: %u",
+		       pdev->soc->stats.rx.err.rx_2k_jump_to_stack);
 	DP_PRINT_STATS("2k jump msdu drop: %u",
 		       pdev->soc->stats.rx.err.rx_2k_jump_drop);
+	DP_PRINT_STATS("REO err oor msdu to stack %u",
+		       pdev->soc->stats.rx.err.reo_err_oor_to_stack);
 	DP_PRINT_STATS("REO err oor msdu drop: %u",
 		       pdev->soc->stats.rx.err.reo_err_oor_drop);
 	DP_PRINT_STATS("Invalid peer on rx path: %llu",
@@ -6872,6 +6982,10 @@ void dp_print_soc_tx_stats(struct dp_soc *soc)
 		       soc->stats.tx.invalid_release_source);
 	DP_PRINT_STATS("TX invalid Desc from completion ring = %u",
 		       soc->stats.tx.invalid_tx_comp_desc);
+	DP_PRINT_STATS("	Validation fail = %llu",
+		       soc->stats.tx.tx_comp_desc_val_fail);
+	DP_PRINT_STATS("	PADDR sanity fail = %llu",
+		       soc->stats.tx.tx_comp_paddr_sanity_fail);
 	dp_print_tx_ppeds_stats(soc);
 }
 
@@ -6925,14 +7039,16 @@ dp_print_ring_stats(struct dp_pdev *pdev)
 		dp_print_mon_ring_stat_from_hal(pdev, lmac_id);
 	}
 
-	for (i = 0; i < soc->wlan_cfg_ctx->num_rxdma_dst_rings_per_pdev; i++) {
-		lmac_id = dp_get_lmac_id_for_pdev_id(pdev->soc,
-						     i, pdev->pdev_id);
+	if (!soc->rxdma2sw_rings_not_supported) {
+		for (i = 0; i < soc->wlan_cfg_ctx->num_rxdma_dst_rings_per_pdev; i++) {
+			lmac_id = dp_get_lmac_id_for_pdev_id(pdev->soc,
+							     i, pdev->pdev_id);
 
-		dp_print_ring_stat_from_hal(pdev->soc,
-					    &pdev->soc->rxdma_err_dst_ring
-					    [lmac_id],
-					    RXDMA_DST);
+			dp_print_ring_stat_from_hal(pdev->soc,
+						    &pdev->soc->rxdma_err_dst_ring
+						    [lmac_id],
+						    RXDMA_DST);
+		}
 	}
 
 	dp_print_txmon_ring_stat_from_hal(pdev);
@@ -7106,9 +7222,8 @@ static inline void dp_print_tx_bw_stats(struct dp_pdev *pdev)
 }
 #endif
 
-void dp_print_rx_rates(struct dp_vdev *vdev)
+void dp_print_rx_rates(struct dp_pdev *pdev)
 {
-	struct dp_pdev *pdev = (struct dp_pdev *)vdev->pdev;
 	uint8_t i;
 	uint8_t index = 0;
 	char nss[DP_NSS_LENGTH];
@@ -7176,10 +7291,8 @@ void dp_print_tx_nss_stats(struct dp_pdev *pdev)
 }
 #endif
 
-void dp_print_tx_rates(struct dp_vdev *vdev)
+void dp_print_tx_rates(struct dp_pdev *pdev)
 {
-	struct dp_pdev *pdev = (struct dp_pdev *)vdev->pdev;
-
 	DP_PRINT_STATS("Tx Rate Info:\n");
 	dp_print_common_rates_info(pdev->stats.tx.pkt_type);
 
@@ -7197,8 +7310,8 @@ void dp_print_tx_rates(struct dp_vdev *vdev)
 	DP_PRINT_STATS("LDPC = %d", pdev->stats.tx.ldpc);
 	DP_PRINT_STATS("Retries = %d", pdev->stats.tx.retries);
 	DP_PRINT_STATS("Last ack rssi = %d\n", pdev->stats.tx.last_ack_rssi);
-	DP_PRINT_STATS("Average ack rssi = %d\n",
-			CDP_SNR_OUT(pdev->stats.tx.avg_ack_rssi));
+	DP_PRINT_STATS("Average ack rssi = %lu\n",
+		       CDP_SNR_OUT(pdev->stats.tx.avg_ack_rssi));
 	DP_PRINT_STATS("Number of PPDU's with Punctured Preamble = %d",
 			   pdev->stats.tx.pream_punct_cnt);
 
@@ -8018,7 +8131,7 @@ void dp_print_peer_stats(struct dp_peer *peer,
 		       peer_stats->tx.ampdu_cnt);
 	DP_PRINT_STATS("Last Packet RSSI = %d",
 		       peer_stats->tx.last_ack_rssi);
-	DP_PRINT_STATS("Average Packet RSSI = %d",
+	DP_PRINT_STATS("Average Packet RSSI = %lu",
 		       CDP_SNR_OUT(peer_stats->tx.avg_ack_rssi));
 	DP_PRINT_STATS("Dropped At FW: Removed Pkts = %llu",
 		       peer_stats->tx.dropped.fw_rem.num);
@@ -8028,7 +8141,7 @@ void dp_print_peer_stats(struct dp_peer *peer,
 		DP_PRINT_STATS("Dropped At FW: Removed bytes = %llu",
 			peer_stats->tx.dropped.fw_rem.bytes);
 	}
-	DP_PRINT_STATS("Dropped At FW: Removed transmitted = %d",
+	DP_PRINT_STATS("Dropped At FW: Removed transmitted = %llu",
 		       peer_stats->tx.dropped.fw_rem_tx.num);
 	DP_PRINT_STATS("Dropped At FW: Removed Untransmitted = %d",
 		       peer_stats->tx.dropped.fw_rem_notx);
@@ -8408,41 +8521,54 @@ void dp_print_per_ring_stats(struct dp_soc *soc)
 	}
 }
 
-static void dp_pdev_print_tx_rx_rates(struct dp_pdev *pdev)
+#if defined(WLAN_MAX_PDEVS) && (WLAN_MAX_PDEVS == 1)
+static inline void dp_txrx_path_stats_ext_drop(struct dp_pdev *pdev)
 {
-	struct dp_vdev *vdev;
-	struct dp_vdev **vdev_array = NULL;
-	int index = 0, num_vdev = 0;
-
-	if (!pdev) {
-		dp_err("pdev is NULL");
-		return;
-	}
-
-	vdev_array =
-		qdf_mem_malloc(sizeof(struct dp_vdev *) * WLAN_PDEV_MAX_VDEVS);
-	if (!vdev_array)
-		return;
-
-	qdf_spin_lock_bh(&pdev->vdev_list_lock);
-	DP_PDEV_ITERATE_VDEV_LIST(pdev, vdev) {
-		if (dp_vdev_get_ref(pdev->soc, vdev, DP_MOD_ID_GENERIC_STATS))
-			continue;
-		vdev_array[index] = vdev;
-		index = index + 1;
-	}
-	qdf_spin_unlock_bh(&pdev->vdev_list_lock);
-
-	num_vdev = index;
-
-	for (index = 0; index < num_vdev; index++) {
-		vdev = vdev_array[index];
-		dp_print_rx_rates(vdev);
-		dp_print_tx_rates(vdev);
-		dp_vdev_unref_delete(pdev->soc, vdev, DP_MOD_ID_GENERIC_STATS);
-	}
-	qdf_mem_free(vdev_array);
+		DP_PRINT_STATS("Push Head fail Tx Drop: %u",
+			       pdev->stats.tx_i.dropped.push_head_fail);
+		DP_PRINT_STATS("Prep MetaData fail Tx Drop: %u",
+			       pdev->stats.tx_i.dropped.prep_metadata_fail);
+		DP_PRINT_STATS("Multipass fail Tx Drop: %u",
+			       pdev->stats.tx_i.dropped.multipass_en);
 }
+
+static inline
+void dp_update_pdev_ingress_stats_ext_drop(struct dp_pdev *tgtobj,
+					   struct dp_vdev *srcobj, int idx)
+{
+		DP_STATS_AGGR_IDX(tgtobj, srcobj, tx_i, dropped.push_head_fail,
+				  idx);
+		DP_STATS_AGGR_IDX(tgtobj, srcobj, tx_i,
+				  dropped.prep_metadata_fail, idx);
+		DP_STATS_AGGR_IDX(tgtobj, srcobj, tx_i, dropped.multipass_en,
+				  idx);
+}
+#else
+static inline void dp_txrx_path_stats_ext_drop(struct dp_pdev *pdev)
+{
+}
+
+static inline
+void dp_update_pdev_ingress_stats_ext_drop(struct dp_pdev *tgtobj,
+					   struct dp_vdev *srcobj, int idx)
+{
+}
+#endif
+
+#ifdef IPA_OPT_WIFI_DP
+static inline void dp_print_opt_dp_stats(struct dp_soc *soc)
+{
+	int i;
+
+	for (i = 0; i < DP_RX_PATH_MAX; i++)
+		DP_PRINT_STATS("opt_dp_pkts[%d]: %llu", i,
+			       soc->stats.rx.opt_dp_pkts[i]);
+}
+#else
+static inline void dp_print_opt_dp_stats(struct dp_soc *soc)
+{
+}
+#endif
 
 void dp_txrx_path_stats(struct dp_soc *soc)
 {
@@ -8478,7 +8604,11 @@ void dp_txrx_path_stats(struct dp_soc *soc)
 		DP_PRINT_STATS("Invalid release source: %u",
 			       soc->stats.tx.invalid_release_source);
 		DP_PRINT_STATS("Invalid TX desc from completion ring: %u",
-			       soc->stats.tx.invalid_tx_comp_desc);
+				soc->stats.tx.invalid_tx_comp_desc);
+		DP_PRINT_STATS("	Validation fail = %llu",
+				soc->stats.tx.tx_comp_desc_val_fail);
+		DP_PRINT_STATS("	PADDR sanity fail = %llu",
+				soc->stats.tx.tx_comp_paddr_sanity_fail);
 		DP_PRINT_STATS("Dropped in host:");
 		DP_PRINT_STATS("Total packets dropped: %llu",
 			       pdev->stats.tx_i.dropped.dropped_pkt.num);
@@ -8513,7 +8643,7 @@ void dp_txrx_path_stats(struct dp_soc *soc)
 		DP_PRINT_STATS("firmware removed packets: %llu (%llu bytes)",
 			       pdev->stats.tx.dropped.fw_rem.num,
 			       pdev->stats.tx.dropped.fw_rem.bytes);
-		DP_PRINT_STATS("firmware removed tx: %u",
+		DP_PRINT_STATS("firmware removed tx: %llu",
 			       pdev->stats.tx.dropped.fw_rem_tx.num);
 		DP_PRINT_STATS("firmware removed notx %u",
 			       pdev->stats.tx.dropped.fw_rem_notx);
@@ -8521,6 +8651,12 @@ void dp_txrx_path_stats(struct dp_soc *soc)
 			       pdev->soc->stats.tx.tx_invalid_peer.num);
 		DP_PRINT_STATS("Tx desc freed in non-completion path: %u",
 			       pdev->soc->stats.tx.tx_comp_exception);
+		DP_PRINT_STATS("Tx desc duplicate: %u",
+			       pdev->soc->stats.tx.tx_desc_duplicate);
+		DP_PRINT_STATS("Tx desc unused: %u",
+			       pdev->soc->stats.tx.tx_desc_unused);
+		DP_PRINT_STATS("Tx desc when pdev is down: %u",
+			       pdev->soc->stats.tx.tx_desc_pdev_down);
 		DP_PRINT_STATS("Tx desc force freed: %u",
 			       pdev->soc->stats.tx.tx_comp_force_freed);
 		DP_PRINT_STATS("SW tso pkt cnt: %u",
@@ -8528,6 +8664,7 @@ void dp_txrx_path_stats(struct dp_soc *soc)
 		DP_PRINT_STATS("SW tso fail cnt: %u",
 			       pdev->soc->stats.tx.sw_tso_fail);
 
+		dp_txrx_path_stats_ext_drop(pdev);
 		buf = dp_stats_str;
 		buf_len = DP_STATS_STR_LEN;
 		pos = 0;
@@ -8591,6 +8728,8 @@ void dp_txrx_path_stats(struct dp_soc *soc)
 				       .rxdma_error[error_code]);
 		}
 
+		dp_print_opt_dp_stats(soc);
+
 		pos = 0;
 		pos += qdf_scnprintf(buf + pos, buf_len - pos, "%s", "Rx/IRQ [Range:Pkts] [");
 
@@ -8631,7 +8770,57 @@ void dp_txrx_path_stats(struct dp_soc *soc)
 			       pdev->soc->wlan_cfg_ctx
 			       ->tx_flow_start_queue_offset);
 #endif
-		dp_pdev_print_tx_rx_rates(pdev);
+		dp_print_rx_rates(pdev);
+		dp_print_tx_rates(pdev);
+	}
+}
+
+/**
+ * dp_print_txrx_soc_stats(): Print only soc stats related to tx and rx
+ * @soc: DP SoC handle
+ *
+ * Return: void
+ */
+void dp_print_txrx_soc_stats(struct dp_soc *soc)
+{
+	uint8_t error_code;
+	uint8_t loop_pdev;
+	struct dp_pdev *pdev;
+
+	if (!soc) {
+		dp_err("Invalid access");
+		return;
+	}
+
+	for (loop_pdev = 0; loop_pdev < soc->pdev_count; loop_pdev++) {
+		pdev = soc->pdev_list[loop_pdev];
+		DP_PRINT_STATS("Tx path Statistics:");
+		dp_print_tx_ring_stats(soc);
+		DP_PRINT_STATS("Invalid release source: %u",
+			       soc->stats.tx.invalid_release_source);
+		DP_PRINT_STATS("Invalid TX desc from completion ring: %u",
+				soc->stats.tx.invalid_tx_comp_desc);
+		DP_PRINT_STATS("	Validation fail = %llu",
+				soc->stats.tx.tx_comp_desc_val_fail);
+		DP_PRINT_STATS("	PADDR sanity fail = %llu",
+				soc->stats.tx.tx_comp_paddr_sanity_fail);
+		DP_PRINT_STATS("Invalid peer on tx path: %llu",
+				pdev->soc->stats.tx.tx_invalid_peer.num);
+		DP_PRINT_STATS("Tx desc freed in non-completion path: %u",
+			       pdev->soc->stats.tx.tx_comp_exception);
+		DP_PRINT_STATS("Tx desc force freed: %u",
+			       pdev->soc->stats.tx.tx_comp_force_freed);
+		DP_PRINT_STATS("Rx path statistics:");
+		dp_print_rx_err_stats(soc, pdev);
+		for (error_code = 0; error_code < HAL_RXDMA_ERR_MAX;
+				error_code++) {
+			if (!pdev->soc->stats.rx.err.rxdma_error[error_code])
+				continue;
+			DP_PRINT_STATS("Rxdma error number (%u): %u msdus",
+				       error_code,
+				       pdev->soc->stats.rx.err
+				       .rxdma_error[error_code]);
+		}
 	}
 }
 
@@ -8870,7 +9059,7 @@ dp_print_pdev_tx_stats(struct dp_pdev *pdev)
 		       pdev->stats.tx.dropped.fw_rem.num);
 	DP_PRINT_STATS("	FW removed bytes= %llu",
 		       pdev->stats.tx.dropped.fw_rem.bytes);
-	DP_PRINT_STATS("	FW removed transmitted = %u",
+	DP_PRINT_STATS("	FW removed transmitted = %llu",
 		       pdev->stats.tx.dropped.fw_rem_tx.num);
 	DP_PRINT_STATS("	FW removed untransmitted = %u",
 		       pdev->stats.tx.dropped.fw_rem_notx);
@@ -9209,6 +9398,70 @@ void dp_print_global_desc_count(void)
 
 #ifdef WLAN_DP_SRNG_USAGE_WM_TRACKING
 #define DP_SRNG_HIGH_WM_STATS_STRING_LEN 512
+#ifdef WLAN_FEATURE_LOCAL_PKT_CAPTURE
+static void
+dp_dump_lpc_coc_srng_high_wm_stats(struct dp_soc *soc,
+				   uint64_t srng_mask,
+				   char *buf,
+				   int buf_len)
+{
+	int ring, pos;
+	hal_ring_handle_t hal_ring_hdl;
+
+	if (srng_mask & DP_SRNG_WM_MASK_MON_STATUS) {
+		dp_info("RX MON status ring");
+		for (ring = 0; ring < MAX_NUM_LMAC_HW; ring++) {
+			pos = 0;
+			hal_ring_hdl =
+				soc->rxdma_mon_status_ring[ring].hal_srng;
+			if (!hal_ring_hdl)
+				continue;
+
+			pos += hal_dump_srng_high_wm_stats(soc->hal_soc,
+				soc->rxdma_mon_status_ring[ring].hal_srng,
+				buf, buf_len, pos);
+				dp_info("%s", buf);
+		}
+	}
+
+	if (srng_mask & DP_SRNG_WM_MASK_TX_MON_DST) {
+		dp_info("TX MON Dest ring");
+		for (ring = 0; ring < MAX_NUM_LMAC_HW; ring++) {
+			pos = 0;
+			hal_ring_hdl = dp_tx_mon_get_hal_ring(
+						soc, ring, TX_MONITOR_DST);
+			if (!hal_ring_hdl)
+				continue;
+
+			hal_dump_srng_high_wm_stats(soc->hal_soc,
+						    hal_ring_hdl,
+						    buf, buf_len, pos);
+			dp_info("%s", buf);
+		}
+	}
+
+	if (srng_mask & DP_SRNG_WM_MASK_TX_MON_BUF) {
+		dp_info("TX MON source buffer ring");
+		pos = 0;
+		hal_ring_hdl = dp_tx_mon_get_hal_ring(
+					soc, 0, TX_MONITOR_BUF);
+		if (hal_ring_hdl) {
+			hal_dump_srng_high_wm_stats(soc->hal_soc,
+						    hal_ring_hdl,
+						    buf, buf_len, pos);
+			dp_info("%s", buf);
+		}
+	}
+}
+#else
+static void
+dp_dump_lpc_coc_srng_high_wm_stats(struct dp_soc *soc,
+				   uint64_t srng_mask,
+				   char *buf,
+				   int buf_len)
+{}
+#endif
+
 void dp_dump_srng_high_wm_stats(struct dp_soc *soc, uint64_t srng_mask)
 {
 	char *buf;
@@ -9249,6 +9502,8 @@ void dp_dump_srng_high_wm_stats(struct dp_soc *soc, uint64_t srng_mask)
 			dp_info("%s", srng_high_wm_str);
 		}
 	}
+
+	dp_dump_lpc_coc_srng_high_wm_stats(soc, srng_mask, buf, buf_len);
 }
 #endif
 
@@ -9339,6 +9594,8 @@ dp_print_soc_rx_stats(struct dp_soc *soc)
 
 	DP_PRINT_STATS("RX stale cookie: %d",
 		       soc->stats.rx.err.stale_cookie);
+	DP_PRINT_STATS("RX stale reo desc: %d",
+		       soc->stats.rx.err.stale_rx_desc);
 
 	DP_PRINT_STATS("RX wait completed msdu break: %d",
 		       soc->stats.rx.msdu_scatter_wait_break);
@@ -9850,6 +10107,7 @@ void dp_update_vdev_stats(struct dp_soc *soc, struct dp_peer *srcobj,
 	uint8_t link_id = 0;
 	struct dp_pdev *pdev = srcobj->vdev->pdev;
 
+	dp_txrx_peer_lock(srcobj);
 	txrx_peer = dp_get_txrx_peer(srcobj);
 	if (qdf_unlikely(!txrx_peer))
 		goto link_stats;
@@ -9870,6 +10128,7 @@ void dp_update_vdev_stats(struct dp_soc *soc, struct dp_peer *srcobj,
 	}
 
 link_stats:
+	dp_txrx_peer_unlock(srcobj);
 	dp_monitor_peer_get_stats(soc, srcobj, vdev_stats, UPDATE_VDEV_STATS_MLD);
 }
 
@@ -9913,15 +10172,16 @@ void dp_update_vdev_stats(struct dp_soc *soc, struct dp_peer *srcobj,
 	uint8_t inx = 0;
 	uint8_t stats_arr_size = 0;
 
+	dp_txrx_peer_lock(srcobj);
 	txrx_peer = dp_get_txrx_peer(srcobj);
 	if (qdf_unlikely(!txrx_peer))
-		return;
+		goto exit;
 
 	if (qdf_unlikely(dp_is_wds_extended(txrx_peer)))
-		return;
+		goto exit;
 
 	if (!dp_peer_is_primary_link_peer(srcobj))
-		return;
+		goto exit;
 
 	stats_arr_size = txrx_peer->stats_arr_size;
 	dp_update_vdev_basic_stats(txrx_peer, vdev_stats);
@@ -9932,6 +10192,9 @@ void dp_update_vdev_stats(struct dp_soc *soc, struct dp_peer *srcobj,
 		DP_UPDATE_EXTD_STATS(vdev_stats, extd_stats);
 		DP_UPDATE_PER_PKT_STATS(vdev_stats, per_pkt_stats);
 	}
+exit:
+	dp_txrx_peer_unlock(srcobj);
+
 }
 
 void dp_update_vdev_stats_on_peer_unmap(struct dp_vdev *vdev,
@@ -10394,6 +10657,7 @@ void dp_update_pdev_ingress_stats(struct dp_pdev *tgtobj,
 		DP_STATS_AGGR_IDX(tgtobj, srcobj, tx_i, mesh.exception_fw, idx);
 		DP_STATS_AGGR_IDX(tgtobj, srcobj, tx_i, mesh.completion_fw,
 				  idx);
+		dp_update_pdev_ingress_stats_ext_drop(tgtobj, srcobj, idx);
 	}
 	DP_STATS_AGGR_PKT(tgtobj, srcobj, rx_i.reo_rcvd_pkt);
 	DP_STATS_AGGR_PKT(tgtobj, srcobj, rx_i.null_q_desc_pkt);
@@ -11050,10 +11314,12 @@ dp_print_per_link_peer_txrx_stats(struct cdp_peer_stats *peer_stats,
 		       peer_stats->tx.bcast.bytes);
 	DP_PRINT_STATS("Packets Successfully Sent after one or more retry = %u",
 		       peer_stats->tx.retry_count);
-	 DP_PRINT_STATS("Total msdu Packets retries = %d",
+	DP_PRINT_STATS("Total msdu Packets retries = %d",
 			peer_stats->tx.total_msdu_retries);
 	DP_PRINT_STATS("Packets  Sent Success after more than one retry = %u",
 		       peer_stats->tx.multiple_retry_count);
+	DP_PRINT_STATS("Packets Sent Failed = %u",
+		       peer_stats->tx.tx_failed);
 	DP_PRINT_STATS("Packets Failed due to retry threshold breach = %u",
 		       peer_stats->tx.failed_retry_count);
 	DP_PRINT_STATS("mpdu Packets Retries = %u",

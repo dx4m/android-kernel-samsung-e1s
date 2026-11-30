@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2015, 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -25,6 +25,7 @@
 #include "wlan_mlme_dbg.h"
 #include "wlan_cm_api.h"
 #include "wlan_policy_mgr_api.h"
+#include "wlan_policy_mgr_i.h"
 #include "wlan_p2p_api.h"
 #include "wlan_tdls_api.h"
 #include "wlan_mlme_vdev_mgr_interface.h"
@@ -747,6 +748,8 @@ void cm_connect_info(struct wlan_objmgr_vdev *vdev, bool connect_success,
 	struct wlan_objmgr_psoc *psoc;
 	struct wlan_mlme_psoc_ext_obj *mlme_obj;
 	enum phy_ch_width ch_width = CH_WIDTH_20MHZ;
+	enum wlan_phymode phy_mode = WLAN_PHYMODE_AUTO;
+
 	WLAN_HOST_DIAG_EVENT_DEF(conn_stats,
 				 struct host_event_wlan_connection_stats);
 
@@ -777,10 +780,12 @@ void cm_connect_info(struct wlan_objmgr_vdev *vdev, bool connect_success,
 
 	des_chan = wlan_vdev_mlme_get_des_chan(vdev);
 
-	wlan_mlme_get_sta_ch_width(vdev, &ch_width);
+	wlan_mlme_get_sta_ch_width(vdev, &ch_width, &phy_mode);
 	conn_stats.chnl_bw = cm_get_diag_ch_width(ch_width);
-	conn_stats.dot11mode =
-		cm_diag_dot11_mode_from_phy_mode(des_chan->ch_phymode);
+
+	if (phy_mode == WLAN_PHYMODE_AUTO)
+		phy_mode = des_chan->ch_phymode;
+	conn_stats.dot11mode = cm_diag_dot11_mode_from_phy_mode(phy_mode);
 
 	opmode = wlan_vdev_mlme_get_opmode(vdev);
 	conn_stats.bss_type = cm_get_diag_persona(opmode);
@@ -816,8 +821,8 @@ void cm_connect_info(struct wlan_objmgr_vdev *vdev, bool connect_success,
 	conn_stats.reason_code = 0;
 	conn_stats.op_freq = freq;
 
-	max_supported_nss = mlme_obj->cfg.vht_caps.vht_cap_info.enable2x2 ?
-			    MAX_VDEV_NSS : 1;
+	max_supported_nss = mlme_obj->cfg.vht_caps.vht_cap_info.enable_mimo ?
+			    WLAN_MAX_VDEV_NSS : 1;
 	mlme_nofl_debug("+---------CONNECTION INFO START------------+");
 	mlme_nofl_debug("VDEV-ID: %d self_mac:"QDF_MAC_ADDR_FMT,
 			wlan_vdev_get_id(vdev),
@@ -1104,7 +1109,8 @@ QDF_STATUS cm_connect_start_ind(struct wlan_objmgr_vdev *vdev,
 	wlan_cm_roam_cfg_set_value(wlan_vdev_get_psoc(vdev),
 				   wlan_vdev_get_id(vdev),
 				   HS_20_AP, &src_cfg);
-	if (req->source != CM_MLO_LINK_SWITCH_CONNECT)
+	if (req->source != CM_MLO_LINK_SWITCH_CONNECT &&
+	    req->source != CM_MLO_LINK_ADD_CONNECT)
 		ml_nlink_conn_change_notify(
 			psoc, wlan_vdev_get_id(vdev),
 			ml_nlink_connect_start_evt, NULL);
@@ -1164,12 +1170,11 @@ set_partner_info_for_2link_sap(struct scan_cache_entry *scan_entry,
 #endif
 
 QDF_STATUS
-cm_get_ml_partner_info(struct wlan_objmgr_pdev *pdev,
-		       struct cm_connect_req *conn_req)
+cm_get_ml_partner_info(struct wlan_objmgr_psoc *psoc,
+		       struct cm_connect_req *conn_req,
+		       uint8_t mlo_support_link_num)
 {
 	uint8_t i, j = 0;
-	uint8_t mlo_support_link_num;
-	struct wlan_objmgr_psoc *psoc;
 	struct scan_cache_entry *scan_entry = conn_req->cur_candidate->entry;
 	struct mlo_partner_info *partner_info = &conn_req->req.ml_parnter_info;
 
@@ -1184,13 +1189,6 @@ cm_get_ml_partner_info(struct wlan_objmgr_pdev *pdev,
 	if (!scan_entry->ml_info.num_links)
 		return QDF_STATUS_SUCCESS;
 
-	psoc = wlan_pdev_get_psoc(pdev);
-	if (!psoc) {
-		mlme_err("psoc is NULL");
-		return QDF_STATUS_E_INVAL;
-	}
-
-	mlo_support_link_num = wlan_mlme_get_sta_mlo_conn_max_num(psoc);
 	mlme_debug("sta mlo support link num: %d", mlo_support_link_num);
 
 	/* TODO: Make sure that scan_entry->ml_info->link_info is a sorted
@@ -1213,6 +1211,16 @@ cm_get_ml_partner_info(struct wlan_objmgr_pdev *pdev,
 		if (!scan_entry->ml_info.link_info[i].is_valid_link)
 			continue;
 
+		if (policy_mgr_mode_specific_connection_count(psoc,
+							      PM_PASSTHRU_MODE,
+							      NULL) &&
+		    (!policy_mgr_is_concurrency_allowed(psoc, PM_STA_MODE,
+					scan_entry->ml_info.link_info[i].freq,
+					HW_MODE_20_MHZ, 1, NULL))) {
+			mlme_debug("Concurrency not allowed for partner link freq: %d",
+				   scan_entry->ml_info.link_info[i].freq);
+			continue;
+		}
 		partner_info->partner_link_info[j].link_addr =
 				scan_entry->ml_info.link_info[i].link_addr;
 		partner_info->partner_link_info[j].link_id =
@@ -1657,6 +1665,11 @@ cm_install_link_vdev_keys(struct wlan_objmgr_vdev *vdev)
 
 	link_id = wlan_vdev_get_link_id(vdev);
 
+	if (wlan_cm_is_link_add_connecting(vdev) ||
+	    mlo_mgr_is_link_add_link_switch(vdev)) {
+		mlo_link_recfg_install_unicast_keys(vdev);
+		return;
+	}
 	if (!mlo_is_set_key_defered(vdev, link_id) &&
 	    !mlo_mgr_is_link_switch_in_progress(vdev)) {
 		mlme_debug("keys are not deferred for link_id %d", link_id);
@@ -1679,6 +1692,8 @@ cm_install_link_vdev_keys(struct wlan_objmgr_vdev *vdev)
 		} else {
 			mlo_debug("MLO: send keys for vdev_id %d link_id %d , key_idx %d, pairwise %d",
 				  vdev_id, link_id, i, pairwise);
+			if (pairwise)
+				mlo_defer_set_keys(vdev, link_id, false);
 		}
 		key_present = true;
 	}
@@ -1686,7 +1701,7 @@ cm_install_link_vdev_keys(struct wlan_objmgr_vdev *vdev)
 err:
 	wlan_crypto_release_lock();
 
-	if (!key_present && mlo_mgr_is_link_switch_in_progress(vdev)) {
+	if (!key_present) {
 		mlme_err("No key found for link_id %d", link_id);
 		mlo_disconnect(vdev, CM_OSIF_DISCONNECT,
 			       REASON_KEY_FAIL_TO_INSTALL, NULL);
@@ -1695,8 +1710,9 @@ err:
 }
 
 #ifdef WLAN_CHIPSET_STATS
-static void cm_cp_stats_cstats_log_connect_event(struct wlan_objmgr_vdev *vdev,
-					  struct wlan_cm_connect_resp *rsp)
+static void
+cm_cp_stats_cstats_log_connect_event(struct wlan_objmgr_vdev *vdev,
+				     struct wlan_cm_connect_resp *rsp)
 {
 	struct vdev_mlme_obj *vdev_mlme;
 	struct wlan_channel *des_chan;
@@ -1712,7 +1728,7 @@ static void cm_cp_stats_cstats_log_connect_event(struct wlan_objmgr_vdev *vdev,
 			WLAN_CHIPSET_STATS_STA_CONNECT_FAIL_EVENT_ID;
 	}
 
-	wlan_mlme_get_sta_ch_width(vdev, &ch_width);
+	wlan_mlme_get_sta_ch_width(vdev, &ch_width, NULL);
 	des_chan = wlan_vdev_mlme_get_des_chan(vdev);
 	vdev_mlme = wlan_vdev_mlme_get_cmpt_obj(vdev);
 	if (!vdev_mlme) {
@@ -1804,11 +1820,24 @@ cm_connect_complete_ind(struct wlan_objmgr_vdev *vdev,
 				ml_nlink_link_switch_pre_completion_evt, NULL);
 
 		if (policy_mgr_ml_link_vdev_need_to_be_disabled(psoc, vdev,
-								false))
+								false) ||
+		    (!policy_mgr_is_hw_dbs_capable(psoc) &&
+		     wlan_vdev_mlme_is_mlo_vdev(vdev) &&
+		     wlan_vdev_mlme_is_mlo_link_vdev(vdev))) {
+			/*
+			 * Update flow pool map for both the vdevs during
+			 * initial connection
+			 */
+			policy_mgr_update_flow_pool_map(psoc, vdev);
+
 			policy_mgr_move_vdev_from_connection_to_disabled_tbl(
 								psoc, vdev_id);
-		else
-			policy_mgr_incr_active_session(psoc, op_mode, vdev_id);
+
+		} else {
+			policy_mgr_incr_active_session(psoc, op_mode, vdev_id,
+						       true);
+		}
+
 		ml_nlink_conn_change_notify(
 			psoc, vdev_id,
 			ml_nlink_connect_completion_evt, NULL);
@@ -1835,11 +1864,9 @@ cm_connect_complete_ind(struct wlan_objmgr_vdev *vdev,
 	}
 
 	if (QDF_IS_STATUS_ERROR(rsp->connect_status) &&
-	    !(rsp->cm_id & CM_ID_LSWITCH_BIT))
+	    !(rsp->cm_id & (CM_ID_LSWITCH_BIT | CM_ID_LINKADD_BIT)))
 		ucfg_policy_mgr_post_sta_p2p_start_failed(wlan_vdev_get_psoc(vdev),
 							  wlan_vdev_get_id(vdev));
-
-	mlo_roam_connect_complete(vdev);
 
 	if (op_mode == QDF_STA_MODE &&
 		(wlan_vdev_mlme_is_mlo_link_vdev(vdev) ||
@@ -1972,7 +1999,7 @@ QDF_STATUS
 cm_send_force_bss_peer_delete_req(struct wlan_objmgr_vdev *vdev)
 {
 	uint8_t vdev_id = wlan_vdev_get_id(vdev);
-	struct wlan_cm_vdev_connect_req req;
+	struct wlan_cm_vdev_connect_req req = {0};
 	struct cm_vdev_join_req *join_req;
 	QDF_STATUS status;
 

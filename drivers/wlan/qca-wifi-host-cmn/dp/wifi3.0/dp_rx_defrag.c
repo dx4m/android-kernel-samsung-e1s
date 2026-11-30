@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -775,7 +775,7 @@ static QDF_STATUS dp_rx_defrag_tkip_demic(struct dp_soc *soc,
 	QDF_STATUS status;
 	uint32_t pktlen = 0, prev_data_len;
 	uint8_t mic[IEEE80211_WEP_MICLEN];
-	uint8_t mic0[IEEE80211_WEP_MICLEN];
+	uint8_t mic0[IEEE80211_WEP_MICLEN] = {0};
 	qdf_nbuf_t prev = NULL, prev0, next;
 	uint8_t len0 = 0;
 
@@ -805,15 +805,21 @@ static QDF_STATUS dp_rx_defrag_tkip_demic(struct dp_soc *soc,
 			return QDF_STATUS_E_DEFRAG_ERROR;
 		}
 		len0 = dp_f_tkip.ic_miclen - (uint8_t)prev_data_len;
-		qdf_nbuf_copy_bits(prev0, qdf_nbuf_len(prev0) - len0, len0,
-				   (caddr_t)mic0);
+		if (qdf_nbuf_copy_bits(prev0, qdf_nbuf_len(prev0) - len0, len0,
+				       (caddr_t)mic0) < 0) {
+			dp_err_rl("MIC copy (prev0) failed !");
+			return QDF_STATUS_E_DEFRAG_ERROR;
+		}
 		qdf_nbuf_trim_tail(prev0, len0);
 	}
 
-	qdf_nbuf_copy_bits(prev, (qdf_nbuf_len(prev) -
-			   (dp_f_tkip.ic_miclen - len0)),
-			   (dp_f_tkip.ic_miclen - len0),
-			   (caddr_t)(&mic0[len0]));
+	if (qdf_nbuf_copy_bits(prev, (qdf_nbuf_len(prev) -
+				(dp_f_tkip.ic_miclen - len0)),
+				(dp_f_tkip.ic_miclen - len0),
+				(caddr_t)(&mic0[len0])) < 0) {
+		dp_err_rl("MIC copy (prev) failed !");
+		return QDF_STATUS_E_DEFRAG_ERROR;
+	}
 	qdf_nbuf_trim_tail(prev, (dp_f_tkip.ic_miclen - len0));
 	pktlen -= dp_f_tkip.ic_miclen;
 
@@ -2192,6 +2198,9 @@ uint32_t dp_rx_frag_handle(struct dp_soc *soc, hal_ring_desc_t ring_desc,
 	rx_desc->rx_buf_start = qdf_nbuf_data(msdu);
 
 	tid = hal_rx_mpdu_start_tid_get(soc->hal_soc, rx_desc->rx_buf_start);
+
+	mpdu_desc_info->mpdu_seq =
+		hal_rx_get_rx_sequence(soc->hal_soc, rx_desc->rx_buf_start);
 
 	/* Process fragment-by-fragment */
 	status = dp_rx_defrag_store_fragment(soc, ring_desc,

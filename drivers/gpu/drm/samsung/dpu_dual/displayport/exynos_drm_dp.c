@@ -945,6 +945,11 @@ static int dp_full_link_training(struct dp_device *dp)
 	if (forced_linkrate)
 		link_rate = forced_linkrate;
 
+	if (tps4_supported && link_rate < LINK_RATE_8_1Gbps) {
+		tps4_supported = 0;
+		dp_info(dp, "don't use TPS4 at HBR2 and under\n");
+	}
+
 	dp_info(dp, "Full Link Training Start + : %02x %02x %02x\n", link_rate, lane_cnt, val[3]);
 
 Reduce_Link_Rate_Retry:

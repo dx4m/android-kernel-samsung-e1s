@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -116,35 +116,25 @@ void dp_srng_tx_comp_ring_desc_mark_invalid(struct dp_soc *soc,
 }
 
 /**
- * dp_tx_comp_desc_check_and_invalidate() - sanity check for ring desc and
+ * dp_tx_comp_desc_invalidate() - sanity check for ring desc and
  *					    invalidate it after each reaping
  * @tx_comp_hal_desc: ring desc virtual address
  * @r_tx_desc: pointer to current dp TX Desc pointer
- * @tx_desc_va: the original 64 bits Desc VA got from ring Desc
  * @hw_cc_done: HW cookie conversion done or not
  *
- * If HW CC is done, check the buffer_virt_addr_63_32 value to know if
- * ring Desc is stale or not. if HW CC is not done, then compare PA between
- * ring Desc and current TX desc.
+ * If HW CC is not done, compare PA between ring Desc
+ * and current TX desc.
  *
  * Return: QDF_STATUS_SUCCESS for success,
- *	   QDF_STATUS_E_PENDING for stale entry,
  *	   QDF_STATUS_E_INVAL for invalid entry.
  */
 static inline
-QDF_STATUS dp_tx_comp_desc_check_and_invalidate(void *tx_comp_hal_desc,
-						struct dp_tx_desc_s **r_tx_desc,
-						uint64_t tx_desc_va,
-						bool hw_cc_done)
+QDF_STATUS dp_tx_comp_desc_invalidate(void *tx_comp_hal_desc,
+				      struct dp_tx_desc_s **r_tx_desc,
+				      bool hw_cc_done)
 {
 	qdf_dma_addr_t desc_dma_addr;
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
-
-	if (DP_TX_COMP_DESC_BUFF_VA_32BITS_HI_INVALIDATE ==
-	    (tx_desc_va >> 32)) {
-		*r_tx_desc = NULL;
-		return QDF_STATUS_E_PENDING;
-	}
 
 	if (qdf_likely(hw_cc_done)) {
 		hal_tx_comp_set_desc_va_63_32(
@@ -162,12 +152,45 @@ QDF_STATUS dp_tx_comp_desc_check_and_invalidate(void *tx_comp_hal_desc,
 
 	return status;
 }
+
+/**
+ * dp_tx_comp_desc_validate() - sanity check for tx desc.
+ * @r_tx_desc: pointer to current dp TX Desc pointer
+ * @tx_desc_va: the original 64 bits Desc VA got from ring Desc
+ *
+ * Check 32-63 bits of tx_desc_va to know if ring descriptor is stale or not.
+ * If the ring desc previously has been invalidated, the high order 32 bits
+ * of tx_desc_va will be a magic number.
+ *
+ * Return: QDF_STATUS_SUCCESS for success,
+ *	       QDF_STATUS_E_PENDING for stale entry,
+ */
+static inline
+QDF_STATUS dp_tx_comp_desc_validate(struct dp_tx_desc_s **r_tx_desc,
+				    uint64_t tx_desc_va)
+{
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+
+	if (DP_TX_COMP_DESC_BUFF_VA_32BITS_HI_INVALIDATE ==
+	    (tx_desc_va >> 32)) {
+		*r_tx_desc = NULL;
+		status = QDF_STATUS_E_PENDING;
+	}
+
+	return status;
+}
 #else
 static inline
-QDF_STATUS dp_tx_comp_desc_check_and_invalidate(void *tx_comp_hal_desc,
-						struct dp_tx_desc_s **r_tx_desc,
-						uint64_t tx_desc_va,
-						bool hw_cc_done)
+QDF_STATUS dp_tx_comp_desc_invalidate(void *tx_comp_hal_desc,
+				      struct dp_tx_desc_s **r_tx_desc,
+				      bool hw_cc_done)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline
+QDF_STATUS dp_tx_comp_desc_validate(struct dp_tx_desc_s **r_tx_desc,
+				    uint64_t tx_desc_va)
 {
 	return QDF_STATUS_SUCCESS;
 }
@@ -188,6 +211,12 @@ dp_tx_comp_get_params_from_hal_desc_be(struct dp_soc *soc,
 
 	/* Check the upper 32bits irrespective of cookie conversion was done */
 	tx_desc_va = hal_tx_comp_get_desc_va(tx_comp_hal_desc);
+	status = dp_tx_comp_desc_validate(r_tx_desc, tx_desc_va);
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		DP_STATS_INC(soc, tx.tx_comp_desc_val_fail, 1);
+		return status;
+	}
 
 	if (qdf_likely(hw_cc_done)) {
 		*r_tx_desc = (struct dp_tx_desc_s *)(uintptr_t)tx_desc_va;
@@ -198,9 +227,11 @@ dp_tx_comp_get_params_from_hal_desc_be(struct dp_soc *soc,
 		(struct dp_tx_desc_s *)dp_cc_desc_find(soc, tx_desc_id);
 	}
 
-	status = dp_tx_comp_desc_check_and_invalidate(tx_comp_hal_desc,
-						      r_tx_desc, tx_desc_va,
-						      hw_cc_done);
+	status = dp_tx_comp_desc_invalidate(tx_comp_hal_desc,
+					    r_tx_desc,
+					    hw_cc_done);
+	if (QDF_IS_STATUS_ERROR(status))
+		DP_STATS_INC(soc, tx.tx_comp_paddr_sanity_fail, 1);
 
 	if (*r_tx_desc)
 		(*r_tx_desc)->peer_id =
@@ -221,9 +252,14 @@ dp_tx_comp_get_params_from_hal_desc_be(struct dp_soc *soc,
 	tx_desc_va = hal_tx_comp_get_desc_va(tx_comp_hal_desc);
 	*r_tx_desc = (struct dp_tx_desc_s *)(uintptr_t)tx_desc_va;
 
-	status = dp_tx_comp_desc_check_and_invalidate(tx_comp_hal_desc,
-						      r_tx_desc, tx_desc_va,
-						      true);
+	status = dp_tx_comp_desc_validate(r_tx_desc, tx_desc_va);
+
+	if (QDF_IS_STATUS_ERROR(status))
+		return status;
+
+	status = dp_tx_comp_desc_invalidate(tx_comp_hal_desc,
+					    r_tx_desc,
+					    true);
 	if (*r_tx_desc)
 		(*r_tx_desc)->peer_id =
 				dp_tx_comp_get_peer_id_be(soc,
@@ -247,8 +283,9 @@ dp_tx_comp_get_params_from_hal_desc_be(struct dp_soc *soc,
 	*r_tx_desc =
 	(struct dp_tx_desc_s *)dp_cc_desc_find(soc, tx_desc_id);
 
-	status = dp_tx_comp_desc_check_and_invalidate(tx_comp_hal_desc,
-						      r_tx_desc, 0, false);
+	status = dp_tx_comp_desc_invalidate(tx_comp_hal_desc,
+					    r_tx_desc,
+					    false);
 
 	if (*r_tx_desc)
 		(*r_tx_desc)->peer_id =
@@ -283,6 +320,20 @@ void dp_tx_process_mec_notify_be(struct dp_soc *soc, uint8_t *status)
 	dp_tx_mec_handler(vdev, status);
 	dp_vdev_unref_delete(soc, vdev, DP_MOD_ID_HTT_COMP);
 }
+
+#ifdef DP_COMP_FW_REINJECT_WAR
+static inline
+void dp_tx_comp_fw_reinject_war(uint8_t *tx_status)
+{
+	if (dp_tx_fw_release_reason(*tx_status))
+		*tx_status = HTT_TX_FW2WBM_TX_STATUS_REINJECT;
+}
+#else
+static inline
+void dp_tx_comp_fw_reinject_war(uint8_t *tx_status)
+{
+}
+#endif
 
 void dp_tx_process_htt_completion_be(struct dp_soc *soc,
 				     struct dp_tx_desc_s *tx_desc,
@@ -393,6 +444,8 @@ void dp_tx_process_htt_completion_be(struct dp_soc *soc,
 						  DP_MOD_ID_HTT_COMP);
 		}
 	}
+	dp_tx_comp_fw_reinject_war(&tx_status);
+
 	switch (tx_status) {
 	case HTT_TX_FW2WBM_TX_STATUS_DROP:
 		if (tx_desc->flags & DP_TX_DESC_FLAG_OPT_DP_CTRL) {
@@ -548,7 +601,8 @@ static inline uint8_t dp_tx_get_rbm_id_be(struct dp_soc *soc,
 }
 #endif
 
-#ifdef QCA_SUPPORT_TX_MIN_RATES_FOR_SPECIAL_FRAMES
+#if defined(QCA_SUPPORT_TX_MIN_RATES_FOR_SPECIAL_FRAMES) && \
+							!defined(CONFIG_BORON)
 
 /**
  * dp_tx_set_min_rates_for_critical_frames()- sets min-rates for critical pkts
@@ -593,7 +647,7 @@ dp_tx_set_min_rates_for_critical_frames(struct dp_soc *soc,
 }
 #endif
 
-#ifdef DP_TX_PACKET_INSPECT_FOR_ILP
+#if defined(DP_TX_PACKET_INSPECT_FOR_ILP) && !defined(CONFIG_BORON)
 /**
  * dp_tx_set_particular_tx_queue() - set particular TX TQM flow queue 3 for
  *				     TX packets, currently TCP ACK only
@@ -704,9 +758,7 @@ dp_tx_mlo_mcast_multipass_send(struct dp_vdev_be *be_vdev,
 
 
 	if (ptr->vlan_id == MULTIPASS_WITH_VLAN_ID) {
-		msdu_info.tid = HTT_TX_EXT_TID_INVALID;
-		HTT_TX_MSDU_EXT2_DESC_FLAG_VALID_KEY_FLAGS_SET(
-						msdu_info.meta_data[0], 1);
+		qdf_nbuf_set_tx_ftype(nbuf_clone, CB_FTYPE_MPASS);
 	} else {
 		/* return when vlan map is not initialized */
 		if (!ptnr_vdev->iv_vlan_map)
@@ -1615,6 +1667,108 @@ dp_get_peer_from_tx_exc_meta(struct dp_soc *soc, uint32_t *hal_tx_desc_cached,
 }
 #endif
 
+#ifdef CONFIG_BORON
+static inline void dp_tx_print_bank_profile_config(struct dp_soc_be *be_soc,
+						   int bank_id)
+{
+	dp_info("epd:%x encap:%x encryp:%x src_buf_swap:%x link_meta_swap:%x mesh_en:%x vdev_id_check:%x",
+		be_soc->bank_profiles[bank_id].bank_config.epd,
+		be_soc->bank_profiles[bank_id].bank_config.encap_type,
+		be_soc->bank_profiles[bank_id].bank_config.encrypt_type,
+		be_soc->bank_profiles[bank_id].bank_config.src_buffer_swap,
+		be_soc->bank_profiles[bank_id].bank_config.link_meta_swap,
+		be_soc->bank_profiles[bank_id].bank_config.mesh_enable,
+		be_soc->bank_profiles[bank_id].bank_config.vdev_id_check_en);
+}
+
+static
+void dp_tx_get_vdev_bank_config(struct dp_vdev_be *be_vdev,
+				union hal_tx_bank_config *bank_config)
+{
+	struct dp_vdev *vdev = &be_vdev->vdev;
+
+	bank_config->epd = 0;
+
+	bank_config->encap_type = vdev->tx_encap_type;
+
+	/* Only valid for raw frames. Needs work for RAW mode */
+	if (vdev->tx_encap_type == htt_cmn_pkt_type_raw)
+		bank_config->encrypt_type = sec_type_map[vdev->sec_type];
+	else
+		bank_config->encrypt_type = 0;
+
+	bank_config->src_buffer_swap = 0;
+	bank_config->link_meta_swap = 0;
+
+	bank_config->mesh_enable = vdev->mesh_vdev ? 1 : 0;
+
+	bank_config->dscp_tid_map_id = vdev->dscp_tid_map_id;
+}
+#else /* CONFIG_BORON */
+static
+void dp_tx_get_vdev_bank_config(struct dp_vdev_be *be_vdev,
+				union hal_tx_bank_config *bank_config)
+{
+	struct dp_vdev *vdev = &be_vdev->vdev;
+
+	bank_config->epd = 0;
+
+	bank_config->encap_type = vdev->tx_encap_type;
+
+	/* Only valid for raw frames. Needs work for RAW mode */
+	if (vdev->tx_encap_type == htt_cmn_pkt_type_raw)
+		bank_config->encrypt_type = sec_type_map[vdev->sec_type];
+	else
+		bank_config->encrypt_type = 0;
+
+	bank_config->src_buffer_swap = 0;
+	bank_config->link_meta_swap = 0;
+
+	if (vdev->search_type == HAL_TX_ADDR_INDEX_SEARCH &&
+	    (vdev->opmode == wlan_op_mode_sta ||
+	     vdev->opmode == wlan_op_mode_passthru)) {
+		bank_config->index_lookup_enable = 1;
+		bank_config->mcast_pkt_ctrl = HAL_TX_MCAST_CTRL_MEC_NOTIFY;
+		bank_config->addrx_en = 0;
+		bank_config->addry_en = 0;
+	} else {
+		bank_config->index_lookup_enable = 0;
+		bank_config->mcast_pkt_ctrl = HAL_TX_MCAST_CTRL_FW_EXCEPTION;
+		bank_config->addrx_en =
+			(vdev->hal_desc_addr_search_flags &
+			 HAL_TX_DESC_ADDRX_EN) ? 1 : 0;
+		bank_config->addry_en =
+			(vdev->hal_desc_addr_search_flags &
+			 HAL_TX_DESC_ADDRY_EN) ? 1 : 0;
+	}
+
+	bank_config->mesh_enable = vdev->mesh_vdev ? 1 : 0;
+
+	bank_config->dscp_tid_map_id = vdev->dscp_tid_map_id;
+
+	/* Disabling vdev id check for now. Needs revist. */
+	bank_config->vdev_id_check_en = be_vdev->vdev_id_check_en;
+
+	bank_config->pmac_id = vdev->lmac_id;
+}
+
+static inline void dp_tx_print_bank_profile_config(struct dp_soc_be *be_soc,
+						   int bank_id)
+{
+	dp_info("epd:%x encap:%x encryp:%x src_buf_swap:%x link_meta_swap:%x addrx_en:%x addry_en:%x mesh_en:%x vdev_id_check:%x pmac_id:%x mcast_pkt_ctrl:%x",
+		be_soc->bank_profiles[bank_id].bank_config.epd,
+		be_soc->bank_profiles[bank_id].bank_config.encap_type,
+		be_soc->bank_profiles[bank_id].bank_config.encrypt_type,
+		be_soc->bank_profiles[bank_id].bank_config.src_buffer_swap,
+		be_soc->bank_profiles[bank_id].bank_config.link_meta_swap,
+		be_soc->bank_profiles[bank_id].bank_config.addrx_en,
+		be_soc->bank_profiles[bank_id].bank_config.addry_en,
+		be_soc->bank_profiles[bank_id].bank_config.mesh_enable,
+		be_soc->bank_profiles[bank_id].bank_config.vdev_id_check_en,
+		be_soc->bank_profiles[bank_id].bank_config.pmac_id,
+		be_soc->bank_profiles[bank_id].bank_config.mcast_pkt_ctrl);
+}
+
 QDF_STATUS
 dp_tx_hw_enqueue_be(struct dp_soc *soc, struct dp_vdev *vdev,
 		    struct dp_tx_desc_s *tx_desc, uint16_t fw_metadata,
@@ -1680,8 +1834,17 @@ dp_tx_hw_enqueue_be(struct dp_soc *soc, struct dp_vdev *vdev,
 	hal_tx_desc_set_lmac_id_be(soc->hal_soc, hal_tx_desc_cached,
 				   vdev->lmac_id);
 
-	hal_tx_desc_set_search_index_be(soc->hal_soc, hal_tx_desc_cached,
-					ast_idx);
+	/*
+	 * PEER_SEARCH_IDX or ast_idx will be valid only for packets on
+	 * PASSTHRU interface
+	 */
+	if (qdf_unlikely(QDF_NBUF_CB_PEER_SEARCH_IDX_VALID(tx_desc->nbuf)))
+		hal_tx_desc_set_search_index_be(soc->hal_soc,
+						hal_tx_desc_cached,
+						QDF_NBUF_CB_PEER_SEARCH_IDX_VALUE(tx_desc->nbuf));
+	else
+		hal_tx_desc_set_search_index_be(soc->hal_soc,
+						hal_tx_desc_cached, ast_idx);
 	/*
 	 * Bank_ID is used as DSCP_TABLE number in beryllium
 	 * So there is no explicit field used for DSCP_TID_TABLE_NUM.
@@ -1718,7 +1881,9 @@ dp_tx_hw_enqueue_be(struct dp_soc *soc, struct dp_vdev *vdev,
 						tx_desc->nbuf);
 	dp_tx_set_particular_tx_queue(soc, hal_tx_desc_cached,
 				      tx_desc->nbuf);
-	dp_tx_desc_set_ktimestamp(vdev, tx_desc);
+
+	if (!dp_tx_desc_set_ktimestamp(vdev, tx_desc))
+		dp_tx_desc_set_timestamp(tx_desc);
 
 	hal_ring_hdl = dp_tx_get_hal_ring_hdl(soc, ring_id);
 
@@ -1752,8 +1917,8 @@ dp_tx_hw_enqueue_be(struct dp_soc *soc, struct dp_vdev *vdev,
 	dp_tx_update_proto_stats(vdev, tx_desc->nbuf, ring_id,
 				 TX_ENQUEUE_HW);
 
-	coalesce = dp_tx_attempt_coalescing(soc, vdev, tx_desc, tid,
-					    msdu_info, ring_id);
+	coalesce = dp_tx_attempt_coalescing_wrapper(soc, vdev, tx_desc, tid,
+						    msdu_info, ring_id);
 
 	if (qdf_unlikely(dp_tx_pkt_tracepoints_enabled())) {
 		hp = hal_srng_src_get_hp(hal_ring_hdl);
@@ -1772,11 +1937,30 @@ dp_tx_hw_enqueue_be(struct dp_soc *soc, struct dp_vdev *vdev,
 ring_access_fail:
 	dp_tx_ring_access_end_wrapper(soc, hal_ring_hdl, coalesce);
 	dp_pkt_add_timestamp(vdev, QDF_PKT_TX_DRIVER_EXIT,
-			     qdf_get_log_timestamp(), tx_desc->nbuf);
+			     qdf_get_log_timestamp_usecs(), tx_desc->nbuf);
 	return status;
 }
+#endif /* !CONFIG_BORON */
 
 #ifdef IPA_OFFLOAD
+#ifdef CONFIG_BORON
+static void
+dp_tx_get_ipa_bank_config(struct dp_soc_be *be_soc,
+			  union hal_tx_bank_config *bank_config)
+{
+	bank_config->epd = 0;
+	bank_config->encap_type = wlan_cfg_pkt_type(be_soc->soc.wlan_cfg_ctx);
+	bank_config->encrypt_type = 0;
+
+	bank_config->src_buffer_swap = 0;
+	bank_config->link_meta_swap = 0;
+
+	bank_config->mesh_enable = 0;
+	bank_config->dscp_tid_map_id = 0;
+	bank_config->vdev_id_check_en = 0;
+}
+
+#else /* CONFIG_BORON */
 static void
 dp_tx_get_ipa_bank_config(struct dp_soc_be *be_soc,
 			  union hal_tx_bank_config *bank_config)
@@ -1798,6 +1982,7 @@ dp_tx_get_ipa_bank_config(struct dp_soc_be *be_soc,
 	bank_config->vdev_id_check_en = 0;
 	bank_config->pmac_id = 0;
 }
+#endif /* !CONFIG_BORON */
 
 static void dp_tx_init_ipa_bank_profile(struct dp_soc_be *be_soc)
 {
@@ -1867,53 +2052,6 @@ void dp_tx_deinit_bank_profiles(struct dp_soc_be *be_soc)
 	DP_TX_BANK_LOCK_DESTROY(&be_soc->tx_bank_lock);
 }
 
-static
-void dp_tx_get_vdev_bank_config(struct dp_vdev_be *be_vdev,
-				union hal_tx_bank_config *bank_config)
-{
-	struct dp_vdev *vdev = &be_vdev->vdev;
-
-	bank_config->epd = 0;
-
-	bank_config->encap_type = vdev->tx_encap_type;
-
-	/* Only valid for raw frames. Needs work for RAW mode */
-	if (vdev->tx_encap_type == htt_cmn_pkt_type_raw) {
-		bank_config->encrypt_type = sec_type_map[vdev->sec_type];
-	} else {
-		bank_config->encrypt_type = 0;
-	}
-
-	bank_config->src_buffer_swap = 0;
-	bank_config->link_meta_swap = 0;
-
-	if ((vdev->search_type == HAL_TX_ADDR_INDEX_SEARCH) &&
-	    vdev->opmode == wlan_op_mode_sta) {
-		bank_config->index_lookup_enable = 1;
-		bank_config->mcast_pkt_ctrl = HAL_TX_MCAST_CTRL_MEC_NOTIFY;
-		bank_config->addrx_en = 0;
-		bank_config->addry_en = 0;
-	} else {
-		bank_config->index_lookup_enable = 0;
-		bank_config->mcast_pkt_ctrl = HAL_TX_MCAST_CTRL_FW_EXCEPTION;
-		bank_config->addrx_en =
-			(vdev->hal_desc_addr_search_flags &
-			 HAL_TX_DESC_ADDRX_EN) ? 1 : 0;
-		bank_config->addry_en =
-			(vdev->hal_desc_addr_search_flags &
-			 HAL_TX_DESC_ADDRY_EN) ? 1 : 0;
-	}
-
-	bank_config->mesh_enable = vdev->mesh_vdev ? 1 : 0;
-
-	bank_config->dscp_tid_map_id = vdev->dscp_tid_map_id;
-
-	/* Disabling vdev id check for now. Needs revist. */
-	bank_config->vdev_id_check_en = be_vdev->vdev_id_check_en;
-
-	bank_config->pmac_id = vdev->lmac_id;
-}
-
 int dp_tx_get_bank_profile(struct dp_soc_be *be_soc,
 			   struct dp_vdev_be *be_vdev)
 {
@@ -1981,18 +2119,7 @@ inc_ref_and_return:
 		be_soc->bank_profiles[bank_id].bank_config.val,
 		qdf_atomic_read(&be_soc->bank_profiles[bank_id].ref_count));
 
-	dp_info("epd:%x encap:%x encryp:%x src_buf_swap:%x link_meta_swap:%x addrx_en:%x addry_en:%x mesh_en:%x vdev_id_check:%x pmac_id:%x mcast_pkt_ctrl:%x",
-		be_soc->bank_profiles[bank_id].bank_config.epd,
-		be_soc->bank_profiles[bank_id].bank_config.encap_type,
-		be_soc->bank_profiles[bank_id].bank_config.encrypt_type,
-		be_soc->bank_profiles[bank_id].bank_config.src_buffer_swap,
-		be_soc->bank_profiles[bank_id].bank_config.link_meta_swap,
-		be_soc->bank_profiles[bank_id].bank_config.addrx_en,
-		be_soc->bank_profiles[bank_id].bank_config.addry_en,
-		be_soc->bank_profiles[bank_id].bank_config.mesh_enable,
-		be_soc->bank_profiles[bank_id].bank_config.vdev_id_check_en,
-		be_soc->bank_profiles[bank_id].bank_config.pmac_id,
-		be_soc->bank_profiles[bank_id].bank_config.mcast_pkt_ctrl);
+	dp_tx_print_bank_profile_config(be_soc, bank_id);
 
 	return bank_id;
 }
@@ -2058,6 +2185,7 @@ QDF_STATUS dp_tx_desc_pool_init_be(struct dp_soc *soc,
 			dp_cc_desc_id_generate(page_desc->ppt_index,
 					       avail_entry_index);
 		tx_desc->pool_id = pool_id;
+		dp_tx_desc_init_peer_bw(tx_desc);
 		dp_tx_desc_set_magic(tx_desc, DP_TX_MAGIC_PATTERN_FREE);
 		tx_desc = tx_desc->next;
 		avail_entry_index = (avail_entry_index + 1) &
@@ -2230,12 +2358,12 @@ qdf_nbuf_t dp_tx_fast_send_be(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 	desc_pool_id = qdf_nbuf_get_queue_mapping(nbuf) & DP_TX_QUEUE_MASK;
 
 	pkt_len = qdf_nbuf_headlen(nbuf);
+	dp_tx_update_proto_stats(vdev, nbuf, desc_pool_id,
+				 TX_RECV_FROM_STACK_FP);
+
 	DP_STATS_INC_PKT(vdev, tx_i[xmit_type].rcvd, 1, pkt_len);
 	DP_STATS_INC(vdev, tx_i[xmit_type].rcvd_in_fast_xmit_flow, 1);
 	DP_STATS_INC(vdev, tx_i[xmit_type].rcvd_per_core[desc_pool_id], 1);
-
-	dp_tx_update_proto_stats(vdev, nbuf, desc_pool_id,
-				 TX_RECV_FROM_STACK_FP);
 
 	pdev = vdev->pdev;
 	if (dp_tx_limit_check(vdev, nbuf))
@@ -2249,7 +2377,7 @@ qdf_nbuf_t dp_tx_fast_send_be(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 			tid = HTT_TX_EXT_TID_INVALID;
 	}
 
-	tx_desc = dp_tx_desc_alloc(soc, desc_pool_id);
+	tx_desc = dp_tx_desc_alloc(soc, desc_pool_id, nbuf);
 
 	if (qdf_unlikely(!tx_desc)) {
 		DP_STATS_INC(vdev, tx_i[xmit_type].dropped.desc_na.num, 1);
@@ -2339,14 +2467,14 @@ qdf_nbuf_t dp_tx_fast_send_be(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
 		goto ring_access_fail;
 	}
 
-	dp_tx_update_proto_stats(vdev, tx_desc->nbuf, desc_pool_id,
-				 TX_ENQUEUE_HW_FP);
-
 	tx_desc->flags |= DP_TX_DESC_FLAG_QUEUED_TX;
 
 	/* Sync cached descriptor with HW */
 	qdf_mem_copy(hal_tx_desc, hal_tx_desc_cached, DP_TX_FAST_DESC_SIZE);
 	qdf_dsb();
+
+	dp_tx_update_proto_stats(vdev, tx_desc->nbuf, desc_pool_id,
+				 TX_ENQUEUE_HW_FP);
 
 	DP_STATS_INC_PKT(vdev, tx_i[xmit_type].processed, 1, tx_desc->length);
 	DP_STATS_INC(soc, tx.tcl_enq[desc_pool_id], 1);
@@ -2386,6 +2514,9 @@ dp_tx_comp_proto_stats_update(struct dp_soc *soc, struct dp_tx_desc_s *tx_desc,
 			      uint8_t ring_id)
 {
 	struct dp_vdev *vdev = NULL;
+
+	if (qdf_likely(!soc->dp_proto_stats_en))
+		return;
 
 	if (tx_desc->vdev_id != DP_INVALID_VDEV_ID) {
 		vdev = dp_vdev_get_ref_by_id(soc, tx_desc->vdev_id,
@@ -2500,11 +2631,13 @@ more_data:
 						      tx_desc_pool,
 						      tx_desc, buffer_src,
 						      comp_index, 1);
+
+			if (qdf_unlikely(!tx_desc->pdev))
+				dp_tx_dump_tx_desc(tx_desc);
+
 			dp_tx_process_htt_completion_be(soc, tx_desc,
 							htt_tx_status,
 							ring_id);
-			if (qdf_unlikely(!tx_desc->pdev))
-				dp_tx_dump_tx_desc(tx_desc);
 		} else {
 			tx_desc->tx_status =
 				hal_tx_comp_get_tx_status(tx_comp_hal_desc);
@@ -2560,6 +2693,15 @@ more_data:
 						 tx_desc->flags, tx_desc->id);
 				qdf_assert_always(0);
 			}
+
+			if (qdf_unlikely(tx_desc->flags &
+			    DP_TX_DESC_FLAG_REAPED)) {
+				dp_tx_comp_alert("Txdesc duplicate entry, flags = %x,id = %d",
+						 tx_desc->flags, tx_desc->id);
+				qdf_assert_always(0);
+			}
+
+			tx_desc->flags |= DP_TX_DESC_FLAG_REAPED;
 
 			/* Collect hw completion contents */
 			hal_tx_comp_desc_sync_wrapper(tx_comp_hal_desc,
@@ -2806,7 +2948,7 @@ bool dp_mlo_tx_pool_unmap_be(struct dp_soc *soc,
 	int refcnt = 0;
 
 	if (!vdev)
-		return false;
+		return true;
 
 	if (vdev->opmode != wlan_op_mode_ap) {
 		dp_vdev_unref_delete(soc, vdev, mod_id);

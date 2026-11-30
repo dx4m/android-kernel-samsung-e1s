@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2020-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -23,6 +23,10 @@
 #ifdef DP_FEATURE_RX_BUFFER_RECYCLE
 #include "qdf_page_pool.h"
 #include "qdf_list.h"
+#include "qdf_delayed_work.h"
+#ifdef IPA_OFFLOAD
+#include "pld_common.h"
+#endif
 #endif
 
 #ifndef DP_RX_BUFFER_POOL_SIZE
@@ -418,23 +422,6 @@ void dp_rx_buffer_pool_deinit(struct dp_soc *soc, u8 mac_id)
 #endif /* WLAN_FEATURE_RX_PREALLOC_BUFFER_POOL */
 
 #ifdef DP_FEATURE_RX_BUFFER_RECYCLE
-
-#if PAGE_SIZE == 4096
-#define DP_RX_PP_PAGE_SIZE_HIGHER_ORDER		(2 * DP_RX_PP_PAGE_SIZE_MIDDLE_ORDER)
-#define DP_RX_PP_PAGE_SIZE_MIDDLE_ORDER		(4 * DP_RX_PP_PAGE_SIZE_LOWER_ORDER)
-#define DP_RX_PP_PAGE_SIZE_LOWER_ORDER		PAGE_SIZE
-#elif PAGE_SIZE == 16384
-#define DP_RX_PP_PAGE_SIZE_HIGHER_ORDER		(2 * DP_RX_PP_PAGE_SIZE_MIDDLE_ORDER)
-#define DP_RX_PP_PAGE_SIZE_MIDDLE_ORDER		DP_RX_PP_PAGE_SIZE_LOWER_ORDER
-#define DP_RX_PP_PAGE_SIZE_LOWER_ORDER		PAGE_SIZE
-#else
-#error "Unsupported kernel PAGE_SIZE"
-#endif
-
-#define DP_RX_PP_POOL_SIZE_THRES	 4096
-#define DP_RX_PP_AUX_POOL_SIZE           2048
-#define DP_RX_PP_INACTIVE_TIMER_MS	10000
-
 static struct dp_rx_pp_params *
 dp_rx_get_base_pp(struct dp_rx_page_pool *rx_pp)
 {
@@ -505,7 +492,7 @@ out_put_page:
 QDF_STATUS
 dp_rx_page_pool_nbuf_alloc_and_map(struct dp_soc *soc,
 				   struct dp_rx_nbuf_frag_info *nbuf_frag_info,
-				   uint32_t mac_id)
+				   uint32_t mac_id, bool is_replenish)
 {
 	struct rx_desc_pool *rx_desc_pool = &soc->rx_desc_buf[mac_id];
 	struct dp_rx_page_pool *rx_pp = &soc->rx_pp[mac_id];
@@ -557,9 +544,9 @@ dp_rx_page_pool_nbuf_alloc_and_map(struct dp_soc *soc,
 	}
 
 nbuf_alloc:
-	nbuf = qdf_nbuf_page_pool_alloc(soc->osdev, rx_desc_pool->buf_size,
+	nbuf = qdf_nbuf_page_pool_alloc(soc->osdev, rx_pp->buf_size,
 					RX_BUFFER_RESERVATION,
-					rx_desc_pool->buf_alignment,
+					rx_pp->buf_align,
 					pp_params->pp, &offset);
 	if (!nbuf) {
 		ret = QDF_STATUS_E_FAILURE;
@@ -579,10 +566,11 @@ nbuf_alloc:
 		goto out_fail;
 	}
 
-	dp_ipa_handle_rx_buf_smmu_mapping(soc, nbuf,
-					  rx_desc_pool->buf_size,
-					  true, __func__, __LINE__,
-					  DP_RX_IPA_SMMU_MAP_REPLENISH);
+	if (is_replenish)
+		dp_ipa_handle_rx_buf_smmu_mapping(soc, nbuf,
+						  rx_desc_pool->buf_size,
+						  true, __func__, __LINE__,
+						  DP_RX_IPA_SMMU_MAP_REPLENISH);
 
 	dp_audio_smmu_map(soc, nbuf, rx_desc_pool->buf_size);
 	qdf_spin_unlock_bh(&rx_pp->pp_lock);
@@ -612,6 +600,18 @@ dp_rx_pp_prealloc_get(struct dp_soc *soc, size_t *pp_size,
 	    pool_t->page_size == *page_size)
 		return pool_t->pp;
 
+	/*
+	 * Since the prealloc entry has already been marked as in_use,
+	 * return this entry back to prealloc, since this won't be used due to
+	 * size mismatch in pool_size
+	 */
+	if (pool_t && pool_t->pp && soc->cdp_soc.ol_ops->dp_put_page_pool) {
+		dp_info("return: pool size mismatch req_size %lu got_size %lu",
+			*pp_size, pool_t->pp_size);
+		soc->cdp_soc.ol_ops->dp_put_page_pool(pool_t->pp,
+						      QDF_DP_PAGE_POOL_RX);
+	}
+
 	return NULL;
 }
 
@@ -629,14 +629,17 @@ static void dp_rx_pp_destroy(struct dp_soc *soc,
 	return qdf_page_pool_destroy(pp_params->pp);
 }
 
-static void dp_rx_page_pool_inactive_timer(void *arg)
+static void dp_rx_page_pool_inactive_work(void *arg)
 {
 	struct dp_rx_page_pool *rx_pp = (struct dp_rx_page_pool *)arg;
 	struct dp_soc *soc = rx_pp->soc;
 	struct dp_rx_pp_params *curr, *next;
+	qdf_list_t destroy_list;
 
 	if (!rx_pp->page_pool_init)
 		return;
+
+	qdf_list_create(&destroy_list, 0);
 
 	qdf_spin_lock_bh(&rx_pp->pp_lock);
 	qdf_list_for_each_del(&rx_pp->inactive_list, curr, next, node) {
@@ -646,16 +649,108 @@ static void dp_rx_page_pool_inactive_timer(void *arg)
 		if (!qdf_page_pool_full_bh(curr->pp))
 			continue;
 
-		dp_rx_pp_destroy(soc, curr);
 		qdf_list_remove_node(&rx_pp->inactive_list, &curr->node);
-		qdf_mem_free(curr);
+		qdf_list_insert_back(&destroy_list, &curr->node);
 	}
 	qdf_spin_unlock_bh(&rx_pp->pp_lock);
 
 	if (rx_pp->page_pool_init && !qdf_list_empty(&rx_pp->inactive_list))
-		qdf_timer_mod(&rx_pp->pool_inactivity_timer,
-			      DP_RX_PP_INACTIVE_TIMER_MS);
+		qdf_delayed_work_start(&rx_pp->pool_inactivity_work,
+				       DP_RX_PP_INACTIVE_WORK_DELAY_MS);
+
+	qdf_list_for_each_del(&destroy_list, curr, next, node) {
+		dp_rx_pp_destroy(soc, curr);
+		qdf_list_remove_node(&destroy_list, &curr->node);
+		qdf_mem_free(curr);
+	}
 }
+
+#ifdef IPA_OFFLOAD
+static QDF_STATUS dp_rx_pp_ipa_ref_cntrs_init(struct dp_soc *soc,
+					      struct dp_rx_page_pool *rx_pp)
+{
+	struct qdf_mem_multi_page_t *cntr_pages;
+	struct dp_rx_pp_ipa_map_cntr *cntr;
+	uint64_t iova_base;
+	uint64_t iova_size;
+	uint32_t num_ref_cntrs;
+	int page_idx;
+	int offset;
+
+	if (pld_get_iova_info(soc->osdev->dev, &iova_base, &iova_size))
+		return QDF_STATUS_E_INVAL;
+
+	cntr_pages = &rx_pp->iova_cntr_pages;
+	num_ref_cntrs = iova_size / PAGE_SIZE;
+
+	dp_desc_multi_pages_mem_alloc(soc, QDF_DP_RX_IPA_MAP_REFCNT_TYPE,
+				      cntr_pages, sizeof(*cntr), num_ref_cntrs,
+				      0, true);
+	if (!cntr_pages->num_pages) {
+		dp_err("Failed to allocate memory for ipa map counters");
+		return QDF_STATUS_E_NOMEM;
+	}
+
+	for (page_idx = 0; page_idx < cntr_pages->num_pages; page_idx++) {
+		for (offset = 0; offset < PAGE_SIZE; offset += sizeof(*cntr)) {
+			cntr = cntr_pages->cacheable_pages[page_idx] + offset;
+			qdf_atomic_init(&cntr->ref_cnt);
+		}
+	}
+
+	rx_pp->iova_base_addr = iova_base;
+	rx_pp->iova_size = iova_size;
+	rx_pp->idx_shift =
+		dp_log2_ceil(cntr_pages->num_element_per_page);
+	rx_pp->offset_mask =  (1 << rx_pp->idx_shift) - 1;
+	rx_pp->ipa_cntrs_init = true;
+
+	dp_info("num_ref_cntrs %u idx_shift %d offset mask 0x%x", num_ref_cntrs,
+		rx_pp->idx_shift, rx_pp->offset_mask);
+
+	return QDF_STATUS_SUCCESS;
+}
+
+static void dp_rx_pp_ipa_ref_cntrs_deinit(struct dp_soc *soc,
+					  struct dp_rx_page_pool *rx_pp)
+{
+	struct qdf_mem_multi_page_t *cntr_pages;
+	struct dp_rx_pp_ipa_map_cntr *cntr;
+	int page_idx = 0;
+	int offset;
+
+	cntr_pages = &rx_pp->iova_cntr_pages;
+	if (!cntr_pages->cacheable_pages)
+		return;
+
+	for (page_idx = 0; page_idx < cntr_pages->num_pages; page_idx++) {
+		for (offset = 0; offset < PAGE_SIZE; offset += sizeof(*cntr)) {
+			cntr = cntr_pages->cacheable_pages[page_idx] + offset;
+
+			if (!qdf_atomic_read(&cntr->ref_cnt))
+				continue;
+
+			dp_err_rl("Unexpected refcount, page_idx %d ref_cnt %d",
+				  page_idx, qdf_atomic_read(&cntr->ref_cnt));
+			qdf_assert_always(0);
+		}
+	}
+
+	dp_desc_multi_pages_mem_free(soc, QDF_DP_RX_IPA_MAP_REFCNT_TYPE,
+				     cntr_pages, 0, true);
+}
+#else
+static inline QDF_STATUS
+dp_rx_pp_ipa_ref_cntrs_init(struct dp_soc *soc, struct dp_rx_page_pool *rx_pp)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline void
+dp_rx_pp_ipa_ref_cntrs_deinit(struct dp_soc *soc, struct dp_rx_page_pool *rx_pp)
+{
+}
+#endif
 
 void dp_rx_page_pool_deinit(struct dp_soc *soc, uint32_t pool_id)
 {
@@ -670,7 +765,8 @@ void dp_rx_page_pool_deinit(struct dp_soc *soc, uint32_t pool_id)
 	rx_pp->active_pp_idx = 0;
 	rx_pp->page_pool_init = false;
 
-	qdf_timer_free(&rx_pp->pool_inactivity_timer);
+	dp_rx_pp_ipa_ref_cntrs_deinit(soc, rx_pp);
+	qdf_delayed_work_destroy(&rx_pp->pool_inactivity_work);
 
 	qdf_spin_lock(&rx_pp->pp_lock);
 	for (i = 0; i < DP_PAGE_POOL_MAX; i++) {
@@ -685,6 +781,7 @@ void dp_rx_page_pool_deinit(struct dp_soc *soc, uint32_t pool_id)
 
 	rx_pp->aux_pool.pool_size = 0;
 	rx_pp->aux_pool.pp_size = 0;
+	qdf_spin_unlock(&rx_pp->pp_lock);
 
 	qdf_list_for_each_del(&rx_pp->inactive_list, curr, next, node) {
 		if (!curr->pp)
@@ -694,13 +791,12 @@ void dp_rx_page_pool_deinit(struct dp_soc *soc, uint32_t pool_id)
 		qdf_list_remove_node(&rx_pp->inactive_list, &curr->node);
 		qdf_mem_free(curr);
 	}
-
-	qdf_spin_unlock(&rx_pp->pp_lock);
 }
 
 QDF_STATUS dp_rx_page_pool_init(struct dp_soc *soc, uint32_t pool_id)
 {
 	struct dp_rx_page_pool *rx_pp = &soc->rx_pp[pool_id];
+	QDF_STATUS status;
 
 	if (!wlan_cfg_get_dp_rx_buffer_recycle(soc->wlan_cfg_ctx))
 		return QDF_STATUS_SUCCESS;
@@ -708,10 +804,21 @@ QDF_STATUS dp_rx_page_pool_init(struct dp_soc *soc, uint32_t pool_id)
 	qdf_atomic_init(&rx_pp->update_in_progress);
 	rx_pp->active_pp_idx = 0;
 
-	qdf_timer_init(soc->osdev, &rx_pp->pool_inactivity_timer,
-		       dp_rx_page_pool_inactive_timer, (void *)rx_pp,
-		       QDF_TIMER_TYPE_WAKE_APPS);
+	status = qdf_delayed_work_create(&rx_pp->pool_inactivity_work,
+			dp_rx_page_pool_inactive_work, (void *)rx_pp);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		dp_err("Failed to create work for inactive page pool list");
+		return QDF_STATUS_E_RESOURCES;
+	}
+
 	qdf_list_create(&rx_pp->inactive_list, 0);
+
+	status = dp_rx_pp_ipa_ref_cntrs_init(soc, rx_pp);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		dp_err("Failed to initialize ipa ref counters");
+		qdf_delayed_work_destroy(&rx_pp->pool_inactivity_work);
+		return QDF_STATUS_E_RESOURCES;
+	}
 
 	rx_pp->page_pool_init = true;
 
@@ -728,7 +835,7 @@ void dp_rx_page_pool_free(struct dp_soc *soc, uint32_t pool_id)
 		return;
 
 	dp_rx_page_pool_deinit(soc, pool_id);
-	qdf_spin_lock_bh(&rx_pp->pp_lock);
+
 	for (i = 0; i < DP_PAGE_POOL_MAX; i++) {
 		pp_params = &rx_pp->main_pool[i];
 
@@ -744,8 +851,6 @@ void dp_rx_page_pool_free(struct dp_soc *soc, uint32_t pool_id)
 		rx_pp->aux_pool.pp = NULL;
 	}
 
-	qdf_spin_unlock_bh(&rx_pp->pp_lock);
-
 	qdf_spinlock_destroy(&rx_pp->pp_lock);
 }
 
@@ -758,7 +863,8 @@ __dp_rx_page_pool_create(struct dp_soc *soc, uint32_t pool_size,
 	size_t bufs_per_page;
 	QDF_STATUS status;
 
-	*page_size = DP_RX_PP_PAGE_SIZE_HIGHER_ORDER;
+	*prealloc = 0;
+	*page_size = DP_PP_PAGE_SIZE_HIGHER_ORDER;
 alloc_page_pool:
 	bufs_per_page = *page_size / buf_size;
 	*pp_size = pool_size / bufs_per_page;
@@ -782,26 +888,35 @@ alloc_page_pool:
 	status = dp_rx_page_pool_check_pages_availability(pp, *pp_size,
 							  *page_size);
 	if (QDF_IS_STATUS_ERROR(status)) {
-		dp_info("page pool resources not available for page_size:%u",
+		dp_info("page pool resources not available for page_size:%zu",
 			*page_size);
 		qdf_page_pool_destroy(pp);
 		pp = NULL;
 
-		if (*page_size == DP_RX_PP_PAGE_SIZE_HIGHER_ORDER) {
-			if (DP_RX_PP_PAGE_SIZE_MIDDLE_ORDER ==
-			    DP_RX_PP_PAGE_SIZE_LOWER_ORDER)
-				*page_size = DP_RX_PP_PAGE_SIZE_LOWER_ORDER;
+		if (*page_size == DP_PP_PAGE_SIZE_HIGHER_ORDER) {
+			if (DP_PP_PAGE_SIZE_MIDDLE_ORDER ==
+			    DP_PP_PAGE_SIZE_LOWER_ORDER)
+				*page_size = DP_PP_PAGE_SIZE_LOWER_ORDER;
 			else
-				*page_size = DP_RX_PP_PAGE_SIZE_MIDDLE_ORDER;
+				*page_size = DP_PP_PAGE_SIZE_MIDDLE_ORDER;
 			goto alloc_page_pool;
-		} else if (*page_size == DP_RX_PP_PAGE_SIZE_MIDDLE_ORDER &&
+		} else if (*page_size == DP_PP_PAGE_SIZE_MIDDLE_ORDER &&
 			   PAGE_SIZE == 4096) {
-			*page_size = DP_RX_PP_PAGE_SIZE_LOWER_ORDER;
+			*page_size = DP_PP_PAGE_SIZE_LOWER_ORDER;
 			goto alloc_page_pool;
 		}
 	}
 
 	return pp;
+}
+
+static inline size_t
+dp_rx_page_pool_buffer_size(size_t buf_size, int align)
+{
+	uint16_t delta;
+
+	delta = align ? QDF_SHINFO_SIZE + align - 1 : QDF_SHINFO_SIZE;
+	return buf_size - delta;
 }
 
 QDF_STATUS dp_rx_page_pool_alloc(struct dp_soc *soc, uint32_t pool_id,
@@ -818,6 +933,7 @@ QDF_STATUS dp_rx_page_pool_alloc(struct dp_soc *soc, uint32_t pool_id,
 	size_t pp_size;
 	uint8_t prealloc = 0;
 	int pp_count;
+	int align;
 	int i;
 
 	if (!wlan_cfg_get_dp_rx_buffer_recycle(soc->wlan_cfg_ctx)) {
@@ -860,11 +976,7 @@ QDF_STATUS dp_rx_page_pool_alloc(struct dp_soc *soc, uint32_t pool_id,
 	rx_pp->soc = soc;
 
 	buf_size = wlan_cfg_rx_buffer_size(soc->wlan_cfg_ctx);
-
-	if (RX_DATA_BUFFER_OPT_ALIGNMENT)
-		buf_size += RX_DATA_BUFFER_OPT_ALIGNMENT - 1;
-	buf_size += QDF_SHINFO_SIZE;
-	buf_size = QDF_NBUF_ALIGN(buf_size);
+	dp_rx_page_pool_get_buf_params(&buf_size, &align);
 
 	for (i = 0; i < pp_count; i++) {
 		pp_params = &rx_pp->main_pool[i];
@@ -884,7 +996,7 @@ QDF_STATUS dp_rx_page_pool_alloc(struct dp_soc *soc, uint32_t pool_id,
 		pp_params->pp_size = pp_size;
 		pp_params->prealloc = prealloc;
 
-		dp_info("Page pool idx %d pool_size %d pp_size %d", i,
+		dp_info("Page pool idx %d pool_size %d pp_size %zu", i,
 			pool_size, pp_size);
 	}
 
@@ -900,6 +1012,8 @@ QDF_STATUS dp_rx_page_pool_alloc(struct dp_soc *soc, uint32_t pool_id,
 	rx_pp->aux_pool.pp_size = pp_size;
 	rx_pp->aux_pool.prealloc = prealloc;
 	rx_pp->curr_pool_size = pool_size;
+	rx_pp->buf_size = dp_rx_page_pool_buffer_size(buf_size, align);
+	rx_pp->buf_align = align;
 
 	if (QDF_IS_STATUS_ERROR(dp_rx_page_pool_init(soc, pool_id)))
 		goto out_pp_fail;
@@ -959,7 +1073,7 @@ dp_rx_page_pool_upsize(struct dp_soc *soc, struct dp_rx_page_pool *rx_pp,
 		pp_count++;
 
 	if (pp_count > DP_PAGE_POOL_MAX) {
-		dp_err("Failed to allocate page pools, invalid pool count %d",
+		dp_err("Failed to allocate page pools, invalid pool count %zu",
 		       pp_count);
 		return QDF_STATUS_E_FAILURE;
 	}
@@ -1004,7 +1118,7 @@ dp_rx_page_pool_upsize(struct dp_soc *soc, struct dp_rx_page_pool *rx_pp,
 		pp_params->prealloc = prealloc;
 		upscale_cnt++;
 
-		dp_info("Page pool idx %d pool_size %d pp_size %d", i,
+		dp_info("Page pool idx %d pool_size %d pp_size %zu", i,
 			pool_size, pp_size);
 	}
 
@@ -1032,7 +1146,9 @@ QDF_STATUS dp_rx_page_pool_resize(struct dp_soc *soc, uint32_t pool_id,
 	struct dp_rx_page_pool *rx_pp = &soc->rx_pp[pool_id];
 	struct dp_rx_pp_params *pp_params;
 	struct dp_rx_pp_params *inactive_pp;
+	struct dp_rx_pp_params *curr, *next;
 	QDF_STATUS status = QDF_STATUS_SUCCESS;
+	qdf_list_t destroy_list;
 	int i;
 
 	if (!wlan_cfg_get_dp_rx_buffer_recycle(soc->wlan_cfg_ctx))
@@ -1053,6 +1169,8 @@ QDF_STATUS dp_rx_page_pool_resize(struct dp_soc *soc, uint32_t pool_id,
 		goto resize_done;
 	}
 
+	qdf_list_create(&destroy_list, 0);
+
 	qdf_spin_lock_bh(&rx_pp->pp_lock);
 	/* Base page pool at 0th index is always present,
 	 * so destroy page pools from 1st index.
@@ -1067,8 +1185,7 @@ QDF_STATUS dp_rx_page_pool_resize(struct dp_soc *soc, uint32_t pool_id,
 		 * are no inflight pages.
 		 */
 		if (qdf_page_pool_full_bh(pp_params->pp)) {
-			dp_rx_pp_destroy(soc, pp_params);
-			qdf_mem_set(pp_params, sizeof(*pp_params), 0);
+			qdf_list_insert_back(&destroy_list, &pp_params->node);
 			continue;
 		}
 
@@ -1076,8 +1193,7 @@ QDF_STATUS dp_rx_page_pool_resize(struct dp_soc *soc, uint32_t pool_id,
 		if (!inactive_pp) {
 			dp_info("Failed to alloc inactive pp node for %pK",
 				pp_params);
-			dp_rx_pp_destroy(soc, pp_params);
-			qdf_mem_set(pp_params, sizeof(*pp_params), 0);
+			qdf_list_insert_back(&destroy_list, &pp_params->node);
 			continue;
 		}
 
@@ -1087,11 +1203,17 @@ QDF_STATUS dp_rx_page_pool_resize(struct dp_soc *soc, uint32_t pool_id,
 	}
 
 	if (!qdf_list_empty(&rx_pp->inactive_list))
-		qdf_timer_mod(&rx_pp->pool_inactivity_timer,
-			      DP_RX_PP_INACTIVE_TIMER_MS);
+		qdf_delayed_work_start(&rx_pp->pool_inactivity_work,
+				       DP_RX_PP_INACTIVE_WORK_DELAY_MS);
 
 	rx_pp->active_pp_idx = 0;
 	qdf_spin_unlock_bh(&rx_pp->pp_lock);
+
+	qdf_list_for_each_del(&destroy_list, curr, next, node) {
+		dp_rx_pp_destroy(soc, curr);
+		qdf_list_remove_node(&destroy_list, &curr->node);
+		qdf_mem_set(pp_params, sizeof(*pp_params), 0);
+	}
 
 resize_done:
 	if (QDF_IS_STATUS_SUCCESS(status))

@@ -767,7 +767,7 @@ static void max77775_vdm_process_dp_status_update(void *data, char *vdm_data)
 	if (usbpd_data->SVID_DP == TypeC_DP_SUPPORT) {
 		DP_STATUS = (DP_STATUS_UPDATE_Type *)&vdm_data[0];
 
-		max77775_vdm_prepare_dp_configure(usbpd_data, DP_STATUS);
+			max77775_vdm_prepare_dp_configure(usbpd_data, DP_STATUS);
 
 		max77775_vdm_announce_hpd(usbpd_data, DP_STATUS);
 	} else {
@@ -1900,12 +1900,14 @@ int max77775_sec_uvdm_in_request_message(void *data)
 
 				usbpd_data->is_in_first_sec_uvdm_req = false;
 				/* 2. copy data to buffer */
-				for (i = 0; i < SAMSUNGUVDM_MAXDATA_FIRST_UVDMSET; i++)
+				for (i = 0; i < SAMSUNGUVDM_MAXDATA_FIRST_UVDMSET &&
+						received_data_size < MAX_INPUT_DATA; i++)
 					IN_DATA[received_data_size++] = ReadMSG[14 + i];
 
 				total_received_data_size += cur_uvdmset_data;
 				usbpd_data->is_in_first_sec_uvdm_req = false;
 			} else {
+				if (received_data_size < MAX_INPUT_DATA)
 				IN_DATA[received_data_size++] = SEC_RES_HEADER->BITS.data;
 				return received_data_size;
 			}
@@ -1914,10 +1916,14 @@ int max77775_sec_uvdm_in_request_message(void *data)
 			cur_uvdmset_data = SEC_UVDM_TX_HEADER->BITS.data_size_of_current_set;
 			cur_uvdmset_num = SEC_UVDM_TX_HEADER->BITS.order_of_current_uvdm_set;
 			/* 2. copy data to buffer */
-			for (i = 0 ; i < SAMSUNGUVDM_MAXDATA_NORMAL_UVDMSET ; i++)
+			for (i = 0 ; i < SAMSUNGUVDM_MAXDATA_NORMAL_UVDMSET &&
+					received_data_size < MAX_INPUT_DATA ; i++)
 				IN_DATA[received_data_size++] = ReadMSG[10 + i];
 			total_received_data_size += cur_uvdmset_data;
 		}
+		/* stop if the receive buffer is full (guard against OOB / infinite loop) */
+		if (received_data_size >= MAX_INPUT_DATA)
+			break;
 		/* 3. Check Checksum */
 		SEC_UVDM_TX_TAILER = (U_SEC_TX_DATA_TAILER *)&ReadMSG[26];
 		cal_checksum = get_checksum(ReadMSG, 6, SAMSUNGUVDM_CHECKSUM_DATA_COUNT);

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2022,2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2022,2024-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -544,6 +544,9 @@ dlm_update_avoidlist_reject_reason(struct dlm_reject_ap *entry,
 		break;
 	case REASON_TX_LINK_NOT_ACCEPTED:
 		entry->tx_link_denied = true;
+		break;
+	case REASON_EAPOL_TIMEOUT:
+		entry->eapol_timeout = true;
 		break;
 
 	default:
@@ -1267,10 +1270,12 @@ dlm_get_reject_ap_reason(struct dlm_reject_ap *dlm_entry)
 		return REASON_TX_LINK_NOT_ACCEPTED;
 	else if (dlm_entry->same_address_present_in_ap)
 		return REASON_STA_AFFILIATED_WITH_MLD_WITH_EXISTING_MLD_ASSOCIATION;
+	else if (dlm_entry->eapol_timeout)
+		return REASON_EAPOL_TIMEOUT;
 	else if (dlm_entry->other)
 		return REASON_OTHER;
 
-	return REASON_OTHER;
+	return REASON_UNKNOWN;
 }
 
 static void dlm_fill_reject_list(qdf_list_t *reject_db_list,

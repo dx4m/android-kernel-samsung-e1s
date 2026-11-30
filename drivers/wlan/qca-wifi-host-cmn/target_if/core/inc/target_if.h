@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -2630,6 +2630,34 @@ uint16_t target_if_res_cfg_get_num_max_mlo_link(struct target_psoc_info *tgt_hdl
 
 	return tgt_hdl->info.wlan_res_cfg.num_max_mlo_link_per_ml_bss;
 }
+
+static inline
+uint32_t target_psoc_get_max_ml_sap_num_bss(struct target_psoc_info *tgt_hdl)
+{
+	if (!tgt_hdl)
+		return 0;
+
+	return tgt_hdl->info.service_ext2_param.max_ml_sap_num_bss;
+}
+
+static inline
+uint32_t target_psoc_get_max_ml_sta_num_bss(struct target_psoc_info *tgt_hdl)
+{
+	if (!tgt_hdl)
+		return 0;
+
+	return tgt_hdl->info.service_ext2_param.max_ml_sta_num_bss;
+}
+
+static inline
+uint32_t target_psoc_get_max_ml_bss_num(struct target_psoc_info *tgt_hdl)
+{
+	if (!tgt_hdl)
+		return 0;
+
+	return tgt_hdl->info.service_ext2_param.max_ml_bss_num;
+}
+
 #else
 static inline
 uint32_t target_psoc_get_num_max_mlo_link(struct target_psoc_info *tgt_hdl)
@@ -2638,10 +2666,30 @@ uint32_t target_psoc_get_num_max_mlo_link(struct target_psoc_info *tgt_hdl)
 }
 
 static inline
-uint16_t target_if_res_cfg_get_num_max_mlo_link(struct target_psoc_info *tgt_hdl)
+uint16_t target_if_res_cfg_get_num_max_mlo_link(
+				struct target_psoc_info *tgt_hdl)
 {
 	return 0;
 }
+
+static inline
+uint32_t target_psoc_get_max_ml_sap_num_bss(struct target_psoc_info *tgt_hdl)
+{
+	return 0;
+}
+
+static inline
+uint32_t target_psoc_get_max_ml_sta_num_bss(struct target_psoc_info *tgt_hdl)
+{
+	return 0;
+}
+
+static inline
+uint32_t target_psoc_get_max_ml_bss_num(struct target_psoc_info *tgt_hdl)
+{
+	return 0;
+}
+
 #endif
 
 #ifdef WLAN_FEATURE_MULTI_LINK_SAP
@@ -2961,6 +3009,39 @@ void target_psoc_set_twt_ack_cap(struct target_psoc_info *psoc_info, bool val)
 }
 
 /**
+ * target_psoc_set_twt_wake_dur_and_intvl() - Set twt min-max wake duration
+ * and wake interval supported by firmware
+ *
+ * @psoc_info: Pointer to struct target_psoc_info.
+ * @min_wake_dur: minimum wake duration supported by firmware in microsec
+ * @max_wake_dur: maximum wake duration supported by firmware in microsec
+ * @min_wake_intvl: minimum wake interval supported by firmware in microsec
+ * @max_wake_intvl: maximum wake interval supported by firmware in microsec
+ *
+ * Return: None
+ *
+ */
+static inline
+void target_psoc_set_twt_wake_dur_and_intvl(struct target_psoc_info *psoc_info,
+					    uint16_t min_wake_dur,
+					    uint16_t max_wake_dur,
+					    uint16_t min_wake_intvl,
+					    uint16_t max_wake_intvl)
+{
+	if (!psoc_info)
+		return;
+
+	psoc_info->info.service_ext2_param.twt_wake_dur_and_intvl.min_wake_dur =
+								min_wake_dur;
+	psoc_info->info.service_ext2_param.twt_wake_dur_and_intvl.max_wake_dur =
+								max_wake_dur;
+	psoc_info->info.service_ext2_param.twt_wake_dur_and_intvl.min_wake_intvl =
+								min_wake_intvl;
+	psoc_info->info.service_ext2_param.twt_wake_dur_and_intvl.max_wake_intvl =
+								max_wake_intvl;
+}
+
+/**
  * target_psoc_get_twt_ack_cap() - Get twt ack capability
  *
  * @psoc_info: Pointer to struct target_psoc_info.
@@ -3070,6 +3151,16 @@ QDF_STATUS target_if_mlo_ready(struct wlan_objmgr_pdev **pdev,
 QDF_STATUS target_if_mlo_teardown_req(struct wlan_objmgr_pdev *pdev,
 				      uint32_t reason, bool reset,
 				      bool standby_active);
+
+/**
+ * target_if_get_psoc_target_type() - API to get the target type
+ * @psoc: psoc object
+ * @target_type: Variable to get target type
+ *
+ * Return: QDF_STATUS codes
+ */
+QDF_STATUS target_if_get_psoc_target_type(struct wlan_objmgr_psoc *psoc,
+					  uint32_t *target_type);
 #endif /*WLAN_FEATURE_11BE_MLO && WLAN_MLO_MULTI_CHIP*/
 
 /**
@@ -3161,4 +3252,105 @@ static inline void target_if_set_num_max_mlo_link(struct wlan_objmgr_psoc *psoc,
 {
 }
 #endif
+
+/**
+ * target_psoc_get_supp_wifi_gen_info() - Get supported wifi generations info
+ *
+ * @tgt_hdl: target_psoc_info pointer
+ *
+ * return: 0 if invalid or not supported by FW
+ * 	   else bitmap of Supported wifi generations by target
+ */
+static inline
+uint8_t target_psoc_get_supp_wifi_gen_info(struct target_psoc_info *tgt_hdl)
+{
+	if (!tgt_hdl)
+		return 0;
+
+	return tgt_hdl->info.service_ext2_param.supp_wifi_gen;
+}
+
+/**
+ * target_psoc_get_cert_wifi_gen_info() - Get certified wifi generations info
+ *
+ * @tgt_hdl: target_psoc_info pointer
+ *
+ * return: 0 if invalid or not supported by FW
+ * 	   else bitmap of WFA certified wifi generations supported by target
+ */
+static inline
+uint8_t target_psoc_get_cert_wifi_gen_info(struct target_psoc_info *tgt_hdl)
+{
+	if (!tgt_hdl)
+		return 0;
+
+	return tgt_hdl->info.service_ext2_param.cert_wifi_gen;
+}
+
+#ifdef WLAN_FEATURE_11BE_MLO
+/**
+ * target_if_get_fw_link_reconfig_support() - Get if FW supports link reconfig
+ * or not
+ * @psoc: objmgr psoc
+ *
+ * Return: true if FW supports link reconfig else false
+ */
+static inline bool
+target_if_get_fw_link_reconfig_support(struct wlan_objmgr_psoc *psoc)
+{
+	struct target_psoc_info *tgt_hdl;
+	struct wlan_psoc_host_mac_phy_caps_ext2 *mac_phy_cap;
+
+	tgt_hdl = wlan_psoc_get_tgt_if_handle(psoc);
+	if (!tgt_hdl)
+		return false;
+
+	mac_phy_cap = target_psoc_get_mac_phy_cap_ext2(tgt_hdl);
+	if (!mac_phy_cap)
+		return false;
+
+	return mac_phy_cap->mldcap.link_reconfig_operation_support;
+}
+
+/**
+ * target_if_get_fw_btm_multi_ap_support() - Get if FW supports BTM multi AP
+ * support or not
+ * @psoc: objmgr psoc
+ *
+ * Return: true if BTM multi AP supported else false
+ */
+static inline bool
+target_if_get_fw_btm_multi_ap_support(struct wlan_objmgr_psoc *psoc)
+{
+	struct target_psoc_info *tgt_hdl;
+	struct wlan_psoc_host_mac_phy_caps_ext2 *mac_phy_cap;
+
+	tgt_hdl = wlan_psoc_get_tgt_if_handle(psoc);
+	if (!tgt_hdl)
+		return false;
+
+	mac_phy_cap = target_psoc_get_mac_phy_cap_ext2(tgt_hdl);
+
+	if (!mac_phy_cap)
+		return false;
+
+	return mac_phy_cap->ext_mldcap.btm_recommended_for_multi_ap;
+}
+#endif
+
+/**
+ * target_psoc_get_fw_optimize_power_cap() - Get FW Optimize Power Capability
+ *
+ * @tgt_hdl: target_psoc_info pointer
+ *
+ * return: true if FW supports optimized power else false
+ */
+static inline bool
+target_psoc_get_fw_optimize_power_cap(struct target_psoc_info *tgt_hdl)
+{
+	if (!tgt_hdl)
+		return false;
+
+	return tgt_hdl->info.wlan_res_cfg.enable_optimize_power;
+}
 #endif

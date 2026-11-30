@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -88,6 +88,17 @@ bool wlan_reg_is_24ghz_ch_freq(qdf_freq_t freq);
  */
 bool wlan_reg_is_5ghz_ch_freq(qdf_freq_t freq);
 #define WLAN_REG_IS_5GHZ_CH_FREQ(freq) wlan_reg_is_5ghz_ch_freq(freq)
+
+/**
+ * wlan_reg_is_5ghz_unii3_chan_freq() - Check if the given 5GHz channel
+ * frequency is uinii3 band frequency or not.
+ * @freq: Channel frequency
+ *
+ * Return: true if given 5GHz channel frequency is uinii3 band frequency
+ * frequency, else false
+ */
+bool wlan_reg_is_5ghz_unii3_chan_freq(qdf_freq_t freq);
+#define WLAN_REG_IS_5GHZ_UNII3_CHAN_FREQ(freq) wlan_reg_is_5ghz_unii3_chan_freq(freq)
 
 /**
  * wlan_reg_is_range_overlap_2g() - Check if the given low_freq and high_freq
@@ -699,6 +710,30 @@ bool wlan_reg_get_keep_6ghz_sta_cli_connection(struct wlan_objmgr_pdev *pdev);
 QDF_STATUS wlan_reg_read_current_country(struct wlan_objmgr_psoc *psoc,
 					 uint8_t *country);
 
+#if defined(CONFIG_REG_CLIENT) && defined(CONFIG_BAND_6GHZ)
+/**
+ * wlan_reg_check_if_6g_pwr_type_supp_for_chan() - Check if the 6 GHz power
+ * type is supported by STA for that channel
+ * @pdev: Pointer to pdev
+ * @pwr_type: 6 GHz power type
+ * @chan_idx: channel index
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+wlan_reg_check_if_6g_pwr_type_supp_for_chan(struct wlan_objmgr_pdev *pdev,
+					    enum reg_6g_ap_type pwr_type,
+					    enum channel_enum chan_idx);
+#else
+static inline QDF_STATUS
+wlan_reg_check_if_6g_pwr_type_supp_for_chan(struct wlan_objmgr_pdev *pdev,
+					    enum reg_6g_ap_type pwr_type,
+					    enum channel_enum chan_idx)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+#endif
+
 #ifdef CONFIG_REG_CLIENT
 /**
  * wlan_reg_get_best_6g_power_type() - Return best power type for 6GHz
@@ -708,7 +743,6 @@ QDF_STATUS wlan_reg_read_current_country(struct wlan_objmgr_psoc *psoc,
  * @pwr_type_6g: pointer to 6G power type
  * @ap_pwr_type: AP's power type for 6G as advertised in HE ops IE
  * @chan_freq: Connection channel frequency
- * @rf_mode_force_pwr_type: RF mode force power type value
  *
  * Return: QDF_STATUS
  */
@@ -717,8 +751,7 @@ wlan_reg_get_best_6g_power_type(struct wlan_objmgr_psoc *psoc,
 				struct wlan_objmgr_pdev *pdev,
 				enum reg_6g_ap_type *pwr_type_6g,
 				enum reg_6g_ap_type ap_pwr_type,
-				uint32_t chan_freq,
-				int8_t rf_mode_force_pwr_type);
+				uint32_t chan_freq);
 #endif
 
 #ifdef CONFIG_CHAN_FREQ_API
@@ -1343,6 +1376,26 @@ void wlan_reg_register_ctry_change_callback(struct wlan_objmgr_psoc *psoc,
  */
 void wlan_reg_unregister_ctry_change_callback(struct wlan_objmgr_psoc *psoc,
 					      void *cbk);
+
+/**
+ * wlan_reg_register_c2c_detect_callback() - add c2c detect event cbk
+ * @psoc: psoc ptr
+ * @cbk: callback
+ *
+ * Return: None
+ */
+void wlan_reg_register_c2c_detect_callback(struct wlan_objmgr_psoc *psoc,
+					   void *cbk);
+
+/**
+ * wlan_reg_unregister_c2c_detect_callback() - remove c2c detect cbk
+ * @psoc: psoc ptr
+ * @cbk:callback
+ *
+ * Return: None
+ */
+void wlan_reg_unregister_c2c_detect_callback(struct wlan_objmgr_psoc *psoc,
+					     void *cbk);
 
 /**
  * wlan_reg_is_11d_offloaded() - 11d offloaded supported
@@ -2508,13 +2561,15 @@ bool wlan_reg_is_6g_psd_power(struct wlan_objmgr_pdev *pdev);
  * @is_psd: is channel PSD or not
  * @tx_power: transmit power to fill for chan_freq
  * @eirp_psd_power: EIRP power, will only be filled if is_psd is true
+ * @get_ap_vlp_power: Get VLP power for AP
  *
  * Return: QDF_STATUS
  */
 QDF_STATUS wlan_reg_get_6g_chan_ap_power(struct wlan_objmgr_pdev *pdev,
 					 qdf_freq_t chan_freq, bool *is_psd,
 					 int16_t *tx_power,
-					 int16_t *eirp_psd_power);
+					 int16_t *eirp_psd_power,
+					 bool get_ap_vlp_power);
 
 /**
  * wlan_reg_get_client_power_for_connecting_ap() - Find the channel information
@@ -2551,6 +2606,7 @@ wlan_reg_get_client_power_for_connecting_ap(struct wlan_objmgr_pdev *pdev,
  * @is_psd: is channel PSD or not
  * @tx_power: transmit power to fill for chan_freq
  * @eirp_psd_power: EIRP power, will only be filled if is_psd is true
+ * @get_vlp_pwr: Get VLP power or not
  *
  * This function is meant to be called to find the channel frequency power
  * information for a client when the device is operating as an AP. It will fill
@@ -2564,7 +2620,8 @@ wlan_reg_get_client_power_for_6ghz_ap(struct wlan_objmgr_pdev *pdev,
 				      enum reg_6g_client_type client_type,
 				      qdf_freq_t chan_freq,
 				      bool *is_psd, int16_t *tx_power,
-				      int16_t *eirp_psd_power);
+				      int16_t *eirp_psd_power,
+				      bool get_vlp_pwr);
 
 /**
  * wlan_reg_set_ap_pwr_and_update_chan_list() - Set the AP power mode and
@@ -2669,7 +2726,8 @@ static inline
 QDF_STATUS wlan_reg_get_6g_chan_ap_power(struct wlan_objmgr_pdev *pdev,
 					 qdf_freq_t chan_freq, bool *is_psd,
 					 int16_t *tx_power,
-					 int16_t *eirp_psd_power)
+					 int16_t *eirp_psd_power,
+					 bool get_ap_vlp_power)
 {
 	*is_psd = false;
 	*tx_power = 0;
@@ -2694,7 +2752,8 @@ wlan_reg_get_client_power_for_6ghz_ap(struct wlan_objmgr_pdev *pdev,
 				      enum reg_6g_client_type client_type,
 				      qdf_freq_t chan_freq,
 				      bool *is_psd, int16_t *tx_power,
-				      int16_t *eirp_psd_power)
+				      int16_t *eirp_psd_power,
+				      bool get_vlp_pwr)
 {
 	*is_psd = false;
 	*tx_power = 0;
@@ -2880,6 +2939,17 @@ wlan_reg_get_eirp_pwr(struct wlan_objmgr_pdev *pdev,
  * Return: phy_ch_width
  */
 enum phy_ch_width wlan_reg_find_chwidth_from_bw(uint16_t bw);
+
+/**
+ * wlan_reg_convert_chan_spacing_to_width() - Convert channel spacing to
+ * channel width.
+ * @chan_spacing: Channel spacing
+ * @opclass_chwidth: Opclass channel width
+ *
+ * Return: None
+ */
+void wlan_reg_convert_chan_spacing_to_width(uint16_t chan_spacing,
+					    uint16_t *opclass_chwidth);
 
 /**
  * wlan_reg_get_chan_state_for_320() - Get the channel state of a 320 MHz
@@ -3120,10 +3190,41 @@ wlan_reg_find_non_punctured_bw(uint16_t bw,  uint16_t in_punc_pattern)
  */
 bool wlan_reg_is_vlp_depriority_freq(struct wlan_objmgr_pdev *pdev,
 				     qdf_freq_t freq);
+
+/**
+ * wlan_reg_does_country_supp_c2c() - Check if country supports C2C
+ * @pdev: Pdev object.
+ *
+ * Return: True is country supports C2C else false.
+ */
+bool wlan_reg_does_country_supp_c2c(struct wlan_objmgr_pdev *pdev);
+
+/**
+ * wlan_reg_is_indoor_ap_detected() - Check if C2C power is usable
+ * @pdev: Pdev object.
+ *
+ * Use C2C power only if firmware has detected indoor AP in the
+ * vicinity.
+ *
+ * Return: True is C2C power is usable else false.
+ */
+bool wlan_reg_is_indoor_ap_detected(struct wlan_objmgr_pdev *pdev);
 #else
 static inline
 bool wlan_reg_is_vlp_depriority_freq(struct wlan_objmgr_pdev *pdev,
 				     qdf_freq_t freq)
+{
+	return false;
+}
+
+static inline
+bool wlan_reg_does_country_supp_c2c(struct wlan_objmgr_pdev *pdev)
+{
+	return false;
+}
+
+static inline
+bool wlan_reg_is_indoor_ap_detected(struct wlan_objmgr_pdev *pdev)
 {
 	return false;
 }

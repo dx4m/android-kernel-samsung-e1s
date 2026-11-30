@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -29,6 +29,10 @@ defined(WLAN_PKT_CAPTURE_RX_2_0)
 #include <hal_generic_api.h>
 #include <hal_generic_api.h>
 #include <hal_api_mon.h>
+
+#ifdef CONFIG_BORON
+#define WIFIPHYRX_GENERIC_EHT_SIG_E WIFIPHYRX_GENERIC_EHT_OR_UHR_SIG_E
+#endif
 
 #define HAL_RX_PPDU_START_PHY_PPDU_ID_OFFSET                        0x00000000
 #define HAL_RX_PPDU_START_PHY_PPDU_ID_LSB                           0
@@ -859,6 +863,7 @@ hal_be_get_mon_dest_status(hal_soc_handle_t hal_soc,
 			   struct hal_mon_desc *status)
 {
 	struct mon_destination_ring *desc = hw_desc;
+	uint32_t buf_virt_addr_63_32;
 
 	status->empty_descriptor = desc->empty_descriptor;
 	if (status->empty_descriptor) {
@@ -870,10 +875,21 @@ hal_be_get_mon_dest_status(hal_soc_handle_t hal_soc,
 		status->tlv_drop_count = drop_desc->tlv_drop_cnt;
 		status->end_of_ppdu_dropped = drop_desc->end_of_ppdu_seen;
 	} else {
-		status->buf_addr = HAL_RX_GET(desc, MON_DESTINATION_RING_STAT,BUF_VIRT_ADDR_31_0) |
-						(((uint64_t)HAL_RX_GET(desc,
-								       MON_DESTINATION_RING_STAT,
-								       BUF_VIRT_ADDR_63_32)) << 32);
+		/* Check BUF_VIRT_ADDR_63_32 field value */
+		buf_virt_addr_63_32 = HAL_RX_GET(desc,
+						 MON_DESTINATION_RING_STAT,
+						 BUF_VIRT_ADDR_63_32);
+
+		if (qdf_likely(buf_virt_addr_63_32)) {
+			status->buf_addr =
+				HAL_RX_GET(desc, MON_DESTINATION_RING_STAT,
+					   BUF_VIRT_ADDR_31_0) |
+				(((uint64_t)buf_virt_addr_63_32) << 32);
+			/* Set BUF_VIRT_ADDR_63_32 to invalidate value 0 */
+			desc->stat_buf_virt_addr_63_32 = 0;
+		} else {
+			status->buf_addr = 0;
+		}
 		status->end_reason = desc->end_reason;
 		status->end_offset = desc->end_offset;
 	}
@@ -1127,6 +1143,8 @@ void hal_mon_buff_addr_info_set(hal_soc_handle_t hal_soc_hdl,
 
 #define HAL_MAX_DL_MU_USERS	37
 #define HAL_MAX_RU_INDEX	7
+#define HAL_UL_SU_RECEPTION	0
+#define HAL_UL_MU_RECEPTION	1
 
 enum hal_tx_tlv_status {
 	HAL_MON_TX_FES_SETUP,
@@ -1509,6 +1527,7 @@ struct hal_tx_status_info {
  * @reserved: for future purpose
  * @prot_tlv_status: protection tlv status
  * @ack_rssi: rssi of received ack. Valid only if ack_recvd is set
+ * @ba_user_id: block ack user id. keeps track for ba payload build.
  * @tx_tlv_info: store tx tlv info for recording
  * @packet_info: packet information
  * @rx_status: monitor mode rx status information
@@ -1527,6 +1546,7 @@ struct hal_tx_ppdu_info {
 
 	uint32_t prot_tlv_status;
 	int8_t ack_rssi;
+	int8_t ba_user_id;
 
 #ifdef MONITOR_TLV_RECORDING_ENABLE
 	struct hal_tx_tlv_info tx_tlv_info;
@@ -3125,6 +3145,8 @@ hal_rx_status_get_tlv_info_generic_be(void *rx_tlv_hdr, void *ppduinfo,
 		unsigned long tid = 0;
 		uint16_t seq = 0;
 
+		ppdu_info->rx_user_status[user_id].sw_peer_id =
+				rx_ppdu_end_user->sw_peer_id;
 		ppdu_info->rx_status.ast_index =
 				rx_ppdu_end_user->ast_index;
 
@@ -3438,6 +3460,9 @@ hal_rx_status_get_tlv_info_generic_be(void *rx_tlv_hdr, void *ppduinfo,
 		case TARGET_TYPE_KIWI:
 		case TARGET_TYPE_MANGO:
 		case TARGET_TYPE_PEACH:
+		case TARGET_TYPE_WCN7750:
+		case TARGET_TYPE_QCC2072:
+		case TARGET_TYPE_FIG:
 			ppdu_info->rx_status.is_stbc =
 				HAL_RX_GET(vht_sig_a_info,
 					   VHT_SIG_A_INFO, STBC);
@@ -3452,8 +3477,6 @@ hal_rx_status_get_tlv_info_generic_be(void *rx_tlv_hdr, void *ppduinfo,
 			break;
 		case TARGET_TYPE_QCA6490:
 		case TARGET_TYPE_QCA6750:
-		case TARGET_TYPE_WCN7750:
-		case TARGET_TYPE_QCC2072:
 			ppdu_info->rx_status.nss = 0;
 			break;
 		default:
@@ -3788,6 +3811,10 @@ hal_rx_status_get_tlv_info_generic_be(void *rx_tlv_hdr, void *ppduinfo,
 		ppdu_info->rx_status.he_flags2 |= value;
 		value = HAL_RX_GET(he_sig_a_mu_dl_info,
 				   HE_SIG_A_MU_DL_INFO, COMP_MODE_SIG_B);
+		if (value)
+			ppdu_info->rx_status.reception_type =
+							HAL_RX_TYPE_MU_MIMO;
+
 		value = value << QDF_MON_STATUS_SIG_B_COMPRESSION_FLAG_2_SHIFT;
 		ppdu_info->rx_status.he_flags2 |= value;
 		value = HAL_RX_GET(he_sig_a_mu_dl_info,
@@ -3795,7 +3822,6 @@ hal_rx_status_get_tlv_info_generic_be(void *rx_tlv_hdr, void *ppduinfo,
 		value = value - 1;
 		value = value << QDF_MON_STATUS_NUM_SIG_B_SYMBOLS_SHIFT;
 		ppdu_info->rx_status.he_flags2 |= value;
-		ppdu_info->rx_status.reception_type = HAL_RX_TYPE_MU_MIMO;
 		break;
 	}
 	case WIFIPHYRX_HE_SIG_A_MU_UL_E:

@@ -869,13 +869,6 @@ static int dwc3_otg_start_gadget(struct otg_fsm *fsm, int on)
 		 */
 		dwc3_exynos_gadget_disconnect_proc(dwc);
 
-		if (dwc->ep0state != EP0_SETUP_PHASE ||
-				atomic_read(&dev->power.usage_count) > 1) {
-			pr_info("usb: %s: dwc->ep0state=%d, dep->flags=%d\n",
-				__func__, dwc->ep0state, dwc->eps[0]->flags);
-			usb_ep_set_halt(&(dwc->eps[0]->endpoint));
-		}
-
 		extra_delay = dwc3_check_extra_work(dwc);
 		if (extra_delay)
 			mdelay(100);
@@ -1008,6 +1001,7 @@ dwc3_otg_store_b_sess(struct device *dev,
 		return -EINVAL;
 	}
 
+	pr_info("%s: %d\n", __func__, b_sess_vld);
 	if (is_blocked(get_otg_notify(), NOTIFY_BLOCK_TYPE_CLIENT)) {
 		mutex_unlock(&fsm->lock);
 		return NOTIFY_OK;
@@ -1048,6 +1042,7 @@ dwc3_otg_store_id(struct device *dev,
 	if (!exynos->usb_data_enabled)
 		return NOTIFY_OK;
 
+	pr_info("%s: %d\n", __func__, id);
 	if (is_blocked(get_otg_notify(), NOTIFY_BLOCK_TYPE_HOST))
 		return NOTIFY_OK;
 
@@ -1158,20 +1153,34 @@ static ssize_t usb_data_enabled_store(struct device *dev, struct device_attribut
 	if (kstrtobool(buf, &enabled))
 		return -EINVAL;
 
-#if IS_ENABLED(CONFIG_USB_NOTIFY_LAYER)
-	if (is_blocked(get_otg_notify(), NOTIFY_BLOCK_TYPE_CLIENT))
-		return NOTIFY_OK;
-#endif
-
 	exynos->usb_data_enabled = enabled;
 
-	if ((enabled == 1) && (g_vbus_active == 1))
-	{
-		if (fsm->b_sess_vld != g_vbus_active) {
-			mutex_lock(&fsm->lock);
-			fsm->b_sess_vld = g_vbus_active;
-			mutex_unlock(&fsm->lock);
-			dwc3_otg_run_sm(fsm);
+#if IS_ENABLED(CONFIG_USB_NOTIFY_LAYER)
+	if (!is_blocked(get_otg_notify(), NOTIFY_BLOCK_TYPE_HOST)) {
+		send_otg_notify(get_otg_notify(), NOTIFY_EVENT_DYNAMIC_DISABLE, !enabled);	
+		pr_info("%s Send dynamic_disable event\n", __func__);
+	}
+
+	if (is_blocked(get_otg_notify(), NOTIFY_BLOCK_TYPE_CLIENT) || is_blocked(get_otg_notify(), NOTIFY_BLOCK_TYPE_HOST))
+		return NOTIFY_OK;
+#endif
+	if (enabled) {
+		if (g_vbus_active) {
+			/* Device mode: sync b_sess_vld from vbus_active */
+			if (fsm->b_sess_vld != g_vbus_active) {
+				mutex_lock(&fsm->lock);
+				fsm->b_sess_vld = g_vbus_active;
+				mutex_unlock(&fsm->lock);
+				dwc3_otg_run_sm(fsm);
+			}
+		} else if (exynos->id_active) {
+			/* Host mode: sync fsm->id from id_active */
+			if (fsm->id) {
+				mutex_lock(&fsm->lock);
+				fsm->id = 0;
+				mutex_unlock(&fsm->lock);
+				dwc3_otg_run_sm(fsm);
+			}
 		}
 	}
 

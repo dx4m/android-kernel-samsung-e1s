@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -26,6 +26,38 @@
 #include "wlan_dp_main.h"
 #include "wlan_dp_spm.h"
 
+/* Macros used by STC logmask */
+#define WLAN_DP_STC_LOGMASK_FLOW_STATS BIT(0)
+#define WLAN_DP_STC_LOGMASK_CLASSIFIED_FLOW_STATS BIT(1)
+/* L1 is the lowest verbosity level */
+#define WLAN_DP_STC_LOGMASK_VERBOSE_L1 BIT(2)
+#define WLAN_DP_STC_LOGMASK_VERBOSE_L2 BIT(3)
+#define WLAN_DP_STC_LOGMASK_BURST BIT(4)
+#define WLAN_DP_STC_LOGMASK_TXRX_PKT BIT(5)
+
+#define dp_stc_info(debug_mask, params...)				\
+	do {								\
+		if (unlikely((debug_mask) &				\
+		    WLAN_DP_STC_LOGMASK_VERBOSE_L1))			\
+			__QDF_TRACE_FL(QDF_TRACE_LEVEL_INFO_HIGH,	\
+				       QDF_MODULE_ID_DP, ## params);	\
+	} while (0)
+
+#define dp_stc_debug(debug_mask, params...)				\
+	do {								\
+		if (unlikely((debug_mask) &				\
+		    WLAN_DP_STC_LOGMASK_VERBOSE_L2))			\
+			__QDF_TRACE_FL(QDF_TRACE_LEVEL_INFO_HIGH,	\
+				       QDF_MODULE_ID_DP, ## params);	\
+	} while (0)
+
+#define dp_stc_log(debug_mask, log_level, params...)			\
+	do {								\
+		if (unlikely((debug_mask) & (log_level)))		\
+			__QDF_TRACE_FL(QDF_TRACE_LEVEL_INFO_HIGH,	\
+				       QDF_MODULE_ID_DP, ## params);	\
+	} while (0)
+
 #define DP_STC_UPDATE_MIN_MAX_STATS(__field, __val)			\
 	do {								\
 		if (__field##_min == 0 || __field##_min > __val)	\
@@ -41,6 +73,11 @@
 			__field##_min = __val;				\
 		if (__field##_max < __val)				\
 			__field##_max = __val;				\
+	} while (0)
+
+#define DP_STC_UPDATE_SUM_STATS(__field, __val)			\
+	do {								\
+		__field##_sum += __val;					\
 	} while (0)
 
 #define DP_STC_UPDATE_WIN_MIN_MAX_STATS(__field, __val)			\
@@ -62,6 +99,9 @@
 #define WLAN_DP_STC_TX_FLOW_ID_INTF_ID_SHIFT 6
 #define WLAN_DP_STC_TX_FLOW_ID_INTF_ID_MASK 0x3
 #define WLAN_DP_STC_TX_FLOW_ID_MASK 0x3f
+
+/* This macro is a copy of DP_INVALID_PEER_ID */
+#define DP_STC_INVALID_PEER_ID 0xFFFF
 
 /**
  * struct wlan_dp_stc_peer_ping_info - Active ping information table with
@@ -100,20 +140,62 @@ enum wlan_dp_stc_burst_state {
 	BURST_DETECTION_BURST_START,
 };
 
-#define DP_STC_SAMPLE_FLOWS_MAX 32
-#define DP_STC_SAMPLE_BIDI_FLOW_MAX 16
-#define DP_STC_SAMPLE_RX_FLOW_MAX 8
-#define DP_STC_SAMPLE_TX_FLOW_MAX 8
+/**
+ * enum wlan_dp_stc_evict_code - Flow evicting success code
+ * @DP_EVICT_DENIED: Abort evicting flow
+ * @DP_EVICT_SUCCESS_CODE_1: Evicting flow with success code 1
+ * @DP_EVICT_SUCCESS_CODE_2: Evicting flow with success code 2
+ * @DP_EVICT_SUCCESS_CODE_3: Evicting flow with success code 3
+ */
+enum wlan_dp_stc_evict_code {
+	DP_EVICT_DENIED,
+	DP_EVICT_SUCCESS_CODE_1,
+	DP_EVICT_SUCCESS_CODE_2,
+	DP_EVICT_SUCCESS_CODE_3,
+};
+
+#define DP_STC_SAMPLE_FLOWS_MAX 128
+#define DP_STC_SAMPLE_BIDI_FLOW_MAX 96
+#define DP_STC_SAMPLE_RX_FLOW_MAX 32
+#define DP_STC_SAMPLE_TX_FLOW_MAX 0
 
 #define DP_STC_LONG_WINDOW_MS 30000
 #define DP_STC_TIMER_THRESH_MS 600
+
+#define DP_STC_BURST_STAGE_1_WINDOW_MS 10800
+#define DP_STC_BURST_STAGE_2_WINDOW_MS DP_STC_LONG_WINDOW_MS
+
+/* Burst stat for stage 1 needs to be collected at 10.8s. Each sample state
+ * being 600ms. Collect burst stat at 18th sample (10.8s/0.6s).
+ */
+#define WLAN_DP_SAMPLING_BURST_STAT_STAGE_1_END 18
+/* Burst stat for stage 2 needs to be collected at 30s. Each sample state
+ * being 600ms. Collect burst stat at 50th sample (30s/0.6s).
+ */
+#define WLAN_DP_SAMPLING_BURST_STAT_STAGE_2_END 50
+
+#define DP_STC_IS_CLASSIFIED_KNOWN(classified_state) \
+			((classified_state) == DP_STC_CLASSIFIED_KNOWN)
+
+enum dp_stc_classified_state {
+	DP_STC_CLASSIFIED_INIT,
+	DP_STC_CLASSIFIED_UNKNOWN,
+	DP_STC_CLASSIFIED_KNOWN,
+
+	/*
+	 * Max value of classified state, based on the
+	 * size of the variable holding this state.
+	 */
+	DP_STC_CLASSIFIED_MAX = 255,
+};
 
 /**
  * enum wlan_stc_sampling_state - Sampling state
  * @WLAN_DP_SAMPLING_STATE_INIT: init state
  * @WLAN_DP_SAMPLING_STATE_FLOW_ADDED: flow added for sampling
  * @WLAN_DP_SAMPLING_STATE_SAMPLING_START: sampling started
- * @WLAN_DP_SAMPLING_STATE_SAMPLING_BURST_STATS: sampling burst stats
+ * @WLAN_DP_SAMPLING_STATE_SAMPLING_BURST_STATS_1: Sampling burst stats stage 1
+ * @WLAN_DP_SAMPLING_STATE_SAMPLING_BURST_STATS_2: sampling burst stats stage 2
  * @WLAN_DP_SAMPLING_STATE_SAMPLING_DONE: sampling completed
  * @WLAN_DP_SAMPLING_STATE_SAMPLING_FAIL: sampling failed
  * @WLAN_DP_SAMPLING_STATE_SAMPLES_SENT: samples sent
@@ -123,7 +205,8 @@ enum wlan_stc_sampling_state {
 	WLAN_DP_SAMPLING_STATE_INIT,
 	WLAN_DP_SAMPLING_STATE_FLOW_ADDED,
 	WLAN_DP_SAMPLING_STATE_SAMPLING_START,
-	WLAN_DP_SAMPLING_STATE_SAMPLING_BURST_STATS,
+	WLAN_DP_SAMPLING_STATE_SAMPLING_BURST_STATS_1,
+	WLAN_DP_SAMPLING_STATE_SAMPLING_BURST_STATS_2,
 	WLAN_DP_SAMPLING_STATE_SAMPLING_DONE,
 	WLAN_DP_SAMPLING_STATE_SAMPLING_FAIL,
 	WLAN_DP_SAMPLING_STATE_SAMPLES_SENT,
@@ -134,6 +217,9 @@ enum wlan_stc_sampling_state {
 #define WLAN_DP_SAMPLING_CANDIDATE_VALID BIT(0)
 #define WLAN_DP_SAMPLING_CANDIDATE_TX_FLOW_VALID BIT(1)
 #define WLAN_DP_SAMPLING_CANDIDATE_RX_FLOW_VALID BIT(2)
+#define WLAN_DP_SAMPLING_CANDIDATE_STAGE_1 BIT(3)
+#define WLAN_DP_SAMPLING_CANDIDATE_STAGE_2 BIT(4)
+#define WLAN_DP_SAMPLING_CANDIDATE_STAGE_3 BIT(5)
 
 enum wlan_dp_flow_dir {
 	WLAN_DP_FLOW_DIR_INVALID,
@@ -150,7 +236,6 @@ enum wlan_dp_flow_dir {
  * @rx_flow_id: RX flow ID
  * @tx_flow_metadata: TX flow metadata
  * @rx_flow_metadata: RX flow metadata
- * @flow_tuple: flow tuple
  * @dir: flow direction
  */
 struct wlan_dp_stc_sampling_candidate {
@@ -160,7 +245,6 @@ struct wlan_dp_stc_sampling_candidate {
 	uint16_t rx_flow_id;
 	uint32_t tx_flow_metadata;
 	uint32_t rx_flow_metadata;
-	struct flow_info flow_tuple;
 	enum wlan_dp_flow_dir dir;
 };
 
@@ -168,29 +252,38 @@ struct wlan_dp_stc_sampling_candidate {
 #define WLAN_DP_SAMPLING_FLAGS_TX_FLOW_VALID BIT(0)
 #define WLAN_DP_SAMPLING_FLAGS_RX_FLOW_VALID BIT(1)
 #define WLAN_DP_SAMPLING_FLAGS_TXRX_SAMPLES_READY BIT(2)
-#define WLAN_DP_SAMPLING_FLAGS_BURST_SAMPLES_READY BIT(3)
+#define WLAN_DP_SAMPLING_FLAGS_BURST_SAMPLES_1_READY BIT(3)
+#define WLAN_DP_SAMPLING_FLAGS_BURST_SAMPLES_2_READY BIT(4)
+#define WLAN_DP_SAMPLING_FLAGS_STAGE_1 BIT(5)
+#define WLAN_DP_SAMPLING_FLAGS_STAGE_2 BIT(6)
+#define WLAN_DP_SAMPLING_FLAGS_STAGE_3 BIT(7)
+#define WLAN_DP_SAMPLING_FLAGS_PEER_DEL BIT(8)
 
-#define WLAN_DP_SAMPLING_FLAGS1_TXRX_SAMPLES_SENT BIT(0)
-#define WLAN_DP_SAMPLING_FLAGS1_BURST_SAMPLES_SENT BIT(1)
-#define WLAN_DP_SAMPLING_FLAGS1_FLOW_REPORT_SENT BIT(2)
+#define WLAN_DP_SAMPLING_FLAGS1_FLOW_REPORT_SENT BIT(0)
+#define WLAN_DP_SAMPLING_FLAGS1_TXRX_SAMPLES_SENT BIT(1)
+#define WLAN_DP_SAMPLING_FLAGS1_BURST_SAMPLES_1_SENT BIT(2)
+#define WLAN_DP_SAMPLING_FLAGS1_BURST_SAMPLES_2_SENT BIT(3)
 
 /*
  * struct wlan_dp_stc_sampling_table_entry - Sampling table entry
  * @state: State of sampling for this flow
  * @dir: direction of flow
- * @burst_stats_report_ts: Burst stats reported timestamp
+ * @last_stats_report_ts: Timestamp of last stats reported for this flow
  * @flags: flags set by timer
  * @flags1: flags set by periodic work
+ * @id: index of this sampling table entry in the sampling table
  * @next_sample_idx: next sample index to fill min/max stats in per-packet path
  * @next_win_idx: next window index to fill min/max stats in per-packet path
- * @max_num_sample_attempts: max number of sampling_timer runs to collect
- *			     txrx and burst state
+ * @curr_sample_attempt: Current sample number which is being checked or
+ *                       collected
+ * @traffic_type: traffic type classified
+ * @ul_tid: Uplink TID id for the flow
+ * @peer_id: Peer ID
  * @tx_flow_id: tx flow ID
  * @rx_flow_id: rx flow ID
  * @tx_flow_metadata: tx flow metadata
  * @rx_flow_metadata: rx flow metadata
  * @tuple_hash: Flow tuple hash
- * @flow_tuple: Flow tuple info
  * @tx_stats_ref: tx window stats reference
  * @rx_stats_ref: rx window stats reference
  * @flow_samples: flow samples
@@ -198,20 +291,22 @@ struct wlan_dp_stc_sampling_candidate {
 struct wlan_dp_stc_sampling_table_entry {
 	enum wlan_stc_sampling_state state;
 	enum wlan_dp_flow_dir dir;
-	uint64_t burst_stats_report_ts;
+	uint64_t last_stats_report_ts;
 	uint32_t flags;
 	uint32_t flags1;
+	uint8_t id;
 	uint8_t next_sample_idx;
 	uint8_t next_win_idx;
-	uint8_t max_num_sample_attempts;
+	uint8_t curr_sample_attempt;
 	uint8_t traffic_type;
+	uint8_t ul_tid;
 	uint16_t peer_id;
 	uint16_t tx_flow_id;
 	uint16_t rx_flow_id;
 	uint32_t tx_flow_metadata;
 	uint32_t rx_flow_metadata;
 	uint64_t tuple_hash;
-	struct flow_info flow_tuple;
+	uint64_t sampling_start_ts;
 	struct wlan_dp_stc_txrx_stats tx_stats_ref;
 	struct wlan_dp_stc_txrx_stats rx_stats_ref;
 	struct wlan_dp_stc_flow_samples flow_samples;
@@ -233,16 +328,20 @@ struct wlan_dp_stc_sampling_table {
 	struct wlan_dp_stc_sampling_table_entry entries[DP_STC_SAMPLE_FLOWS_MAX];
 };
 
+#define WLAN_DP_STC_TRANSITION_FLAG_SAMPLE 0
+#define WLAN_DP_STC_TRANSITION_FLAG_WIN 1
+
 /**
  * struct wlan_dp_stc_flow_table_entry - Flow table maintained in per pkt path
  * @prev_pkt_arrival_ts: previous packet arrival time
- * @win_transition_complete: Window transition completion flag.
  * @metadata: flow metadata
  * @burst_state: burst state
  * @burst_start_time: burst start time
  * @burst_start_detect_bytes: current snapshot of total bytes during burst
  *			      start detection phase
  * @cur_burst_bytes: total bytes accumulated in current burst
+ * @transition_flags: transition flags to indicate sample or a window change
+ *		      for flow stats collection
  * @idx: union for storing sample & window index
  * @idx.sample_win_idx: sample and window index
  * @idx.s.win_idx: window index
@@ -254,12 +353,12 @@ struct wlan_dp_stc_sampling_table {
  */
 struct wlan_dp_stc_flow_table_entry {
 	uint64_t prev_pkt_arrival_ts;
-	uint8_t win_transition_complete;
 	uint32_t metadata;
 	enum wlan_dp_stc_burst_state burst_state;
 	uint64_t burst_start_time;
 	uint32_t burst_start_detect_bytes;
 	uint32_t cur_burst_bytes;
+	unsigned long transition_flags;
 	/* Can be atomic.! Decide based on the accuracy during test */
 	union {
 		uint32_t sample_win_idx;
@@ -273,7 +372,7 @@ struct wlan_dp_stc_flow_table_entry {
 	struct wlan_dp_stc_burst_stats burst_stats;
 };
 
-#define DP_STC_FLOW_TABLE_ENTRIES_MAX 384
+#define DP_STC_FLOW_TABLE_ENTRIES_MAX 256
 /**
  * struct wlan_dp_stc_rx_flow_table - RX flow table
  * @entries: RX flow table records
@@ -304,34 +403,48 @@ enum wlan_dp_stc_timer_state {
 	WLAN_DP_STC_TIMER_RUNNING,
 };
 
+#define WLAN_DP_STC_TRAFFIC_BK BIT(0)
+#define WLAN_DP_STC_TRAFFIC_PING BIT(1)
+
 /**
  * struct wlan_dp_stc_peer_traffic_context - peer traffic context
  * @mac_addr: peer mac address
  * @valid: context valid flag
+ * @is_mld: flag to indicate if the peer is MLD peer
  * @vdev_id: vdev_id for the peer
  * @peer_id: peer_id assigned to this peer
  * @last_ping_ts: Last seen ping pkt timestamp
+ * @prev_tx_pkts: Previous cached TX packet count
+ * @prev_rx_pkts: Previous cached RX packet count
+ * @prev_pkt_count: Previous cached total packet count
+ * @prev_tput_check_ts: Timestamp when last background throughput was checked
  * @num_streaming: Number of streaming flows on this peer
  * @num_gaming: Number of gaming flows on this peer
  * @num_voice_call: Number of voice call flows on this peer
  * @num_video_call: Number of video call flows on this peer
- * @active_bk_traffic: Flag to indicate if background traffic is
- *		       active on this peer
- * @active_ping: Flag to indicate if ping is active on this peer
+ * @num_browsing: Number of web browsing flows on this peer
+ * @num_aperiodic_bursts: Number of aperiodic bursty traffic flows on this peer
+ * @non_flow_traffic: BITMAP to indicate active non-TCP/UDP traffic on the peer
  * @send_fw_ind: Flag to mark if traffic_map indication is to be sent to FW
  */
 struct wlan_dp_stc_peer_traffic_context {
 	struct qdf_mac_addr mac_addr;
 	uint8_t valid;
+	uint8_t is_mld;
 	uint8_t vdev_id;
 	uint16_t peer_id;
 	uint64_t last_ping_ts;
+	uint64_t prev_tx_pkts;
+	uint64_t prev_rx_pkts;
+	uint64_t prev_pkt_count;
+	uint64_t prev_tput_check_ts;
 	qdf_atomic_t num_streaming;
 	qdf_atomic_t num_gaming;
 	qdf_atomic_t num_voice_call;
 	qdf_atomic_t num_video_call;
-	qdf_atomic_t active_bk_traffic;
-	qdf_atomic_t active_ping;
+	qdf_atomic_t num_browsing;
+	qdf_atomic_t num_aperiodic_bursts;
+	unsigned long non_flow_traffic;
 	qdf_atomic_t send_fw_ind;
 };
 
@@ -343,12 +456,18 @@ struct wlan_dp_stc_peer_traffic_context {
  * @tx_flow_id: TX flow table index
  * @rx_flow_id: RX flow table index
  * @peer_id: ID of the peer on which the flow is running
+ * @id: index of this classified flow entry in the classified flow table
  * @prev_tx_pkts: Last snapshot for TX pkts count
  * @prev_rx_pkts: Last snapshot for RX pkts count
+ * @flow_tuple: Flow tuple info
  * @flags: flags bitmap
  * @del_flags: delete flags bitmap
  * @traffic_type: Traffic type identified
  * @state: STATE
+ * @inactivity_start_ts: start timestamp when flow was marked inactive
+ * @num_inactive: number of times this flow became inactive
+ * @inactive_time: Total time for which the flow was inactive
+ * @add_ts: timestamp when the flow was added to classified flow table
  */
 struct wlan_dp_stc_classified_flow_entry {
 	uint8_t flow_active;
@@ -356,12 +475,18 @@ struct wlan_dp_stc_classified_flow_entry {
 	uint16_t tx_flow_id;
 	uint16_t rx_flow_id;
 	uint16_t peer_id;
+	uint16_t id;
 	uint32_t prev_tx_pkts;
 	uint32_t prev_rx_pkts;
+	struct flow_info flow_tuple;
 	unsigned long flags;
 	unsigned long del_flags;
 	enum qca_traffic_type traffic_type;
 	qdf_atomic_t state;
+	uint64_t inactivity_start_ts;
+	uint32_t num_inactive;
+	uint64_t inactive_time;
+	uint64_t add_ts;
 };
 
 /**
@@ -386,6 +511,9 @@ struct wlan_dp_stc_classified_flow_table {
  * @periodic_work_state: States of the periodic flow monitor work
  * @flow_sampling_timer: timer to sample all the short-listed flows
  * @sample_timer_state: sampling timer state
+ * @rtpm_control_flow_cnt: Total flows of traffic types affecting RTPM
+ * @rtpm_control: RTPM control enable check
+ * @tcam_client_available: TCAM client available check
  * @peer_tc: per peer active traffic context
  * @peer_ping_info: Ping tracking per peer
  * @sampling_flow_table: Sampling flow table
@@ -402,8 +530,11 @@ struct wlan_dp_stc {
 	uint32_t flow_monitor_interval;
 	uint32_t logmask;
 	enum wlan_dp_stc_periodic_work_state periodic_work_state;
-	qdf_timer_t flow_sampling_timer;
+	qdf_hrtimer_data_t flow_sampling_timer;
 	enum wlan_dp_stc_timer_state sample_timer_state;
+	uint16_t rtpm_control_flow_cnt;
+	bool rtpm_control;
+	bool tcam_client_available;
 	struct wlan_dp_stc_peer_traffic_context peer_tc[DP_STC_MAX_PEERS];
 	struct wlan_dp_stc_sampling_table *sampling_flow_table;
 	struct wlan_dp_stc_rx_flow_table *rx_flow_table;
@@ -415,6 +546,65 @@ struct wlan_dp_stc {
 /* Function Declaration - START */
 
 #ifdef WLAN_DP_FEATURE_STC
+#define BUF_LEN_MAX 256
+static inline bool is_flow_tuple_ipv4(struct flow_info *flow_tuple)
+{
+	if (qdf_likely((flow_tuple->flags | DP_FLOW_TUPLE_FLAGS_IPV4)))
+		return true;
+
+	return false;
+}
+
+static inline bool is_flow_tuple_ipv6(struct flow_info *flow_tuple)
+{
+	if (qdf_likely((flow_tuple->flags | DP_FLOW_TUPLE_FLAGS_IPV6)))
+		return true;
+
+	return false;
+}
+
+/**
+ * dp_print_tuple_to_str() - Print flow tuple to a string
+ * @flow_tuple: Flow tuple
+ * @buf: Buffer to which the tuple is to be printed
+ * @buf_len: buffer length
+ *
+ * Return: buffer where flow tuple is printed as string
+ */
+static inline uint8_t *dp_print_tuple_to_str(struct flow_info *flow_tuple,
+					     uint8_t *buf, uint16_t buf_len)
+{
+	uint16_t len = 0;
+
+	if (is_flow_tuple_ipv4(flow_tuple)) {
+		len += scnprintf(buf + len, buf_len - len,
+				 "0x%x", flow_tuple->src_ip.ipv4_addr);
+		len += scnprintf(buf + len, buf_len - len,
+				 " 0x%x", flow_tuple->dst_ip.ipv4_addr);
+	} else if (is_flow_tuple_ipv6(flow_tuple)) {
+		len += scnprintf(buf + len, buf_len - len,
+				 " 0x%x-0x%x-0x%x-0x%x",
+				 flow_tuple->src_ip.ipv6_addr[0],
+				 flow_tuple->src_ip.ipv6_addr[1],
+				 flow_tuple->src_ip.ipv6_addr[2],
+				 flow_tuple->src_ip.ipv6_addr[3]);
+		len += scnprintf(buf + len, buf_len - len,
+				 " 0x%x-0x%x-0x%x-0x%x",
+				 flow_tuple->dst_ip.ipv6_addr[0],
+				 flow_tuple->dst_ip.ipv6_addr[1],
+				 flow_tuple->dst_ip.ipv6_addr[2],
+				 flow_tuple->dst_ip.ipv6_addr[3]);
+	}
+
+	len += scnprintf(buf + len, buf_len - len,
+			 " %u", flow_tuple->src_port);
+	len += scnprintf(buf + len, buf_len - len,
+			 " %u", flow_tuple->dst_port);
+	len += scnprintf(buf + len, buf_len - len, " %u", flow_tuple->proto);
+
+	return buf;
+}
+
 /**
  * dp_stc_get_timestamp() - Get current timestamp to be used in STC
  *			    critical per packet path and its related calculation
@@ -480,60 +670,6 @@ wlan_dp_stc_populate_flow_tuple(struct flow_info *flow_tuple,
 	flow_tuple->flags = 0;
 }
 
-static inline void
-wlan_dp_stc_inc_traffic_type(struct wlan_dp_stc_peer_traffic_context *peer_tc,
-			     enum qca_traffic_type traffic_type)
-{
-	uint32_t val = 0;
-
-	switch (traffic_type) {
-	case QCA_TRAFFIC_TYPE_STREAMING:
-		val = qdf_atomic_inc_return(&peer_tc->num_streaming);
-		break;
-	case QCA_TRAFFIC_TYPE_GAMING:
-		val = qdf_atomic_inc_return(&peer_tc->num_gaming);
-		break;
-	case QCA_TRAFFIC_TYPE_VOICE_CALL:
-		val = qdf_atomic_inc_return(&peer_tc->num_voice_call);
-		break;
-	case QCA_TRAFFIC_TYPE_VIDEO_CALL:
-		val = qdf_atomic_inc_return(&peer_tc->num_video_call);
-		break;
-	default:
-		break;
-	}
-
-	if (val == 1)
-		qdf_atomic_set(&peer_tc->send_fw_ind, 1);
-}
-
-static inline void
-wlan_dp_stc_dec_traffic_type(struct wlan_dp_stc_peer_traffic_context *peer_tc,
-			     enum qca_traffic_type traffic_type)
-{
-	uint32_t val = 0;
-
-	switch (traffic_type) {
-	case QCA_TRAFFIC_TYPE_STREAMING:
-		val = qdf_atomic_dec_and_test(&peer_tc->num_streaming);
-		break;
-	case QCA_TRAFFIC_TYPE_GAMING:
-		val = qdf_atomic_dec_and_test(&peer_tc->num_gaming);
-		break;
-	case QCA_TRAFFIC_TYPE_VOICE_CALL:
-		val = qdf_atomic_dec_and_test(&peer_tc->num_voice_call);
-		break;
-	case QCA_TRAFFIC_TYPE_VIDEO_CALL:
-		val = qdf_atomic_dec_and_test(&peer_tc->num_video_call);
-		break;
-	default:
-		break;
-	}
-
-	if (val)
-		qdf_atomic_set(&peer_tc->send_fw_ind, 1);
-}
-
 enum wlan_dp_stc_classfied_flow_state {
 	WLAN_DP_STC_CLASSIFIED_FLOW_STATE_INIT,
 	WLAN_DP_STC_CLASSIFIED_FLOW_STATE_ADDING,
@@ -542,27 +678,41 @@ enum wlan_dp_stc_classfied_flow_state {
 
 #define WLAN_DP_CLASSIFIED_FLAGS_TX_FLOW_VALID 0
 #define WLAN_DP_CLASSIFIED_FLAGS_RX_FLOW_VALID 1
+#define WLAN_DP_CLASSIFIED_FLAGS_RT_FLOW_BIT 2
 
 #define WLAN_DP_CLASSIFIED_DEL_FLAGS_TX_DEL 0
 #define WLAN_DP_CLASSIFIED_DEL_FLAGS_RX_DEL 1
+#define WLAN_DP_CLASSIFIED_DEL_FLAGS_PEER 2
 
 static inline void
 wlan_dp_stc_tx_flow_retire_ind(struct wlan_dp_psoc_context *dp_ctx,
 			       uint8_t classified,
-			       uint8_t c_flow_id)
+			       uint8_t c_flow_id,
+			       uint8_t flow_evict_success_code)
 {
 	struct wlan_dp_stc *dp_stc = dp_ctx->dp_stc;
 	struct wlan_dp_stc_classified_flow_table *c_table;
 	struct wlan_dp_stc_classified_flow_entry *c_entry;
+	struct flow_info *flow_tuple;
+	uint8_t buf[BUF_LEN_MAX];
 
 	if (!dp_stc)
 		return;
 
-	if (!classified)
-		return;
-
 	c_table = dp_stc->classified_flow_table;
 	c_entry = &c_table->entries[c_flow_id];
+	flow_tuple = &c_entry->flow_tuple;
+	dp_stc_debug(dp_stc->logmask,
+		     "STC: c_state: [%u], c_flags: [%lu], classified: [%u] Remove TX flow [%u] reason:[%u], tuple: %s",
+		     qdf_atomic_read(&c_entry->state),
+		     c_entry->flags, classified, c_flow_id,
+		     flow_evict_success_code,
+		     dp_print_tuple_to_str(flow_tuple, buf,
+					   BUF_LEN_MAX));
+
+	if (!DP_STC_IS_CLASSIFIED_KNOWN(classified))
+		return;
+
 	if (qdf_atomic_read(&c_entry->state) ==
 					WLAN_DP_STC_CLASSIFIED_FLOW_STATE_INIT)
 		return;
@@ -576,20 +726,32 @@ wlan_dp_stc_tx_flow_retire_ind(struct wlan_dp_psoc_context *dp_ctx,
 static inline void
 wlan_dp_stc_rx_flow_retire_ind(struct wlan_dp_psoc_context *dp_ctx,
 			       uint8_t classified,
-			       uint8_t c_flow_id)
+			       uint8_t c_flow_id,
+			       uint8_t flow_evict_success_code)
 {
 	struct wlan_dp_stc *dp_stc = dp_ctx->dp_stc;
 	struct wlan_dp_stc_classified_flow_table *c_table;
 	struct wlan_dp_stc_classified_flow_entry *c_entry;
+	struct flow_info *flow_tuple;
+	uint8_t buf[BUF_LEN_MAX];
 
 	if (!dp_stc)
 		return;
 
-	if (!classified)
-		return;
-
 	c_table = dp_stc->classified_flow_table;
 	c_entry = &c_table->entries[c_flow_id];
+	flow_tuple = &c_entry->flow_tuple;
+	dp_stc_debug(dp_stc->logmask,
+		     "STC: c_state: [%u], c_flags: [%lu], classified: [%u] Remove RX flow [%u] reason:[%u], tuple: %s",
+		     qdf_atomic_read(&c_entry->state),
+		     c_entry->flags, classified, c_flow_id,
+		     flow_evict_success_code,
+		     dp_print_tuple_to_str(flow_tuple, buf,
+					   BUF_LEN_MAX));
+
+	if (!DP_STC_IS_CLASSIFIED_KNOWN(classified))
+		return;
+
 	if (qdf_atomic_read(&c_entry->state) ==
 					WLAN_DP_STC_CLASSIFIED_FLOW_STATE_INIT)
 		return;
@@ -618,7 +780,7 @@ wlan_dp_stc_mark_ping_ts(struct wlan_dp_psoc_context *dp_ctx,
 	if (!dp_stc)
 		return;
 
-	if (peer_id == 0xFFFF)
+	if (peer_id == DP_STC_INVALID_PEER_ID)
 		return;
 
 	peer_tc = &dp_stc->peer_tc[peer_id];
@@ -629,25 +791,118 @@ wlan_dp_stc_mark_ping_ts(struct wlan_dp_psoc_context *dp_ctx,
 		send_fw_indication = true;
 
 	peer_tc->last_ping_ts = dp_stc_get_timestamp();
-	qdf_atomic_set(&peer_tc->active_ping, 1);
+	qdf_atomic_set_bit(WLAN_DP_STC_TRAFFIC_PING,
+			   &peer_tc->non_flow_traffic);
 
 	if (send_fw_indication)
 		qdf_atomic_set(&peer_tc->send_fw_ind, 1);
 }
 
+static inline bool
+dp_stc_is_remove_flow_allowed(uint8_t classified, uint8_t selected_to_sample,
+			      uint64_t inactivity_timeout, uint64_t active_ts,
+			      uint64_t cur_ts)
+{
+	/* Caller has to make sure cur_ts > active_ts */
+	if ((DP_STC_IS_CLASSIFIED_KNOWN(classified) || selected_to_sample) &&
+	    inactivity_timeout && (cur_ts - active_ts < inactivity_timeout))
+		return false;
+
+	return true;
+}
+
 /**
- * wlan_dp_indicate_rx_flow_add() - Indication to STC when rx flow is added
+ * wlan_dp_get_tx_flow_hdl() - Retrieve TX flow handle from flow ID
+ * @dp_ctx: Pointer to the DP (Data Path) context structure
+ * @flow_id: Flow ID used to index into the flow records
+ *
+ * This API is only call if the tx_flow_id is valid. STC takes care
+ * of checking gl_flow_recs when trying to find the tx flow.
+ *
+ * Return: Pointer to the corresponding struct wlan_dp_spm_flow_info
+ */
+static inline struct wlan_dp_spm_flow_info *
+wlan_dp_get_tx_flow_hdl(struct wlan_dp_psoc_context *dp_ctx, uint8_t flow_id)
+{
+	return &dp_ctx->gl_flow_recs[flow_id];
+}
+
+static inline uint8_t *
+dp_print_tx_flow_info_to_str(uint32_t flow_id, enum wlan_dp_flow_dir dir,
+			     uint8_t *buf, uint16_t buf_len)
+{
+	struct wlan_dp_psoc_context *dp_ctx = dp_get_context();
+	struct wlan_dp_spm_flow_info *tx_flow;
+	uint16_t len = 0;
+
+	tx_flow = wlan_dp_get_tx_flow_hdl(dp_ctx, flow_id);
+	len += scnprintf(buf + len, buf_len - len, "%u %u %llu",
+			 tx_flow->selected_to_sample,
+			 tx_flow->classified, tx_flow->flow_add_ts);
+
+	return buf;
+}
+
+static inline uint8_t *
+dp_print_rx_flow_info_to_str(uint32_t flow_id, enum wlan_dp_flow_dir dir,
+			     uint8_t *buf, uint16_t buf_len)
+{
+	struct wlan_dp_psoc_context *dp_ctx = dp_get_context();
+	struct dp_fisa_rx_sw_ft *rx_flow;
+	uint16_t len = 0;
+
+	rx_flow = wlan_dp_get_rx_flow_hdl(dp_ctx, flow_id);
+	len += scnprintf(buf + len, buf_len - len, "%u %u %llu",
+			 rx_flow->selected_to_sample,
+			 rx_flow->classified, rx_flow->flow_init_ts);
+
+	return buf;
+}
+
+/**
+ * wlan_dp_indicate_flow_add() - Indication to STC when flow is added
  * @dp_ctx: Global DP psoc context
+ * @dir: direction of flow (RX/TX)
+ * @flow_tuple: Tuple of the flow which got added
+ * @flow_id: Flow id of flow
  *
  * Return: None
  */
 static inline void
-wlan_dp_indicate_rx_flow_add(struct wlan_dp_psoc_context *dp_ctx)
+wlan_dp_indicate_flow_add(struct wlan_dp_psoc_context *dp_ctx,
+			  enum wlan_dp_flow_dir dir,
+			  struct flow_info *flow_tuple, uint32_t flow_id)
 {
 	struct wlan_dp_stc *dp_stc = dp_ctx->dp_stc;
+	uint8_t buf[BUF_LEN_MAX];
+	uint8_t flow_info_buf[BUF_LEN_MAX];
+
+	if (!dp_stc)
+		return;
+
+	switch (dir) {
+	case WLAN_DP_FLOW_DIR_TX:
+		dp_stc_debug(dp_stc->logmask, "STC: Add TX flow [%u] %s [%s]",
+			     flow_id, dp_print_tuple_to_str(flow_tuple, buf,
+							    BUF_LEN_MAX),
+			     dp_print_tx_flow_info_to_str(flow_id, dir,
+							  flow_info_buf,
+							  BUF_LEN_MAX));
+		break;
+	case WLAN_DP_FLOW_DIR_RX:
+		dp_stc_debug(dp_stc->logmask, "STC: Add RX flow [%u] %s [%s]",
+			     flow_id, dp_print_tuple_to_str(flow_tuple, buf,
+							    BUF_LEN_MAX),
+			     dp_print_rx_flow_info_to_str(flow_id, dir,
+							  flow_info_buf,
+							  BUF_LEN_MAX));
+		break;
+	default:
+		break;
+	}
 
 	/* RCU or atomic variable?? */
-	if (dp_stc && dp_stc->periodic_work_state < WLAN_DP_STC_WORK_STARTED) {
+	if (dp_stc->periodic_work_state < WLAN_DP_STC_WORK_STARTED) {
 		qdf_periodic_work_start(&dp_stc->flow_monitor_work,
 					dp_stc->flow_monitor_interval);
 		dp_stc->periodic_work_state = WLAN_DP_STC_WORK_STARTED;
@@ -672,6 +927,21 @@ wlan_dp_stc_track_flow_features(struct wlan_dp_stc *dp_stc, qdf_nbuf_t nbuf,
 				uint8_t vdev_id, uint16_t peer_id,
 				uint16_t pkt_len, uint32_t metadata);
 
+static inline
+bool wlan_dp_stc_rx_nbuf_is_tcp_ack(qdf_nbuf_t nbuf)
+{
+	bool is_pure_ack;
+
+	if (QDF_NBUF_CB_RX_TCP_PROTO(nbuf))
+		return false;
+
+	qdf_nbuf_push_head(nbuf, QDF_ETH_HDR_LEN);
+	is_pure_ack = qdf_nbuf_is_ipv4_v6_pure_tcp_ack(nbuf);
+	qdf_nbuf_pull_head(nbuf, QDF_ETH_HDR_LEN);
+
+	return is_pure_ack;
+}
+
 static inline QDF_STATUS
 wlan_dp_stc_check_n_track_rx_flow_features(struct wlan_dp_psoc_context *dp_ctx,
 					   qdf_nbuf_t nbuf)
@@ -688,7 +958,8 @@ wlan_dp_stc_check_n_track_rx_flow_features(struct wlan_dp_psoc_context *dp_ctx,
 		return QDF_STATUS_SUCCESS;
 
 	/* Do not update flow feature stats for TCP pure acks */
-	if (qdf_unlikely(QDF_NBUF_CB_RX_TCP_PURE_ACK(nbuf)))
+	if (qdf_unlikely(QDF_NBUF_CB_RX_TCP_PURE_ACK(nbuf) ||
+			 wlan_dp_stc_rx_nbuf_is_tcp_ack(nbuf)))
 		return QDF_STATUS_SUCCESS;
 
 	dp_stc = dp_ctx->dp_stc;
@@ -792,6 +1063,19 @@ static inline bool wlan_dp_cfg_is_stc_enabled(struct wlan_dp_psoc_cfg *dp_cfg)
 }
 
 /**
+ * wlan_dp_cfg_is_stc_rtpm_control_enabled() - Helper function to check if STC
+ *                                             is enabled
+ * @dp_cfg: SoC CFG config
+ *
+ * Return: true if STC is enabled, false if STC is disabled.
+ */
+static inline bool
+wlan_dp_cfg_is_stc_rtpm_control_enabled(struct wlan_dp_psoc_cfg *dp_cfg)
+{
+	return dp_cfg->stc_rtpm_control;
+}
+
+/**
  * wlan_dp_stc_get_logmask() - Get STC log mask
  * @dp_ctx: DP global psoc context
  *
@@ -808,6 +1092,39 @@ uint32_t wlan_dp_stc_get_logmask(struct wlan_dp_psoc_context *dp_ctx);
  */
 void wlan_dp_stc_update_logmask(struct wlan_dp_psoc_context *dp_ctx,
 				uint32_t mask);
+
+/**
+ * wlan_dp_stc_dump_periodic_stats() - Function to print STC periodic stats
+ * @dp_ctx: Datapath component context
+ *
+ * Return: None
+ */
+void wlan_dp_stc_dump_periodic_stats(struct wlan_dp_psoc_context *dp_ctx);
+
+/**
+ * wlan_dp_stc_print_sampling_table() - Dump the sampling table
+ * @dp_ctx: Datapath component context
+ *
+ * Return: None
+ */
+void wlan_dp_stc_print_sampling_table(struct wlan_dp_psoc_context *dp_ctx);
+
+/**
+ * wlan_dp_stc_print_classified_table() - Dump the classified table
+ * @dp_ctx: Datapath component context
+ *
+ * Return: None
+ */
+void wlan_dp_stc_print_classified_table(struct wlan_dp_psoc_context *dp_ctx);
+
+/**
+ * wlan_dp_stc_print_active_traffic_map() - Dump the active traffic map
+ *					    for all the valid peers
+ * @dp_ctx: Datapath component context
+ *
+ * Return: None
+ */
+void wlan_dp_stc_print_active_traffic_map(struct wlan_dp_psoc_context *dp_ctx);
 
 /**
  * wlan_dp_stc_attach() - STC attach
@@ -831,22 +1148,34 @@ wlan_dp_stc_populate_flow_tuple(struct flow_info *flow_tuple,
 {
 }
 
+static inline bool
+dp_stc_is_remove_flow_allowed(uint8_t classified, uint8_t selected_to_sample,
+			      uint64_t inactivity_timeout, uint64_t active_ts,
+			      uint64_t cur_ts)
+{
+	return true;
+}
+
 static inline void
-wlan_dp_indicate_rx_flow_add(struct wlan_dp_psoc_context *dp_ctx)
+wlan_dp_indicate_flow_add(struct wlan_dp_psoc_context *dp_ctx,
+			  enum wlan_dp_flow_dir dir,
+			  struct flow_info *flow_tuple, uint32_t flow_id)
 {
 }
 
 static inline void
 wlan_dp_stc_tx_flow_retire_ind(struct wlan_dp_psoc_context *dp_ctx,
 			       uint8_t classified,
-			       uint8_t c_flow_id)
+			       uint8_t c_flow_id,
+			       uint8_t flow_evict_success_code)
 {
 }
 
 static inline void
 wlan_dp_stc_rx_flow_retire_ind(struct wlan_dp_psoc_context *dp_ctx,
 			       uint8_t classified,
-			       uint8_t c_flow_id)
+			       uint8_t c_flow_id,
+			       uint8_t flow_evict_success_code)
 {
 }
 
@@ -892,6 +1221,26 @@ uint32_t wlan_dp_stc_get_logmask(struct wlan_dp_psoc_context *dp_ctx)
 static inline
 void wlan_dp_stc_update_logmask(struct wlan_dp_psoc_context *dp_ctx,
 				uint32_t mask)
+{
+}
+
+static inline void
+wlan_dp_stc_dump_periodic_stats(struct wlan_dp_psoc_context *dp_ctx)
+{
+}
+
+static inline void
+wlan_dp_stc_print_sampling_table(struct wlan_dp_psoc_context *dp_ctx)
+{
+}
+
+static inline void
+wlan_dp_stc_print_classified_table(struct wlan_dp_psoc_context *dp_ctx)
+{
+}
+
+static inline void
+wlan_dp_stc_print_active_traffic_map(struct wlan_dp_psoc_context *dp_ctx)
 {
 }
 

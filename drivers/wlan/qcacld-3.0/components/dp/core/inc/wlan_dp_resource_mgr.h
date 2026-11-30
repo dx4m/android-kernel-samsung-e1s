@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2024-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  * SPDX-License-Identifier: ISC
  */
 
@@ -57,12 +57,6 @@ struct wlan_dp_resource_map {
 	uint16_t num_rx_buffers;
 };
 
-/*DP resource MAP used in resource level selection*/
-static struct wlan_dp_resource_map dp_resource_map[] = {
-	{RESOURCE_LVL_1, RESOURCE_LVL_1_TPUT_MBPS, RESOURCE_LVL_1_RX_BUFFERS},
-	{RESOURCE_LVL_2, RESOURCE_LVL_2_TPUT_MBPS, RESOURCE_LVL_2_RX_BUFFERS},
-};
-
 /**
  * struct wlan_dp_resource_ml_vote_info - DP Resource ML vote
  * common info
@@ -91,6 +85,7 @@ struct wlan_dp_resource_ml_vote_info {
  * @tput1: Max throughput on MAC-1
  * @vdev_id: Vdev id
  * @mac_id: HW MAC id
+ * @nan_vote: current vote node is for nan
  */
 struct wlan_dp_resource_vote_node {
 	struct wlan_dp_peer_priv_context *priv_ctx;
@@ -108,6 +103,7 @@ struct wlan_dp_resource_vote_node {
 	uint64_t tput1;
 	uint32_t vdev_id;
 	uint32_t mac_id;
+	bool nan_vote;
 };
 
 /**
@@ -124,6 +120,7 @@ struct wlan_dp_resource_vote_node {
  * @timer: Resource manager timer handle
  * @max_phymode_nodes: max phymodes selected across system
  * @rsrc_mgr_lock: lock to protect operations from parallel contexts
+ * @refill_thread_deinit: Flag to notify refill thread status
  */
 struct wlan_dp_resource_mgr_ctx {
 	struct wlan_dp_psoc_context *dp_ctx;
@@ -138,6 +135,7 @@ struct wlan_dp_resource_mgr_ctx {
 	qdf_timer_t timer;
 	struct wlan_dp_resource_vote_node *max_phymode_nodes[MAX_MAC_RESOURCES];
 	qdf_spinlock_t rsrc_mgr_lock;
+	bool refill_thread_deinit;
 };
 
 #ifdef WLAN_DP_DYNAMIC_RESOURCE_MGMT
@@ -354,6 +352,14 @@ void
 wlan_dp_resource_mgr_notify_vdev_deletion(
 				struct wlan_dp_resource_mgr_ctx *rsrc_ctx,
 				struct wlan_objmgr_vdev *vdev);
+
+/**
+ * wlan_dp_resource_mgr_notify_refill_thread_deinit: notify refill thread deinit
+ *
+ * Return: None
+ */
+void
+wlan_dp_resource_mgr_notify_refill_thread_deinit(void);
 #else
 
 static inline
@@ -399,6 +405,11 @@ static inline void
 wlan_dp_resource_mgr_notify_vdev_deletion(
 				struct wlan_dp_resource_mgr_ctx *rsrc_ctx,
 				struct wlan_objmgr_vdev *vdev)
+{
+}
+
+static inline void
+wlan_dp_resource_mgr_notify_refill_thread_deinit(void)
 {
 }
 #endif /*WLAN_DP_DYNAMIC_RESOURCE_MGMT*/

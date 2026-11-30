@@ -21,6 +21,10 @@
 #include <pcie_scsc/scsc_log_collector.h>
 #endif
 
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+#include "slsi_wondertap.h"
+#endif
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
 MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
 #endif
@@ -472,6 +476,9 @@ static  bool wlan_stop_on_failure_v2(struct scsc_service_client *client, struct 
 		SLSI_INFO_NODEV("Wi-Fi service driver not started\n");
 	}
 
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+	slsi_wondertap_unregister(sdev);
+#endif
 	mutex_unlock(&slsi_start_mutex);
 	SLSI_INFO_NODEV("Done!\n");
 	return true;
@@ -515,6 +522,9 @@ void slsi_wlan_service_probe(struct scsc_mx_module_client *module_client, struct
 #endif
 	char    log_to_sys_error_buffer[128] = { 0 };
 	int level;
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+	int ret;
+#endif
 
 	SLSI_UNUSED_PARAMETER(module_client);
 
@@ -544,6 +554,11 @@ void slsi_wlan_service_probe(struct scsc_mx_module_client *module_client, struct
 		recovery_in_progress = 0;
 		sdev->fail_reported = false;
 		sdev->recovery_status = 0;
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+		ret = slsi_wondertap_register(sdev);
+		if (ret)
+			SLSI_WARN_NODEV("Wondertap provider re-registration failed (%d)\n", ret);
+#endif
 		mutex_unlock(&slsi_start_mutex);
 		blocking_notifier_call_chain(&slsi_wlan_notifier, SCSC_WIFI_CHIP_READY, sdev);
 		mutex_lock(&slsi_start_mutex);
@@ -575,7 +590,11 @@ void slsi_wlan_service_probe(struct scsc_mx_module_client *module_client, struct
 		}
 
 		cm_ctx.sdev = sdev; /* TODO: For now. */
-
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+		ret = slsi_wondertap_register(sdev);
+		if (ret)
+			SLSI_WARN_NODEV("Wondertap provider registration failed (%d)\n", ret);
+#endif
 		atomic_set(&sdev->cm_if.cm_if_state, SCSC_WIFI_CM_IF_STATE_PROBING);
 		get_device(dev);
 
@@ -738,7 +757,9 @@ static void slsi_wlan_service_remove(struct scsc_mx_module_client *module_client
 			SLSI_INFO_NODEV("state-event error %d\n", state);
 			return;
 		}
-
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+		slsi_wondertap_unregister(sdev);
+#endif
 		service_clean_up_locked(sdev);
 		mutex_unlock(&slsi_start_mutex);
 	}

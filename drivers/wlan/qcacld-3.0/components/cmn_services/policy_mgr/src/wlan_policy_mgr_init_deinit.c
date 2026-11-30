@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -192,20 +192,21 @@ static void pm_deinit_trace_set_link_mem(void)
 static void pm_emlsr_opportunistic_timer_handler(void *ctx)
 {
 	struct wlan_objmgr_psoc *psoc = (struct wlan_objmgr_psoc *)ctx;
-	uint8_t vdev_id = WLAN_INVALID_VDEV_ID;
+	uint8_t vdev_id[MAX_NUMBER_OF_CONC_CONNECTIONS];
+	uint32_t sta_cnt;
 
 	if (!psoc) {
 		policy_mgr_err("Invalid Context");
 		return;
 	}
-	policy_mgr_get_mode_specific_conn_info(psoc, NULL, &vdev_id,
-					       PM_STA_MODE);
-	if (vdev_id == WLAN_INVALID_VDEV_ID) {
+	sta_cnt = policy_mgr_get_mode_specific_conn_info(psoc, NULL, vdev_id,
+							 PM_STA_MODE);
+	if (!sta_cnt) {
 		policymgr_nofl_debug("emlsr timeout, no sta active");
 		return;
 	}
 
-	ml_nlink_conn_change_notify(psoc, vdev_id,
+	ml_nlink_conn_change_notify(psoc, vdev_id[0],
 				    ml_nlink_emlsr_timeout_evt,
 				    NULL);
 }
@@ -600,6 +601,19 @@ static void policy_mgr_init_non_dbs_pcl(struct wlan_objmgr_psoc *psoc)
 		&second_connection_pcl_nodbs_no_interband_mcc_table;
 		third_connection_pcl_non_dbs_table =
 		&third_connection_pcl_nodbs_no_interband_mcc_table;
+	} else if (!wmi_service_enabled(wmi_handle,
+		   wmi_service_no_interband_mcc_support) &&
+		   !wmi_service_enabled(wmi_handle,
+				wmi_service_dual_band_simultaneous_support)) {
+		/*
+		 * Allow MCC case when f/w indicates interband_mcc_support
+		 * for non dbs card
+		 */
+		second_connection_pcl_non_dbs_table =
+		&second_connection_pcl_nodbs_interband_mcc_table;
+
+		third_connection_pcl_non_dbs_table =
+		&third_connection_pcl_nodbs_table;
 	} else {
 		second_connection_pcl_non_dbs_table =
 		&second_connection_pcl_nodbs_table;
@@ -774,12 +788,6 @@ QDF_STATUS policy_mgr_psoc_enable(struct wlan_objmgr_psoc *psoc)
 	policy_mgr_get_mcc_adaptive_sch(psoc, &enable_mcc_adaptive_sch);
 	policy_mgr_set_dynamic_mcc_adaptive_sch(psoc, enable_mcc_adaptive_sch);
 	pm_ctx->hw_mode_change_in_progress = POLICY_MGR_HW_MODE_NOT_IN_PROGRESS;
-	/* reset sap mandatory channels */
-	status = policy_mgr_reset_sap_mandatory_channels(psoc);
-	if (QDF_IS_STATUS_ERROR(status)) {
-		policy_mgr_err("failed to reset mandatory channels");
-		return status;
-	}
 
 	/* init PCL table & function pointers based on HW capability */
 	if (policy_mgr_is_hw_dbs_2x2_capable(psoc) ||
@@ -874,6 +882,7 @@ QDF_STATUS policy_mgr_psoc_enable(struct wlan_objmgr_psoc *psoc)
 			 policy_mgr_is_2x2_2G_1x1_5G_dbs_capable(psoc));
 	policy_mgr_init_5g_low_high_cut_freq(psoc);
 	policy_mgr_init_rd_type(psoc);
+	policy_mgr_update_dfs_master_dynamic_enabled(psoc, true, NULL);
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -927,14 +936,6 @@ QDF_STATUS policy_mgr_psoc_disable(struct wlan_objmgr_psoc *psoc)
 	if (!QDF_IS_STATUS_SUCCESS(qdf_mc_timer_destroy(
 			&pm_ctx->dbs_opportunistic_timer))) {
 		policy_mgr_err("Cannot deallocate dbs opportunistic timer");
-		status = QDF_STATUS_E_FAILURE;
-		QDF_ASSERT(0);
-	}
-
-	/* reset sap mandatory channels */
-	if (QDF_IS_STATUS_ERROR(
-		policy_mgr_reset_sap_mandatory_channels(psoc))) {
-		policy_mgr_err("failed to reset sap mandatory channels");
 		status = QDF_STATUS_E_FAILURE;
 		QDF_ASSERT(0);
 	}

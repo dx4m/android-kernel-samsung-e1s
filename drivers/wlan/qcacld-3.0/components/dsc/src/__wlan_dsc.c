@@ -26,6 +26,10 @@
 #include "__wlan_dsc.h"
 #include "cds_api.h"
 
+#if IS_MODULE(CONFIG_HDM)
+#include <linux/hdm.h>
+#endif
+
 #ifdef WLAN_DSC_DEBUG
 static void __dsc_dbg_op_timeout(void *opaque_op)
 {
@@ -185,6 +189,11 @@ static void __dsc_dbg_trans_timeout(void *opaque_trans)
 	if (cds_is_fw_down() &&
 	    !qdf_str_eq(trans->active_desc, "hdd_soc_recovery_shutdown"))
 		dsc_err("fw is down avoid panic");
+#if IS_MODULE(CONFIG_HDM)
+	else if(hdm_is_applied(HDM_WIFI)) {
+		dsc_err("avoid panic when HDM Blocked WiFi");
+	}
+#endif
 	else
 		QDF_DEBUG_PANIC("Transition '%s' exceeded %ums",
 				trans->active_desc, DSC_TRANS_TIMEOUT_MS);

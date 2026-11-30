@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -58,6 +58,7 @@
 #include <cfg_ucfg_api.h>
 #include <wlan_twt_ucfg_ext_api.h>
 #include "wlan_hdd_stats.h"
+#include "wlan_hdd_son.h"
 
 /* Preprocessor definitions and constants */
 #undef QCA_HDD_SAP_DUMP_SK_BUFF
@@ -336,6 +337,8 @@ hdd_reset_sta_info_during_reattach(struct hdd_station_info *sta_info)
 	sta_info->disassoc_ts = 0;
 	sta_info->tx_rate = 0;
 	sta_info->rx_rate = 0;
+	sta_info->tx_retries_ratio = 0;
+	sta_info->tx_failed_retrylimit = 0;
 	sta_info->ampdu = 0;
 	sta_info->sgi_enable = 0;
 	sta_info->tx_stbc = 0;
@@ -501,6 +504,8 @@ QDF_STATUS hdd_softap_deregister_sta(struct hdd_adapter *adapter,
 	if (ucfg_ipa_is_enabled()) {
 		if (ucfg_ipa_wlan_evt(hdd_ctx->pdev, adapter->dev,
 				      adapter->device_mode,
+				      sta->link_info ?
+				      sta->link_info->vdev_id :
 				      adapter->deflink->vdev_id,
 				      WLAN_IPA_CLIENT_DISCONNECT,
 				      mac_addr->bytes,
@@ -698,12 +703,13 @@ hdd_softap_register_bc_sta(struct wlan_hdd_link_info *link_info,
 	return qdf_status;
 }
 
-QDF_STATUS hdd_softap_stop_bss(struct hdd_adapter *adapter)
+QDF_STATUS hdd_softap_stop_bss(struct wlan_hdd_link_info *link_info)
 {
 	QDF_STATUS status = QDF_STATUS_E_FAILURE;
 	uint8_t indoor_chnl_marking = 0;
 	struct hdd_context *hdd_ctx;
 	struct hdd_station_info *sta_info, *tmp = NULL;
+	struct hdd_adapter *adapter = link_info->adapter;
 
 	hdd_ctx = WLAN_HDD_GET_CTX(adapter);
 
@@ -737,7 +743,7 @@ QDF_STATUS hdd_softap_stop_bss(struct hdd_adapter *adapter)
 		if (ucfg_ipa_wlan_evt(hdd_ctx->pdev,
 				      adapter->dev,
 				      adapter->device_mode,
-				      adapter->deflink->vdev_id,
+				      link_info->vdev_id,
 				      WLAN_IPA_AP_DISCONNECT,
 				      adapter->dev->dev_addr,
 				      false) != QDF_STATUS_SUCCESS)
@@ -808,6 +814,8 @@ hdd_softap_change_per_sta_state(struct wlan_hdd_link_info *link_info,
 	} else {
 		hdd_err("vdev is NULL");
 	}
+
+	hdd_son_deliver_peer_authorize_event(link_info, sta_mac->bytes);
 
 put_ref:
 	hdd_put_sta_info_ref(&link_info->adapter->sta_info_list,

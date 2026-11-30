@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -443,6 +443,28 @@ end:
 	 */
 	if (eSIR_SME_SUCCESS != mlm_start_cnf.resultCode)
 		lim_send_start_bss_confirm(mac_ctx, &mlm_start_cnf);
+}
+
+QDF_STATUS
+lim_continue_bss_peer_create(struct cm_peer_create_req *req)
+{
+	uint8_t *peer_mld_addr = NULL;
+	bool is_assoc_peer = false;
+	QDF_STATUS status;
+
+	if (!req)
+		return QDF_STATUS_E_INVAL;
+
+	lim_get_mld_info_sta(req, &peer_mld_addr, &is_assoc_peer);
+	status = wma_add_bss_peer_sta(req->vdev_id, req->peer_mac.bytes, true,
+				      peer_mld_addr, is_assoc_peer);
+	/*
+	 * Deletion of randing peer is successful, so free the request
+	 * here
+	 */
+	qdf_mem_free(req);
+
+	return status;
 }
 
 #if defined(WIFI_POS_CONVERGED) && defined(WLAN_FEATURE_RTT_11AZ_SUPPORT)
@@ -1576,12 +1598,14 @@ lim_process_mlm_deauth_req_ntf(struct mac_context *mac_ctx,
 		pe_err("pMlmDeauthReq is not NULL, freeing");
 		qdf_mem_free(mac_ctx->lim.limDisassocDeauthCnfReq.
 			     pMlmDeauthReq);
+		mac_ctx->lim.limDisassocDeauthCnfReq.pMlmDeauthReq = NULL;
 	}
-	mac_ctx->lim.limDisassocDeauthCnfReq.pMlmDeauthReq = mlm_deauth_req;
 
 	/* Send Deauthentication frame to peer entity */
 	if (mlm_deauth_req->reasonCode != REASON_DISASSOC_DUE_TO_INACTIVITY ||
 	    wlan_son_peer_is_kickout_allow(session->vdev, sta_ds->staAddr)) {
+		mac_ctx->lim.limDisassocDeauthCnfReq.pMlmDeauthReq =
+								mlm_deauth_req;
 		lim_send_deauth_mgmt_frame(mac_ctx, mlm_deauth_req->reasonCode,
 					   mlm_deauth_req->peer_macaddr.bytes,
 					   session, true);
@@ -1732,8 +1756,6 @@ void lim_process_join_failure_timeout(struct mac_context *mac_ctx)
 static void lim_process_periodic_join_probe_req_timer(struct mac_context *mac_ctx)
 {
 	struct pe_session *session;
-	tSirMacSSid ssid;
-	tSirMacAddr bssid;
 
 	session = pe_find_session_by_session_id(mac_ctx,
 	      mac_ctx->lim.lim_timers.gLimPeriodicJoinProbeReqTimer.sessionId);
@@ -1747,15 +1769,7 @@ static void lim_process_periodic_join_probe_req_timer(struct mac_context *mac_ct
 	if ((true ==
 	    tx_timer_running(&mac_ctx->lim.lim_timers.gLimJoinFailureTimer))
 		&& (session->limMlmState == eLIM_MLM_WT_JOIN_BEACON_STATE)) {
-		qdf_mem_copy(ssid.ssId, session->ssId.ssId,
-			     session->ssId.length);
-		ssid.length = session->ssId.length;
-		sir_copy_mac_addr(bssid,
-				  session->pLimMlmJoinReq->bssDescription.bssId);
-
-		lim_send_probe_req_mgmt_frame(mac_ctx, &ssid, bssid,
-					      session->curr_op_freq,
-			session->self_mac_addr, session->dot11mode,
+		lim_send_probe_req_mgmt_frame(mac_ctx, session,
 			&session->lim_join_req->addIEScan.length,
 			session->lim_join_req->addIEScan.addIEdata);
 		lim_deactivate_and_change_timer(mac_ctx,

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -182,6 +182,7 @@ struct eml_capabilities {
  * @tid_link_map_supported: TID link map support
  * @str_freq_separation: STR freq separation
  * @aar_support: AAR support
+ * @link_reconfig_operation_support: Link reconfig operation support (13th BIT)
  * @reserved: reserve
  */
 struct mld_capab_and_op {
@@ -190,19 +191,26 @@ struct mld_capab_and_op {
 	uint16_t tid_link_map_supported:2;
 	uint16_t str_freq_separation:5;
 	uint16_t aar_support:1;
-	uint16_t reserved:3;
+	uint16_t link_reconfig_operation_support:1;
+	uint16_t reserved:2;
 };
 
 /**
  * struct ext_mld_capab_and_op - EXT MLD capability and operations info
  * @op_parameter_update_support: operation parameter update support
  * @rec_max_simultaneous_links: recommended max simultaneous links
+ * @nstr_status_update_support: NSTR status update support
+ * @emlsr_enablement_on_one_link_support: EMLSR enablement on one link support
+ * @btm_mld_rec_for_multi_ap_supp: BTM MLD recommendation multi AP support
  * @reserved: reserved
  */
 struct ext_mld_capab_and_op {
 	uint16_t op_parameter_update_support:1;
-	uint16_t rec_max_simultaneous_links:3;
-	uint16_t reserved:11;
+	uint16_t rec_max_simultaneous_links:4;
+	uint16_t nstr_status_update_support:1;
+	uint16_t emlsr_enablement_on_one_link_support:1;
+	uint16_t btm_mld_rec_for_multi_ap_supp:1;
+	uint16_t reserved:8;
 };
 
 /**
@@ -217,6 +225,7 @@ struct ext_mld_capab_and_op {
  * @mld_id_present: the present flag of MLD ID
  * @ext_mld_capab_and_op_present: Extended MLD Capabilities And
  *                                Operations Present
+ * @mld_mac_address_present: MLD MAC address Present
  * @reserved_1: reserved
  * @common_info_length: common info length
  * @mld_mac_addr: MLD mac address
@@ -243,7 +252,8 @@ struct wlan_mlo_ie {
 	uint16_t mld_capab_and_op_present: 1;
 	uint16_t mld_id_present: 1;
 	uint16_t ext_mld_capab_and_op_present: 1;
-	uint16_t reserved_1:5;
+	uint16_t mld_mac_address_present: 1;
+	uint16_t reserved_1:4;
 	uint8_t common_info_length;
 	uint8_t mld_mac_addr[6];
 	uint8_t link_id;
@@ -254,7 +264,7 @@ struct wlan_mlo_ie {
 	uint8_t mld_id_info;
 	struct ext_mld_capab_and_op ext_mld_capab_and_op_info;
 	uint16_t num_sta_profile;
-	struct wlan_mlo_sta_profile sta_profile[WLAN_MLO_MAX_VDEVS];
+	struct wlan_mlo_sta_profile sta_profile[WLAN_MAX_ML_BSS_LINKS + 1];
 	uint16_t num_data;
 	uint8_t data[WLAN_MLO_IE_COM_MAX_LEN];
 };
@@ -286,6 +296,10 @@ struct wlan_mlo_ie {
  * @link_eht_op: eht op IE
  * @max_chan_swt_time: MLOTD
  * @bss_param_change_cnt: bss param change count
+ * @tsf_fw: tsf reported from fw
+ * @qtimer_fw: qtimer reported from fw
+ * @tsf_host: calculated tsf
+ * @tsf_valid: whether tsf_host is valid or not
  */
 struct mlo_link_ie {
 	tDot11fIEDSParams                    link_ds;
@@ -313,6 +327,10 @@ struct mlo_link_ie {
 	tDot11fIEeht_op                      link_eht_op;
 	uint32_t                             max_chan_swt_time;
 	uint8_t                              bss_param_change_cnt;
+	uint64_t                             tsf_fw;
+	uint64_t                             qtimer_fw;
+	uint64_t                             tsf_host;
+	bool                                 tsf_valid;
 };
 
 /**
@@ -400,6 +418,30 @@ struct dfs_p2p_group_info {
 	tDot11fchannel_usage_req chan_usage_req;
 	tDot11fchannel_usage_resp chan_usage_resp;
 };
+
+/**
+ * struct punc_chan_info - Channel information
+ * @chan_width: channel width
+ * @center_freq_seg0: Center frequency segment 0
+ * @center_freq_seg1: Center frequency segment 1
+ * @present: boolean flag
+ */
+struct punc_chan_info {
+	uint8_t chan_width;
+	uint8_t center_freq_seg0;
+	uint8_t center_freq_seg1;
+	bool present;
+};
+
+#define WFA_CAPABILITIES_IE_LENGTH		0x0B
+#define WFA_CAPABILITIES_OUI			"\x50\x6F\x9A"
+#define WFA_CAPABILITIES_OUI_LENGTH		0x03
+#define WFA_CAPABILITIES_OUI_TYPE		0x23
+#define WFA_CAPABILITIES_LENGTH			0x00
+#define WIFI_GENERATION_CAPABILITY_ATTR_ID	0x01
+#define WIFI_GENERATION_CAPABILITY_ATTR_LENGTH	0x04
+#define WIFI_SUPPORTED_GENERATIONS_LENGTH	0x01
+#define WIFI_CERTIFIED_GENERATIONS_LENGTH	0x01
 
 /**
  * struct pe_session - per-vdev PE context
@@ -659,14 +701,15 @@ struct dfs_p2p_group_info {
  * @he_op:
  * @he_sta_obsspd:
  * @he_6ghz_band:
+ * @he_punc_chan_info: HE punctured channel info
  * @he_bss_color_change:
  * @bss_color_info:
  * @bss_color_changing:
  * @deauth_retry:
- * @enable_bcast_probe_rsp:
  * @ht_client_cnt:
  * @ch_switch_in_progress:
  * @post_csa_notify_cap: Send notify capability pending post CSA
+ * @post_csa_ocv_sa_query_timer: Timer to check peer STA CSA OCV SA Query
  * @he_with_wep_tkip:
  * @fils_info:
  * @prev_auth_seq_num: Sequence number of previously received auth frame to
@@ -686,7 +729,6 @@ struct dfs_p2p_group_info {
  * @mu_edca_present:
  * @def_max_tx_pwr:
  * @active_ba_64_session:
- * @is_mbssid_enabled:
  * @peer_twt_requestor:
  * @peer_twt_responder:
  * @enable_session_twt_support:
@@ -715,6 +757,8 @@ struct dfs_p2p_group_info {
  * @rsno_gen_used: rsno gen used for connection
  * @wnm_action_dialog_token: Dialog token for WNM action frames.
  * @dfs_p2p_info: DFS P2P group operation info.
+ * @passthru_pending_create_only: one-shot flag set before
+ *   lim_add_sta() for passthru NEW action, cleared after
  */
 struct pe_session {
 	uint8_t available;
@@ -825,8 +869,6 @@ struct pe_session {
 	uint8_t privacy;
 	tAniAuthType authType;
 	tDot11fIEWMMParams wmm_params;
-	tDot11fIERSN gStartBssRSNIe;
-	tDot11fIEWPA gStartBssWPAIe;
 	tSirAPWPSIEs APWPSIEs;
 	uint8_t apUapsdEnable;
 	tSirWPSPBCSession *pAPWPSPBCSession;
@@ -990,11 +1032,14 @@ struct pe_session {
 	uint8_t bss_color_changing;
 #endif
 #endif
+	struct punc_chan_info he_punc_chan_info;
 	struct deauth_retry_params deauth_retry;
-	bool enable_bcast_probe_rsp;
 	uint8_t ht_client_cnt;
 	bool ch_switch_in_progress;
 	bool post_csa_notify_cap;
+#ifdef CFG80211_SA_QUERY_OFFLOAD_SUPPORT
+	qdf_mc_timer_t post_csa_ocv_sa_query_timer;
+#endif
 	bool he_with_wep_tkip;
 #ifdef WLAN_FEATURE_FILS_SK
 	struct pe_fils_session *fils_info;
@@ -1016,7 +1061,6 @@ struct pe_session {
 	bool mu_edca_present;
 	int8_t def_max_tx_pwr;
 	bool active_ba_64_session;
-	bool is_mbssid_enabled;
 #ifdef WLAN_SUPPORT_TWT
 	uint8_t peer_twt_requestor;
 	uint8_t peer_twt_responder;
@@ -1050,6 +1094,10 @@ struct pe_session {
 	uint8_t rsno_gen_used;
 	uint8_t wnm_action_dialog_token;
 	struct dfs_p2p_group_info dfs_p2p_info;
+#ifdef DRIVER_PASSTHRU_MODE
+	/* one-shot flag set before lim_add_sta(NEW), cleared after */
+	uint8_t passthru_pending_create_only;
+#endif
 };
 
 /*-------------------------------------------------------------------------

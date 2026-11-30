@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -155,8 +155,9 @@ static QDF_STATUS dp_rx_dump_fisa_stats(struct wlan_dp_psoc_context *dp_ctx)
 			sw_ft_entry->aggr_count,
 			sw_ft_entry->flush_count,
 			sw_ft_entry->bytes_aggregated,
-			qdf_do_div(sw_ft_entry->bytes_aggregated,
-				   sw_ft_entry->flush_count),
+			sw_ft_entry->flush_count ?
+				qdf_do_div(sw_ft_entry->bytes_aggregated,
+					   sw_ft_entry->flush_count) : 0,
 			sw_ft_entry->same_mld_vdev_mismatch);
 	}
 	return QDF_STATUS_SUCCESS;
@@ -187,6 +188,46 @@ void dp_print_fisa_rx_stats(enum cdp_fisa_stats_id stats_id)
 		break;
 	}
 }
+
+#ifdef WLAN_DP_FEATURE_STC
+void dp_fisa_rx_fst_inv_peer_id(uint16_t peer_id)
+{
+	struct wlan_dp_psoc_context *dp_ctx = dp_get_context();
+	struct wlan_dp_psoc_cfg *dp_cfg = &dp_ctx->dp_cfg;
+	struct dp_rx_fst *fisa_hdl = dp_ctx->rx_fst;
+	struct dp_fisa_rx_fst_update_elem *elem;
+
+	/* Check if it is enabled in the INI */
+	if (!wlan_dp_cfg_is_rx_fisa_enabled(dp_cfg))
+		return;
+
+	if (!fisa_hdl->fst_in_cmem)
+		return;
+
+	elem = qdf_mem_malloc(sizeof(*elem));
+	if (!elem) {
+		/* TODO - How to handle this case ? */
+		return;
+	}
+
+	elem->action_code = DP_FT_INV_PEER_ID;
+	elem->peer_id = peer_id;
+	qdf_spin_lock_bh(&fisa_hdl->dp_rx_fst_lock);
+	qdf_list_insert_back(&fisa_hdl->fst_update_list, &elem->node);
+	qdf_spin_unlock_bh(&fisa_hdl->dp_rx_fst_lock);
+	if (qdf_atomic_read(&fisa_hdl->pm_suspended)) {
+		fisa_hdl->fst_wq_defer = true;
+		dp_info("Defer DP_FT_INV_PEER_ID task in WoW for peer %hu",
+			peer_id);
+	} else {
+		qdf_queue_work(fisa_hdl->dp_ctx->qdf_dev,
+			       fisa_hdl->fst_update_wq,
+			       &fisa_hdl->fst_update_work);
+		dp_info("Queued DP_FT_INV_PEER_ID task in work for peer %hu",
+			peer_id);
+	}
+}
+#endif
 
 /**
  * dp_rx_flow_send_htt_operation_cmd() - Invalidate FSE cache on FT change
@@ -496,7 +537,8 @@ QDF_STATUS dp_rx_fst_attach(struct wlan_dp_psoc_context *dp_ctx)
 	fst->soc_hdl = soc;
 	fst->dp_ctx = dp_ctx;
 	dp_ctx->rx_fst = fst;
-	dp_ctx->fisa_enable = true;
+	fst->fisa_initialized = true;
+	fst->is_fisa_aggr_enabled = dp_cfg->is_fisa_aggr_enabled;
 	dp_ctx->fisa_lru_del_enable =
 				wlan_dp_cfg_is_rx_fisa_lru_del_enabled(dp_cfg);
 
@@ -671,7 +713,7 @@ void dp_rx_fst_update_cmem_params(struct dp_soc *soc, uint16_t num_entries,
 	fst->cmem_ba = cmem_ba_lo;
 
 	/* Address is not NULL then address is already known during init */
-	if (dp_ctx->fst_cmem_base == 0)
+	if (dp_ctx->fst_in_cmem && dp_ctx->fst_cmem_base == 0)
 		qdf_event_set(&fst->cmem_resp_event);
 }
 
@@ -711,7 +753,7 @@ QDF_STATUS dp_rx_fst_target_config(struct wlan_dp_psoc_context *dp_ctx)
 	struct dp_rx_fst *fst = dp_ctx->rx_fst;
 
 	/* Check if it is enabled in the INI */
-	if (!dp_ctx->fisa_enable) {
+	if (!fst || !fst->fisa_initialized) {
 		dp_err("RX FISA feature is disabled");
 		return QDF_STATUS_E_NOSUPPORT;
 	}
@@ -767,10 +809,10 @@ QDF_STATUS dp_rx_fisa_config(struct wlan_dp_psoc_context *dp_ctx)
 void dp_fisa_cfg_init(struct wlan_dp_psoc_cfg *config,
 		      struct wlan_objmgr_psoc *psoc)
 {
-	config->fisa_enable = cfg_get(psoc, CFG_DP_RX_FISA_ENABLE);
 	config->is_rx_fisa_enabled = cfg_get(psoc, CFG_DP_RX_FISA_ENABLE);
 	config->is_rx_fisa_lru_del_enabled =
 				cfg_get(psoc, CFG_DP_RX_FISA_LRU_DEL_ENABLE);
+	config->is_fisa_aggr_enabled = cfg_get(psoc, CFG_DP_RX_FISA_ENABLE);
 }
 #else /* WLAN_SUPPORT_RX_FISA */
 

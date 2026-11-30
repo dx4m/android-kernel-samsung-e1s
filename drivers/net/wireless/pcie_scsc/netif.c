@@ -39,6 +39,10 @@
 #include "local_packet_capture.h"
 #endif
 
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+#include <wonder/wondertap.h>
+#endif
+
 #define IP4_OFFSET_TO_TOS_FIELD		1
 #define IP6_OFFSET_TO_TC_FIELD_0	0
 #define IP6_OFFSET_TO_TC_FIELD_1	1
@@ -1284,7 +1288,11 @@ static netdev_tx_t slsi_net_hw_xmit(struct sk_buff *skb, struct net_device *dev)
 	 * that are oddly aligned. Therefore it is acceptable to copy these
 	 * frames to a 16 bit alignment.
 	 */
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+	if ((uintptr_t)skb->data & 0x1 && ndev_vif->ifnum != SLSI_NET_INDEX_RELAY) {
+#else
 	if ((uintptr_t)skb->data & 0x1) {
+#endif
 		struct sk_buff *skb2 = NULL;
 		/* Received a socket buffer aligned on an odd address.
 		 * Re-align by asking for headroom.
@@ -1315,6 +1323,17 @@ static netdev_tx_t slsi_net_hw_xmit(struct sk_buff *skb, struct net_device *dev)
 	 */
 	if (!skb_mac_header_was_set(skb))
 		skb_reset_mac_header(skb);
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+	if (ndev_vif->ifnum == SLSI_NET_INDEX_RELAY) {
+		skb_reset_mac_header(skb);
+		skb->mac_header += sizeof(struct ieee80211_radiotap_header) + 1;
+		if (slsi_tx_wondertap_push_eth_header(skb)) {
+			SLSI_NET_WARN(dev, "failed to push ethernet header\n");
+			r = -EFAULT;
+			goto evaluate;
+		}
+	}
+#endif
 #ifdef CONFIG_SCSC_WLAN_TX_API
 	if (is_zero_ether_addr(ehdr->h_source)) {
 		SLSI_NET_WARN(dev, "invalid source address (src:" MACSTR ")\n", MAC2STR(ehdr->h_source));
@@ -1322,8 +1341,12 @@ static netdev_tx_t slsi_net_hw_xmit(struct sk_buff *skb, struct net_device *dev)
 		r = -EFAULT;
 		goto evaluate;
 	}
-
-	if (!slsi_get_peer_from_mac(sdev, dev, ehdr->h_dest) && !is_multicast_ether_addr(ehdr->h_dest)) {
+	if (!slsi_get_peer_from_mac(sdev, dev, ehdr->h_dest)
+	    && !is_multicast_ether_addr(ehdr->h_dest)
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+	    && ndev_vif->ifnum != SLSI_NET_INDEX_RELAY
+#endif
+	    ) {
 		SLSI_NET_DBG1(dev, SLSI_TX, "Discard:peer " MACSTR " NOT found\n", MAC2STR(ehdr->h_dest));
 		r = -EFAULT;
 		goto evaluate;

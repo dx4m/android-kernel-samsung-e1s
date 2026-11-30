@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -804,16 +804,20 @@ QDF_STATUS sme_disable_active_apf_mode_ind(mac_handle_t mac_handle,
 					   uint8_t device_mode,
 					   uint8_t *macAddr, uint8_t sessionId);
 #else
+static inline
 QDF_STATUS sme_enable_active_apf_mode_ind(mac_handle_t mac_handle,
 					  uint8_t device_mode,
 					  uint8_t *macAddr, uint8_t sessionId)
 {
+	return QDF_STATUS_E_NOSUPPORT;
 }
 
+static inline
 QDF_STATUS sme_disable_active_apf_mode_ind(mac_handle_t mac_handle,
 					   uint8_t device_mode,
 					   uint8_t *macAddr, uint8_t sessionId)
 {
+	return QDF_STATUS_E_NOSUPPORT;
 }
 #endif
 
@@ -1061,6 +1065,15 @@ QDF_STATUS sme_hide_ssid(mac_handle_t mac_handle, uint8_t sessionId,
  */
 void sme_set_listen_interval(mac_handle_t mac_handle, uint8_t vdev_id);
 
+/**
+ * sme_set_eht_data_extra_ltf_tx() - Set the Extra EHT LTF param
+ * @vdev_id: vdev identifier
+ * @val: Extra EHT LTF value
+ *
+ * Return: None
+ */
+void sme_set_eht_data_extra_ltf_tx(mac_handle_t mac_handle, uint8_t vdev_id,
+				   uint8_t val);
 /**
  * sme_update_roam_scan_n_probes() - Update no.of roam scan probes
  * @mac_handle: The handle returned by mac_open
@@ -1406,7 +1419,9 @@ QDF_STATUS sme_roam_csa_ie_request(mac_handle_t mac_handle,
 				   struct qdf_mac_addr bssid,
 				   uint32_t target_chan_freq, uint8_t csaIeReqd,
 				   struct ch_params *ch_params,
-				   uint32_t new_cac_ms);
+				   uint32_t new_cac_ms,
+				   uint8_t beacon_cnt,
+				   uint8_t mode);
 
 /**
  * sme_set_addba_accept() - Allow/Reject the ADDBA req session
@@ -2060,7 +2075,8 @@ QDF_STATUS sme_set_tsfcb(mac_handle_t mac_handle,
 
 QDF_STATUS sme_reset_tsfcb(mac_handle_t mac_handle);
 
-#if defined(WLAN_FEATURE_TSF) && !defined(WLAN_FEATURE_TSF_PLUS_NOIRQ)
+#if defined(WLAN_FEATURE_TSF_PLUS_EXT_GPIO_IRQ) || \
+	defined(WLAN_FEATURE_TSF_PLUS_EXT_GPIO_SYNC)
 QDF_STATUS sme_set_tsf_gpio(mac_handle_t mac_handle, uint32_t pinvalue);
 #endif
 
@@ -2140,10 +2156,26 @@ void sme_stop_beacon_report(mac_handle_t mac_handle,
 
 #endif
 
+/**
+ * sme_add_beacon_filter() - set the beacon filter configuration
+ * @mac_handle: The handle returned by macOpen
+ * @vdev_id: vdev id
+ * @ie_map: bitwise array of IEs
+ *
+ * Return: Return QDF_STATUS, otherwise appropriate failure code
+ */
 QDF_STATUS sme_add_beacon_filter(mac_handle_t mac_handle,
-				 uint32_t session_id, uint32_t *ie_map);
+				 uint8_t vdev_id, uint32_t *ie_map);
+
+/**
+ * sme_remove_beacon_filter() - set the beacon filter configuration
+ * @mac_handle: The handle returned by macOpen
+ * @vdev_id: vdev id
+ *
+ * Return: Return QDF_STATUS, otherwise appropriate failure code
+ */
 QDF_STATUS sme_remove_beacon_filter(mac_handle_t mac_handle,
-				    uint32_t session_id);
+				    uint8_t vdev_id);
 
 #ifdef FEATURE_WLAN_APF
 /**
@@ -3211,6 +3243,17 @@ int sme_set_auto_rate_ldpc(mac_handle_t mac_handle, uint8_t session_id,
 			   uint8_t ldpc_disable);
 
 /**
+ * sme_set_auto_rate_stbc() - Sets STBC for auto rate
+ * @mac_handle: Opaque handle to the global MAC context
+ * @session_id: SME session id
+ * @stbc_disable: STBC configuration value
+ *
+ * Return: 0 on success else err code
+ */
+int sme_set_auto_rate_stbc(mac_handle_t mac_handle, uint8_t session_id,
+			   uint8_t stbc_disable);
+
+/**
  * sme_set_auto_rate_he_ltf() - Sets HE LTF for auto rate
  * @mac_handle: Opaque handle to the global MAC context
  * @session_id: SME session id
@@ -3226,13 +3269,11 @@ int sme_set_auto_rate_he_ltf(mac_handle_t mac_handle, uint8_t session_id,
  * sme_update_tgt_eht_cap() - sets the EHT caps to pmac
  * @mac_handle: Pointer to MAC handle
  * @cfg: Pointer to WMA target CFG
- * @eht_cap_ini: Pointer to EHT CAP configured by INI
  *
  * Return: None
  */
 void sme_update_tgt_eht_cap(mac_handle_t mac_handle,
-			    struct wma_tgt_cfg *cfg,
-			    tDot11fIEeht_cap *eht_cap_ini);
+			    struct wma_tgt_cfg *cfg);
 
 /**
  * sme_update_eht_cap_nss() - sets the nss based on user request
@@ -3292,8 +3333,7 @@ int sme_update_eht_scs_traffic_desc_support(mac_handle_t mac_handle,
 					    uint8_t cfg_val);
 #else
 static inline void sme_update_tgt_eht_cap(mac_handle_t mac_handle,
-					  struct wma_tgt_cfg *cfg,
-					  tDot11fIEeht_cap *eht_cap_ini)
+					  struct wma_tgt_cfg *cfg)
 {}
 
 static inline void sme_update_eht_cap_nss(mac_handle_t mac_handle,
@@ -3898,6 +3938,8 @@ void sme_set_nss_capability(mac_handle_t mac_handle, uint8_t vdev_id,
  * @EHT_TX_BFEE_SS_320MHZ: TX beamformee for 320 MHz
  * @EHT_TX_BFEE_SOUNDING_FEEDBACK_RATELIMIT: TX beamformee sounding feedback
  * ratelimit
+ * @EHT_TX_TRIG_SU_BFORMING_FEEDBACK: Triggered SU Beamforming Feedback
+ * @EHT_RX_EXTRA_ETH_LTF： RX support for extra EHT-LTFs
  */
 enum sme_eht_tx_bfee_cap_type {
 	EHT_TX_BFEE_ENABLE = 1,
@@ -3905,6 +3947,8 @@ enum sme_eht_tx_bfee_cap_type {
 	EHT_TX_BFEE_SS_160MHZ = 3,
 	EHT_TX_BFEE_SS_320MHZ = 4,
 	EHT_TX_BFEE_SOUNDING_FEEDBACK_RATELIMIT = 5,
+	EHT_TX_TRIG_SU_BFORMING_FEEDBACK = 6,
+	EHT_RX_EXTRA_ETH_LTF = 7,
 };
 
 #ifdef WLAN_FEATURE_11BE
@@ -3966,13 +4010,16 @@ void sme_set_mlo_assoc_link_band(mac_handle_t mac_handle, uint8_t vdev_id,
  * @mac_handle: Opaque handle to the global MAC context
  * @session_id: session id
  * @num_links: number of links to be forced active
- * @active_link_addr: link mac address of (up to 2) links to be forced active
+ * @active_link_addr: link mac address of (up to WLAN_MAX_ML_BSS_LINKS) links to
+ * be forced active
+ * @force_reason: reason to force the link(s)
  *
  * Return: void
  */
 void sme_activate_mlo_links(mac_handle_t mac_handle, uint8_t session_id,
 			    uint8_t num_links,
-			    struct qdf_mac_addr active_link_addr[2]);
+			    struct qdf_mac_addr *active_link_addr,
+			    enum mlo_link_force_reason force_reason);
 
 /**
  * sme_update_eht_caps() - Update the session EHT caps
@@ -4047,7 +4094,8 @@ int sme_send_vdev_pause_for_bcn_period(mac_handle_t mac_handle,
 static inline
 void sme_activate_mlo_links(mac_handle_t mac_handle, uint8_t session_id,
 			    uint8_t num_links,
-			    struct qdf_mac_addr active_link_addr[2])
+			    struct qdf_mac_addr *active_link_addr,
+			    enum mlo_link_force_reason force_reason)
 {
 }
 #endif
@@ -4936,6 +4984,28 @@ QDF_STATUS sme_start_bss(mac_handle_t mac_handle, uint8_t vdev_id,
 			 struct start_bss_config *bss_config);
 
 /**
+ * sme_set_p2p_go_bcn_int() - Sets the P2P GO beacon interval
+ * @mac_handle: mac handle
+ * @vdev_id: vdev id
+ * @bcn_int: beacon interval value
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS sme_set_p2p_go_bcn_int(mac_handle_t mac_handle, uint8_t vdev_id,
+				  uint16_t bcn_int);
+
+/**
+ * sme_set_btm_req_reject() - Sets BTM request reject config to firmware
+ * @mac_handle: mac handle
+ * @vdev_id: vdev id
+ * @btm_reject: BTM request reject value
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS sme_set_btm_req_reject(mac_handle_t mac_handle, uint8_t vdev_id,
+				  uint8_t btm_reject);
+
+/**
  * sme_sap_ser_callback() - callback from serialization module
  * @cmd: serialization command
  * @reason: reason why serialization module has given this callback
@@ -4996,7 +5066,7 @@ QDF_STATUS sme_update_beacon_country_ie(mac_handle_t mac_handle,
 
 void sme_register_set_disconnect_cb(mac_handle_t mac_handle,
 				    void (*set_disconnect_link_info_cb)
-				    (uint8_t vdev_id));
+				    (uint8_t vdev_id, bool is_disconnect_sent));
 
 /**
  * sme_deregister_disconnect_cb() - function to deregister cb to
@@ -5007,4 +5077,215 @@ void sme_register_set_disconnect_cb(mac_handle_t mac_handle,
  */
 void sme_deregister_disconnect_cb(mac_handle_t mac_handle);
 
+#if defined(WLAN_FEATURE_11BE_MLO)
+/**
+ * sme_pmkid_get_mld_addr - Get mld address from preauth list
+ * @mac_handle: pointer to mac handle
+ * @peer_addr : input peer link address
+ * @mld_addr: output mld address
+ *
+ *
+ * Return: None
+ */
+void sme_pmkid_get_mld_addr(mac_handle_t mac_handle,
+			    uint8_t *peer_addr,
+			    uint8_t *mld_addr);
+#else
+static inline
+void sme_pmkid_get_mld_addr(mac_handle_t mac_handle,
+			    uint8_t *peer_addr,
+			    uint8_t *mld_addr)
+{
+}
+#endif
+
+/**
+ * sme_update_2g_band_weight_value()-Send 2.4 GHz band weight value to SME
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @band_2g_weightage: 2.4 GHz band weightage in percentage
+ *
+ * Updated 2.4 GHz band weightage in roam info and a roam_offload_scan request.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS sme_update_2g_band_weight_value(mac_handle_t mac_handle,
+					   uint8_t vdev_id,
+					   uint32_t band_2g_weightage);
+/**
+ * sme_update_5g_band_weight_value()-Send 5 GHz band weight value to SME
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @band_5g_weightage: 5 GHz band weightage in percentage
+ *
+ * Updated 5 GHz band weightage in roam info and a roam_offload_scan request.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS sme_update_5g_band_weight_value(mac_handle_t mac_handle,
+					   uint8_t vdev_id,
+					   uint32_t band_5g_weightage);
+
+/**
+ * sme_update_6g_band_weight_value()-Send 6 GHz band weight value to SME
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @band_6g_weightage: 6 GHz band weightage in percentage
+ *
+ * Updated 6 GHz band weightage in roam info and a roam_offload_scan request.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS sme_update_6g_band_weight_value(mac_handle_t mac_handle,
+					   uint8_t vdev_id,
+					   uint32_t band_6g_weightage);
+
+/**
+ * sme_set_roam_periodic_scan_interval_value()- Send roam periodic scan interval
+ * to SME
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @roam_periodic_scan_interval
+ *
+ * Updated roam periodic scan interval in roam info and a roam_offload_scan
+ * request
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+sme_set_roam_periodic_scan_interval_value(mac_handle_t mac_handle,
+					  uint8_t vdev_id,
+					  uint32_t roam_periodic_scan_interval);
+
+/**
+ * sme_get_roam_periodic_scan_interval() - Get roam periodic scan interval
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @roam_periodic_scan_interval: Pointer of a buffer to fill the
+ * roam_periodic_scan_interval
+ *
+ * Get the roam_periodic_scan_interval and fill in the given
+ * buffer roam_periodic_scan_interval.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+sme_get_roam_periodic_scan_interval(mac_handle_t mac_handle,
+				    uint8_t vdev_id,
+				    uint32_t *roam_periodic_scan_interval);
+
+/**
+ * sme_set_roam_score_delta_value() - Send roam score delta value to SME
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @roam_score_delta: Roam score delta value in percentage
+ *
+ * Updated Roam score delta in roam info and a roam_offload_scan request.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS sme_set_roam_score_delta_value(mac_handle_t mac_handle,
+					  uint8_t vdev_id,
+					  uint32_t roam_score_delta);
+
+/**
+ * sme_get_roam_score_delta_value() - Get roam score delta value
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @roam_score_delta: Pointer of a buffer to fill the roam score delta value
+ *
+ * Get the roam_score_delta and fill in the given
+ * buffer roam_score_delta.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS sme_get_roam_score_delta_value(mac_handle_t mac_handle,
+					  uint8_t vdev_id,
+					  uint32_t *roam_score_delta);
+
+/**
+ * sme_set_roam_cfg_rt_params_enabled() -
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @roam_cfg_rt_params_enabled: bool value to set the status of
+ * roam_cfg_rt_params_enabled flag in vdev rso config.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS sme_set_roam_cfg_rt_params_enabled(mac_handle_t mac_handle,
+					      uint8_t vdev_id,
+					      bool roam_cfg_rt_params_enabled);
+
+/**
+ * sme_set_min_roam_score_delta_value() - Send min roam score delta value to SME
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @min_roam_score_delta: min roam score delta value in percentage
+ *
+ * Updated min roam score delta in roam info and a roam_offload_scan request.
+ *
+ * Return: QDF_STATUS
+ *
+ */
+QDF_STATUS sme_set_min_roam_score_delta_value(mac_handle_t mac_handle,
+					      uint8_t vdev_id,
+					      uint32_t min_roam_score_delta);
+
+/**
+ * sme_set_reconnect_disallow_period_value() - Send reconnect_disallow period
+ * value to SME.
+ * @mac_handle: Opaque handle to the MAC context
+ * @vdev_id: vdev id
+ * @reconnect_disallow_period: reconnect disallow period value
+ * in seconds.
+ *
+ * Updated reconnect disallow period in roam info and roam_offload_scan
+ * request.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+sme_set_reconnect_disallow_period_value(mac_handle_t mac_handle,
+					uint8_t vdev_id,
+					uint32_t reconnect_disallow_period);
+
+#ifdef DRIVER_PASSTHRU_MODE
+/**
+ * sme_passthru_peer_setup() - request passthru peer setup or update
+ * @mac_handle: mac handle
+ * @peer_setup: setup request; create_only=1 for NEW, 0 for UPDATE
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+sme_passthru_peer_setup(mac_handle_t mac_handle,
+			struct sir_passthru_peer_setup_msg *peer_setup);
+
+/**
+ * sme_passthru_peer_del() - request passthru peer deletion
+ * @mac_handle: mac handle
+ * @peer_del: deletion request carrying peer MAC address
+ *
+ * Posts WNI_SME_PASSTHRU_PEER_DEL to LIM to trigger WMI_PEER_DELETE_CMDID.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS
+sme_passthru_peer_del(mac_handle_t mac_handle,
+		      struct sir_passthru_peer_del_msg *peer_del);
+#else
+static inline QDF_STATUS
+sme_passthru_peer_setup(mac_handle_t mac_handle,
+			struct sir_passthru_peer_setup_msg *peer_setup)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline QDF_STATUS
+sme_passthru_peer_del(mac_handle_t mac_handle,
+		      struct sir_passthru_peer_del_msg *peer_del)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif
 #endif /* #if !defined( __SME_API_H ) */

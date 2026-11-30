@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -55,6 +55,17 @@ static const char *ring_usage_dump[RING_USAGE_MAX] = {
 #if defined(WLAN_MAX_PDEVS) && (WLAN_MAX_PDEVS == 1)
 #define DP_TX_VDEV_ID_CHECK_ENABLE 0
 
+#ifdef CONFIG_BORON
+/* This is indeed TCL to TQM mapping */
+static struct wlan_cfg_tcl_wbm_ring_num_map g_tcl_wbm_map_array[MAX_TCL_DATA_RINGS] = {
+	{.tcl_ring_num = 0, .wbm_ring_num = 0, .wbm_rbm_id = HAL_BE_WBM_SW0_BM_ID, .for_ipa = 0},
+	{1, 1, HAL_BE_WBM_SW1_BM_ID, 0},
+	{2, 2, HAL_BE_WBM_SW2_BM_ID, 0},
+	{3, 3, HAL_BE_WBM_SW3_BM_ID, 0},
+	{4, 4, HAL_BE_WBM_SW4_BM_ID, 0},
+	{6, 6, HAL_BE_WBM_SW6_BM_ID, 0}
+};
+#else /* CONFIG_BORON */
 static struct wlan_cfg_tcl_wbm_ring_num_map g_tcl_wbm_map_array[MAX_TCL_DATA_RINGS] = {
 	{.tcl_ring_num = 0, .wbm_ring_num = 0, .wbm_rbm_id = HAL_BE_WBM_SW0_BM_ID, .for_ipa = 0},
 	{1, 4, HAL_BE_WBM_SW4_BM_ID, 0},
@@ -68,7 +79,8 @@ static struct wlan_cfg_tcl_wbm_ring_num_map g_tcl_wbm_map_array[MAX_TCL_DATA_RIN
 	{4, 7, HAL_BE_WBM_SW6_BM_ID, 0}
 #endif
 };
-#else
+#endif /* CONFIG_BORON */
+#else /* WLAN_MAX_PDEVS == 1 */
 #if defined(IPA_OFFLOAD) && defined(QCA_IPA_LL_TX_FLOW_CONTROL)
 #define DP_TX_VDEV_ID_CHECK_ENABLE 0
 #else
@@ -82,7 +94,7 @@ static struct wlan_cfg_tcl_wbm_ring_num_map g_tcl_wbm_map_array[MAX_TCL_DATA_RIN
 	{3, 3, HAL_BE_WBM_SW3_BM_ID, 0},
 	{4, 4, HAL_BE_WBM_SW4_BM_ID, 0}
 };
-#endif
+#endif /* WLAN_MAX_PDEVS != 1 */
 
 #ifdef WLAN_SUPPORT_PPEDS
 static struct cdp_ppeds_txrx_ops dp_ops_ppeds_be = {
@@ -307,6 +319,67 @@ static void dp_initialize_arch_ops_be_fisa(struct dp_arch_ops *arch_ops)
 #endif
 
 #ifdef DP_FEATURE_HW_COOKIE_CONVERSION
+#ifdef CONFIG_BORON
+
+#ifdef IPA_OPT_WIFI_DP
+static inline
+void dp_ipa_disable_cc_tqm(struct hal_hw_cc_config *cc_cfg)
+{
+	cc_cfg->tqm2sw6_cc_en = 0;
+}
+
+static inline
+void dp_ipa_disable_cc_reo(struct hal_hw_cc_config *cc_cfg)
+{
+	cc_cfg->reo2sw9_cc_en = 0;
+}
+#else
+static inline
+void dp_ipa_disable_cc_tqm(struct hal_hw_cc_config *cc_cfg)
+{
+}
+
+static inline
+void dp_ipa_disable_cc_reo(struct hal_hw_cc_config *cc_cfg)
+{
+}
+#endif
+static inline
+void dp_cc_wbm_sw_en_cfg(struct hal_hw_cc_config *cc_cfg)
+{
+}
+
+static inline
+void dp_cc_tqm_sw_en_cfg(struct hal_hw_cc_config *cc_cfg)
+{
+	cc_cfg->tqm2sw6_cc_en = 1;
+	cc_cfg->tqm2sw5_cc_en = 1;
+	cc_cfg->tqm2sw4_cc_en = 1;
+	cc_cfg->tqm2sw3_cc_en = 1;
+	cc_cfg->tqm2sw2_cc_en = 1;
+	cc_cfg->tqm2sw1_cc_en = 1;
+	cc_cfg->tqm2sw0_cc_en = 1;
+	cc_cfg->tqm2fw_cc_en = 0;
+	dp_ipa_disable_cc_tqm(cc_cfg);
+}
+
+static inline
+void dp_cc_reo_sw_en_cfg(struct hal_hw_cc_config *cc_cfg)
+{
+	cc_cfg->reo2sw9_cc_en = 1;
+	cc_cfg->reo2sw8_cc_en = 1;
+	cc_cfg->reo2sw7_cc_en = 1;
+	cc_cfg->reo2sw6_cc_en = 1;
+	cc_cfg->reo2sw5_cc_en = 1;
+	cc_cfg->reo2sw4_cc_en = 1;
+	cc_cfg->reo2sw3_cc_en = 1;
+	cc_cfg->reo2sw2_cc_en = 1;
+	cc_cfg->reo2sw1_cc_en = 1;
+	cc_cfg->reo2sw0_cc_en = 1;
+	cc_cfg->reo2fw_cc_en = 0;
+	dp_ipa_disable_cc_reo(cc_cfg);
+}
+#else /* CONFIG_BORON */
 #if defined(WLAN_MAX_PDEVS) && (WLAN_MAX_PDEVS == 1)
 /**
  * dp_cc_wbm_sw_en_cfg() - configure HW cookie conversion enablement
@@ -360,6 +433,17 @@ void dp_cc_wbm_sw_en_cfg(struct hal_hw_cc_config *cc_cfg)
 }
 #endif
 
+static inline
+void dp_cc_tqm_sw_en_cfg(struct hal_hw_cc_config *cc_cfg)
+{
+}
+
+static inline
+void dp_cc_reo_sw_en_cfg(struct hal_hw_cc_config *cc_cfg)
+{
+}
+#endif /* !CONFIG_BORON */
+
 /**
  * dp_cc_reg_cfg_init() - initialize and configure HW cookie
  *			  conversion register
@@ -395,6 +479,8 @@ static void dp_cc_reg_cfg_init(struct dp_soc *soc,
 	cc_cfg.error_path_cookie_conv_en = true;
 	cc_cfg.release_path_cookie_conv_en = true;
 	dp_cc_wbm_sw_en_cfg(&cc_cfg);
+	dp_cc_tqm_sw_en_cfg(&cc_cfg);
+	dp_cc_reo_sw_en_cfg(&cc_cfg);
 
 	hal_cookie_conversion_reg_cfg_be(soc->hal_soc, &cc_cfg);
 }
@@ -1850,6 +1936,7 @@ int dp_ppeds_register_integrated_interrupts(struct dp_soc *soc,
 	struct dp_soc_be *be_soc = dp_get_be_soc_from_dp_soc(soc);
 	void *pfrm_hdl;
 	QDF_STATUS status;
+	int ds_node_id = be_soc->dp_ppeds_node_id;
 
 	status = hif_bus_get_device_handle(soc->hif_handle, &pfrm_hdl);
 
@@ -1871,8 +1958,8 @@ int dp_ppeds_register_integrated_interrupts(struct dp_soc *soc,
 
 		qdf_dev_set_irq_status_flags(irq, IRQ_DISABLE_UNLAZY);
 
-		strlcpy(be_soc->irq_name[2], "pfrm_ppe_wbm_rel",
-			DP_PPE_INTR_STRNG_LEN);
+		snprintf(be_soc->irq_name[2], DP_PPE_INTR_STRNG_LEN,
+			 "pfrm_ppe_wbm_rel_%d", ds_node_id);
 
 		ret = pld_pfrm_request_irq(soc->osdev->dev, irq,
 					   dp_ppeds_handle_tx_comp,
@@ -1891,8 +1978,8 @@ int dp_ppeds_register_integrated_interrupts(struct dp_soc *soc,
 
 		qdf_dev_set_irq_status_flags(irq, IRQ_DISABLE_UNLAZY);
 
-		strlcpy(be_soc->irq_name[0], "pfrm_reo2ppe",
-			DP_PPE_INTR_STRNG_LEN);
+		snprintf(be_soc->irq_name[0], DP_PPE_INTR_STRNG_LEN,
+			 "pfrm_reo2ppe_%d", ds_node_id);
 
 		ret = pld_pfrm_request_irq(soc->osdev->dev, irq,
 					   dp_ppe_ds_reo2ppe_irq_handler,
@@ -1912,8 +1999,8 @@ int dp_ppeds_register_integrated_interrupts(struct dp_soc *soc,
 
 		qdf_dev_set_irq_status_flags(irq, IRQ_DISABLE_UNLAZY);
 
-		strlcpy(be_soc->irq_name[1], "pfrm_ppe2tcl",
-			DP_PPE_INTR_STRNG_LEN);
+		snprintf(be_soc->irq_name[1], DP_PPE_INTR_STRNG_LEN,
+			 "pfrm_ppe2tcl_%d", ds_node_id);
 
 		ret = pld_pfrm_request_irq(soc->osdev->dev, irq,
 					   dp_ppe_ds_ppe2tcl_irq_handler,
@@ -2056,6 +2143,26 @@ dp_rxdma_ring_sel_cfg_be(struct dp_soc *soc)
 				hal_rx_mpdu_start_offset_get(soc->hal_soc);
 	htt_tlv_filter.rx_msdu_end_offset =
 				hal_rx_msdu_end_offset_get(soc->hal_soc);
+	dp_info("TLV subscription\n"
+		"msdu_start %d, mpdu_end %d, attention %d "
+		"mpdu_start %d, msdu_end %d, pkt_hdr %d, pkt %d\n"
+		"TLV offsets\n"
+		"msdu_start %d, mpdu_end %d, attention %d "
+		"mpdu_start %d, msdu_end %d, pkt_hdr %d, pkt %d\n",
+		htt_tlv_filter.msdu_start,
+		htt_tlv_filter.mpdu_end,
+		htt_tlv_filter.attention,
+		htt_tlv_filter.mpdu_start,
+		htt_tlv_filter.msdu_end,
+		htt_tlv_filter.packet_header,
+		htt_tlv_filter.packet,
+		htt_tlv_filter.rx_msdu_start_offset,
+		htt_tlv_filter.rx_mpdu_end_offset,
+		htt_tlv_filter.rx_attn_offset,
+		htt_tlv_filter.rx_mpdu_start_offset,
+		htt_tlv_filter.rx_msdu_end_offset,
+		htt_tlv_filter.rx_header_offset,
+		htt_tlv_filter.rx_packet_offset);
 
 	dp_htt_rxdma_ring_wmask_cfg(soc, &htt_tlv_filter);
 
@@ -2440,9 +2547,10 @@ static uint32_t dp_service_srngs_be(void *dp_ctx, uint32_t dp_budget, int cpu)
 
 	/* Process REO Exception ring interrupt */
 	if (rx_err_mask) {
-		work_done = dp_rx_err_process(int_ctx, soc,
-					      soc->reo_exception_ring.hal_srng,
-					      remaining_quota);
+		work_done = dp_rx_err_process_be_bn(
+					int_ctx, soc,
+					soc->reo_exception_ring.hal_srng,
+					remaining_quota);
 
 		if (work_done) {
 			intr_stats->num_rx_err_ring_masks++;
@@ -2479,7 +2587,7 @@ static uint32_t dp_service_srngs_be(void *dp_ctx, uint32_t dp_budget, int cpu)
 		for (ring = 0; ring < soc->num_reo_dest_rings; ring++) {
 			if (!(rx_mask & (1 << ring)))
 				continue;
-			work_done = dp_rx_process_be(
+			work_done = dp_rx_process_be_bn(
 					int_ctx,
 					soc->reo_dest_ring[ring].hal_srng,
 					ring,
@@ -3446,7 +3554,7 @@ void dp_mlo_dev_ctxt_list_detach(dp_mlo_dev_obj_t mlo_dev_obj)
 			if (mld_ctxt) {
 				dp_alert("MLD MAC " QDF_MAC_ADDR_FMT " ",
 					 QDF_MAC_ADDR_REF(
-						&mld_ctxt->mld_mac_addr.raw));
+						mld_ctxt->mld_mac_addr.raw));
 				qdf_mem_free(mld_ctxt);
 			}
 		}
@@ -3948,6 +4056,44 @@ static void dp_peer_get_reo_hash_be(struct dp_vdev *vdev,
 	dp_vdev_get_default_reo_hash(vdev, reo_dest, hash_based);
 }
 
+#ifdef CONFIG_BORON
+static bool dp_reo_remap_config_be(struct dp_soc *soc,
+				   uint32_t *remap0,
+				   uint32_t *remap1,
+				   uint32_t *remap2)
+{
+	uint32_t reo_config =
+		wlan_cfg_get_reo_rings_mapping(soc->wlan_cfg_ctx);
+
+	dp_info("original reo_cfg 0x%x", reo_config);
+	/* MSB index in reo_config should <= num of rings initialized */
+	if (qdf_fls(reo_config) > soc->num_reo_dest_rings) {
+		dp_err("incorrect re_config 0x%x beyond rings initialed %d",
+		       reo_config, soc->num_reo_dest_rings);
+		goto err_def;
+	}
+
+	/* Exclude the rings dedicated for IPA or LSR */
+	DP_REO_DST_REMAP_REMOVE_IPA(reo_config);
+	DP_REO_DST_REMAP_REMOVE_LSR(reo_config);
+
+	if (!reo_config) {
+		dp_err("no valid reo remap left");
+		goto err_def;
+	}
+
+	hal_reo_remap_ix2_ix3_value_get_be(soc->hal_soc, reo_config,
+					   remap1, remap2);
+
+	dp_info("reo_config 0x%x, remap1 0x%x, remap2 0x%x",
+		reo_config, *remap1, *remap2);
+
+	return true;
+
+err_def:
+	return false;
+}
+#else
 static bool dp_reo_remap_config_be(struct dp_soc *soc,
 				   uint32_t *remap0,
 				   uint32_t *remap1,
@@ -3955,6 +4101,7 @@ static bool dp_reo_remap_config_be(struct dp_soc *soc,
 {
 	return dp_reo_remap_config(soc, remap0, remap1, remap2);
 }
+#endif /* CONFIG_BORON */
 #endif
 
 #if defined(CONFIG_MLO_SINGLE_DEV) || defined(WLAN_MCAST_MLO_SAP)
@@ -4023,8 +4170,8 @@ void dp_initialize_arch_ops_be_ipa_opt_dp_ctrl(struct dp_arch_ops *arch_ops)
 void dp_initialize_arch_ops_be(struct dp_arch_ops *arch_ops)
 {
 #ifndef QCA_HOST_MODE_WIFI_DISABLED
-	arch_ops->tx_hw_enqueue = dp_tx_hw_enqueue_be;
-	arch_ops->dp_rx_process = dp_rx_process_be;
+	arch_ops->tx_hw_enqueue = dp_tx_hw_enqueue_be_bn;
+	arch_ops->dp_rx_process = dp_rx_process_be_bn;
 	arch_ops->dp_tx_send_fast = dp_tx_fast_send_be;
 	arch_ops->tx_comp_get_params_from_hal_desc =
 		dp_tx_comp_get_params_from_hal_desc_be;
@@ -4138,6 +4285,8 @@ void dp_initialize_arch_ops_be(struct dp_arch_ops *arch_ops)
 	arch_ops->dp_mlo_tx_pool_map = dp_mlo_tx_pool_map_be;
 	arch_ops->dp_mlo_tx_pool_unmap = dp_mlo_tx_pool_unmap_be;
 	arch_ops->dp_tx_override_flow_pool_id = dp_tx_override_flow_pool_id_be;
+	arch_ops->dp_srng_rx_ring_desc_mark_invalid =
+				dp_srng_rx_ring_desc_mark_invalid_be;
 
 	dp_initialize_arch_ops_be_ipa(arch_ops);
 	dp_initialize_arch_ops_be_single_dev(arch_ops);

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -1134,10 +1134,9 @@ static inline uint32_t
 hal_rx_hw_desc_get_ppduid_get_peach(void *rx_tlv_hdr,
 				    void *rxdma_dst_ring_desc)
 {
-	struct rx_pkt_tlvs *rx_pkt_tlvs =
-					(struct rx_pkt_tlvs *)rx_tlv_hdr;
-
-	return HAL_RX_TLV_PHY_PPDU_ID_GET(rx_pkt_tlvs);
+	struct reo_entrance_ring *reo_ent_desc =
+					(struct reo_entrance_ring *)rxdma_dst_ring_desc;
+	return reo_ent_desc->phy_ppdu_id;
 }
 
 /**
@@ -2303,7 +2302,8 @@ hal_get_tsf_time_peach(hal_soc_handle_t hal_soc_hdl, uint32_t tsf_id,
 	*tsf = global_time + (tsf_offset_low | (tsf_offset_hi << 32));
 	*tsf_sync_soc_time = qdf_log_timestamp_to_usecs(sync_time);
 
-	hif_force_wake_release(soc->hif_handle);
+	if (hif_force_wake_release(soc->hif_handle))
+		hal_err("Wake up release failed");
 }
 #else
 static inline void
@@ -2452,13 +2452,30 @@ void hal_txmon_get_frame_timestamp_peach(uint32_t tlv_tag, void *tx_tlv,
 }
 #endif
 
+/**
+ * hal_srng_dst_get_num_avail_words_peach - Get num available words
+ * @hal_ring_hdl: HAL ring handle
+ *
+ * Return: num available words
+ */
+static inline uint16_t
+hal_srng_dst_get_num_avail_words_peach(hal_ring_handle_t hal_ring_hdl)
+{
+	struct hal_srng *srng = (struct hal_srng *)hal_ring_hdl;
+	uint32_t ring_status = SRNG_DST_REG_READ(srng, STATUS);
+
+	return SRNG_MS(SRNG_DST_HW_FLD(STATUS, NUM_AVAIL_WORDS), ring_status);
+}
+
 #ifdef DRIVER_PASSTHRU_MODE
-static inline void hal_hw_attach_get_rssi_op(struct hal_soc *hal_soc)
+static inline void hal_hw_attach_passthru_ops(struct hal_soc *hal_soc)
 {
 	hal_soc->ops->hal_rx_tlv_get_rssi = hal_rx_tlv_get_rssi_be;
+	hal_soc->ops->hal_rx_tlv_get_ppdu_start_ts =
+					hal_rx_tlv_get_ppdu_start_ts_be;
 }
 #else
-static inline void hal_hw_attach_get_rssi_op(struct hal_soc *hal_soc)
+static inline void hal_hw_attach_passthru_ops(struct hal_soc *hal_soc)
 {
 }
 #endif
@@ -2754,7 +2771,9 @@ static void hal_hw_txrx_ops_attach_peach(struct hal_soc *hal_soc)
 #endif /* WLAN_PKT_CAPTURE_TX_2_0 */
 	hal_soc->ops->hal_rx_flow_cmem_update_reo_dst_ind =
 				hal_rx_flow_cmem_update_reo_dst_ind;
-	hal_hw_attach_get_rssi_op(hal_soc);
+	hal_soc->ops->hal_srng_dst_get_num_avail_words =
+				hal_srng_dst_get_num_avail_words_peach;
+	hal_hw_attach_passthru_ops(hal_soc);
 };
 
 struct hal_hw_srng_config hw_srng_table_peach[] = {
@@ -3058,9 +3077,15 @@ struct hal_hw_srng_config hw_srng_table_peach[] = {
 	},
 	{ /* RXDMA_BUF */
 		.start_ring_id = HAL_SRNG_WMAC1_SW2RXDMA0_BUF0,
-#if defined(IPA_OFFLOAD) && defined(FEATURE_DIRECT_LINK)
+#if defined(IPA_OFFLOAD) && defined(FEATURE_DIRECT_LINK) && \
+	defined(FEATURE_MGMT_RX_OVER_SRNG)
+		.max_rings = 5,
+#elif (defined(IPA_OFFLOAD) && defined(FEATURE_DIRECT_LINK)) || \
+	(defined(FEATURE_DIRECT_LINK) && defined(FEATURE_MGMT_RX_OVER_SRNG)) || \
+	(defined(IPA_OFFLOAD) && defined(FEATURE_MGMT_RX_OVER_SRNG))
 		.max_rings = 4,
-#elif defined(IPA_OFFLOAD) || defined(FEATURE_DIRECT_LINK)
+#elif defined(IPA_OFFLOAD) || defined(FEATURE_DIRECT_LINK) || \
+	defined(FEATURE_MGMT_RX_OVER_SRNG)
 		.max_rings = 3,
 #else
 		.max_rings = 2,
@@ -3208,6 +3233,7 @@ struct hal_hw_srng_config hw_srng_table_peach[] = {
 #endif
 	{ /* SW2RXDMA_NEW */ 0},
 	{ /* SW2RXDMA_LINK_RELEASE */ 0},
+	{ /* TQM2SW_RELEASE */ 0},
 };
 
 /**
@@ -3226,6 +3252,7 @@ static inline void hal_srng_hw_reg_offset_init_peach(struct hal_soc *hal_soc)
 	hw_reg_offset[DST_MSI2_DATA] = REG_OFFSET(DST, MSI2_DATA),
 	hw_reg_offset[DST_PRODUCER_INT2_SETUP] =
 					REG_OFFSET(DST, PRODUCER_INT2_SETUP);
+	hw_reg_offset[DST_STATUS] = REG_OFFSET(DST, STATUS);
 	hal_srng_hw_reg_offset_init_misc_1_peach(hal_soc);
 }
 

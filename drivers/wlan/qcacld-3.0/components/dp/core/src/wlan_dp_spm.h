@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * SPDX-License-Identifier: ISC
  */
 
@@ -10,13 +10,24 @@
 #include <qdf_nbuf.h>
 #include "wlan_dp_main.h"
 
-#define WLAN_DP_SPM_FLOW_REC_TBL_MAX 64
-#define WLAN_DP_SPM_INVALID_FLOW_ID 0xFF
+#define WLAN_DP_SPM_FLOW_REC_TBL_MAX 256
+#define WLAN_DP_SPM_HASH_TBL_MAX 64
+
+#define SAWFISH_FLOW_ID_MAX 0x3F
+#define SAWFISH_INVALID_FLOW_ID 0xFFFF
+
 #define WLAN_DP_SPM_MAX_SERVICE_CLASS_SUPPORT 32
 #define WLAN_DP_SPM_INVALID_METADATA 0xFF
 
-/* Timeout in nano seconds */
-#define WLAN_DP_SPM_FLOW_RETIREMENT_TIMEOUT 10000000000
+#define WLAN_DP_SPM_S_TBL_SIZE 256
+#define WLAN_DP_SPM_S_TBL_IDX_MASK 0xFF
+#define WLAN_DP_SPM_S_TBL_RETIRE_TIME_DELTA_NS (200 * QDF_NSEC_PER_MSEC)
+#define WLAN_DP_SPM_S_ENTRY_FLAG_ACCESS_BIT 0
+
+/* No packets received for this flow in last 2 seconds, window did not move*/
+#define WLAN_DP_SPM_MAX_LAST_WIN_START_NS (2 * QDF_NSEC_PER_SEC)
+/* voice call tx pkt rate is very low */
+#define WLAN_DP_SPM_MIN_PKT_CNT_PER_SEC 10
 #define WLAN_DP_SPM_LOW_AVAILABLE_FLOWS_WATERMARK 5
 
 /**
@@ -67,8 +78,11 @@ struct wlan_dp_spm_flow_tbl_stats {
 /**
  * struct wlan_dp_spm_flow_info - Record of flow which will be tracked
  * @node: List node
+ * @hnode: hash list node
+ * @rcu: internal rcu lock for the structure
  * @id: Flow ID
  * @is_populated: Is flow valid
+ * @is_reserved: Is flow already reserved
  * @info: Flow details
  * @is_ipv4: Is flow IPV4
  * @guid: Global unique identifier
@@ -80,20 +94,26 @@ struct wlan_dp_spm_flow_tbl_stats {
  * @flags: flow flags
  * @flow_add_ts: Flow add timestamp
  * @active_ts: last active timestamp
+ * @num_pkts: Num of packets for this flow
  * @c_flow_id: STC classification table ID
  * @track_flow_stats: is stats tracking enabled for flow
  * @selected_to_sample: Selected for classification stats collection
  * @classified: Classification done
  * @reserved: unused
  * @flow_tuple_hash: flow_tuple_hash to identify bi-directional flow
+ * @inactivity_timeout: inactivity timeout to be tested for STC interested flows
+ * @ul_tid: Uplink TID id for the flow
  */
 struct wlan_dp_spm_flow_info {
 	qdf_list_node_t node;
+	struct qdf_ht_entry hnode;
+	qdf_rcu_head_t rcu;
 	uint16_t id;
-	bool is_populated;
+	uint8_t is_populated;
+	uint8_t is_reserved;
 	struct flow_info info;
 	bool is_ipv4;
-	uint64_t guid;
+	uint32_t guid;
 	uint16_t peer_id;
 	uint8_t vdev_id;
 	uint16_t svc_id;
@@ -102,29 +122,53 @@ struct wlan_dp_spm_flow_info {
 	uint32_t flags;
 	uint64_t flow_add_ts;
 	uint64_t active_ts;
+	uint64_t num_pkts;
 #ifdef WLAN_DP_FEATURE_STC
 	uint8_t c_flow_id;
 	uint8_t track_flow_stats;
 	uint8_t selected_to_sample;
 	uint8_t classified;
 	uint64_t flow_tuple_hash;
+	uint64_t inactivity_timeout;
+	uint8_t ul_tid;
 #endif
 };
 
 /**
+ * struct wlan_dp_spm_screening_entry - Entry of screening table
+ * @flags: Entry flags. This member should always be placed first as memory
+ *         ops will be done to avoid this member.
+ * @skb_hash: Socket buffer hash
+ * @num_pkts: Number of packets
+ * @init_ts: Initialisation timestamp
+ */
+struct wlan_dp_spm_screening_entry {
+	unsigned long flags;
+	uint32_t skb_hash;
+	uint32_t num_pkts;
+	uint64_t init_ts;
+};
+
+/**
+ * struct wlan_dp_spm_screening_ctx - Flow screening context
+ * @s_tbl: Screening flow table
+ * @s_flows_active: Number of flows being screened
+ */
+struct wlan_dp_spm_screening_ctx {
+	struct wlan_dp_spm_screening_entry s_tbl[WLAN_DP_SPM_S_TBL_SIZE];
+	uint32_t s_flows_active;
+};
+
+/**
  * struct wlan_dp_spm_intf_context - SPM context per dp interface
- * @origin_aft: Active flow table for originating traffic
- * @flow_rec_base: Flow records base address
- * @o_flow_rec_freelist: Flow records freelist
- * @flow_list_lock: Flow list operation lock
+ * @origin_aft_hlist: Active flow table for originating traffic
  * @o_stats: Flow table stats for originating traffic
+ * @screen_flow_ctx: Flow screening context
  */
 struct wlan_dp_spm_intf_context {
-	struct wlan_dp_spm_flow_info *origin_aft[WLAN_DP_SPM_FLOW_REC_TBL_MAX];
-	struct wlan_dp_spm_flow_info *flow_rec_base;
-	qdf_list_t o_flow_rec_freelist;
-	qdf_spinlock_t flow_list_lock;
+	struct hlist_head origin_aft_hlist[WLAN_DP_SPM_HASH_TBL_MAX];
 	struct wlan_dp_spm_flow_tbl_stats o_stats;
+	struct wlan_dp_spm_screening_ctx screen_flow_ctx;
 };
 
 /**
@@ -351,6 +395,14 @@ QDF_STATUS wlan_dp_spm_policy_update(struct dp_policy *policy)
 
 #if defined(WLAN_FEATURE_SAWFISH) || defined(WLAN_DP_FEATURE_STC)
 /**
+ * wlan_dp_spm_dump_tx_aft() - Dump TX active fow table
+ * @dp_ctx: Global DP component context
+ *
+ * Return: None
+ */
+void wlan_dp_spm_dump_tx_aft(struct wlan_dp_psoc_context *dp_ctx);
+
+/**
  * wlan_dp_spm_flow_table_attach() - SPM flow table attach
  * @dp_ctx: Global DP component context
  *
@@ -383,6 +435,18 @@ QDF_STATUS wlan_dp_spm_intf_ctx_init(struct wlan_dp_intf *dp_intf);
 void wlan_dp_spm_intf_ctx_deinit(struct wlan_dp_intf *dp_intf);
 
 /**
+ * wlan_dp_spm_flow_screening(): Check if flow has valid packet rate for
+ *                               tracking.
+ *
+ * @dp_intf: DP interface
+ * @skb: Pointer to sk_buff
+ *
+ * Return: True if flow tracking rate is met, else false.
+ */
+bool wlan_dp_spm_flow_screening(struct wlan_dp_intf *dp_intf,
+				qdf_nbuf_t skb);
+
+/**
  * wlan_dp_spm_get_flow_id_origin() - Get flow ID for a new flow
  * @dp_intf: DP interface
  * @flow_id: ID place holder.
@@ -397,17 +461,11 @@ QDF_STATUS wlan_dp_spm_get_flow_id_origin(struct wlan_dp_intf *dp_intf,
 					  struct flow_info *flow_info,
 					  uint64_t cookie_sk, uint16_t peer_id);
 
-/**
- * wlan_dp_spm_set_flow_active(): Set active ts for a flow
- * @spm_intf: SPM interface
- * @flow_id: Flow ID
- * @flow_guid: Flow Unique ID
- *
- * Return: None
- */
-void wlan_dp_spm_set_flow_active(struct wlan_dp_spm_intf_context *spm_intf,
-				 uint16_t flow_id, uint64_t flow_guid);
 #else
+static inline void wlan_dp_spm_dump_tx_aft(struct wlan_dp_psoc_context *dp_ctx)
+{
+}
+
 static inline void
 wlan_dp_spm_flow_table_attach(struct wlan_dp_psoc_context *dp_ctx)
 {
@@ -430,18 +488,26 @@ void wlan_dp_spm_intf_ctx_deinit(struct wlan_dp_intf *dp_intf)
 }
 
 static inline
+bool wlan_dp_spm_flow_pkt_rate_valid(struct wlan_dp_intf *dp_intf,
+				     qdf_nbuf_t skb)
+{
+	return false;
+}
+
+static inline
+bool wlan_dp_spm_flow_screening(struct wlan_dp_intf *dp_intf,
+				qdf_nbuf_t skb)
+{
+	return false;
+}
+
+static inline
 QDF_STATUS wlan_dp_spm_get_flow_id_origin(struct wlan_dp_intf *dp_intf,
 					  uint16_t *flow_id,
 					  struct flow_info *flow_info,
 					  uint64_t cookie_sk, uint16_t peer_id)
 {
 	return QDF_STATUS_SUCCESS;
-}
-
-static inline
-void wlan_dp_spm_set_flow_active(struct wlan_dp_spm_intf_context *spm_intf,
-				 uint16_t flow_id, uint64_t flow_guid)
-{
 }
 #endif
 #endif

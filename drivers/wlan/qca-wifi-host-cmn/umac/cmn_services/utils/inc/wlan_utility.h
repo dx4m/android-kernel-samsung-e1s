@@ -85,14 +85,6 @@ wlan_get_320_center_freq(qdf_freq_t freq,
 			 qdf_freq_t *center_freq2);
 
 /**
- * wlan_freq_to_chan() - converts frequency to channel
- * @freq: frequency
- *
- * Return: channel of frequency
- */
-uint8_t wlan_freq_to_chan(uint32_t freq);
-
-/**
  * wlan_is_ie_valid() - Determine if an IE sequence is valid
  * @ie: Pointer to the IE buffer
  * @ie_len: Length of the IE buffer @ie
@@ -1181,7 +1173,7 @@ const uint8_t *wlan_get_rsnxe_data_from_ie_ptr(const uint8_t *ie_ptr,
  *
  * Return: RSNO generation if present
  */
-const uint8_t wlan_is_rsn_override_present(const uint8_t *ie, int len);
+uint8_t wlan_is_rsn_override_present(const uint8_t *ie, int len);
 
 /*
  * wlan_get_rsn_sel_ie_from_ie_ptr() - Get RSN selector IE from the beacon/

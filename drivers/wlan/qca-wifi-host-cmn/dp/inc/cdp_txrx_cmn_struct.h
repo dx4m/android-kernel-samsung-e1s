@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -75,6 +75,8 @@
 /* METADATA used for wakeup triggers, specifically for Standby modes */
 #define CDP_STANDBY_METADATA 5588
 
+#define CDP_INVALID_PEER_AST_IDX 0xFFFF
+
 /* Options for Dump Statistics */
 #define CDP_HDD_STATS               0
 #define CDP_TXRX_PATH_STATS         1
@@ -98,6 +100,9 @@
 #define CDP_DP_RX_FISA_STATS	   26
 #define CDP_DP_SWLM_STATS	   27
 #define CDP_DP_TX_HW_LATENCY_STATS 28
+#define CDP_DP_LAPB_STATS	   29
+#define CDP_TXRX_SOC_STATS	   30
+#define CDP_DP_HAPS_STATS          31
 
 #define WME_AC_TO_TID(_ac) (       \
 		((_ac) == WME_AC_VO) ? 6 : \
@@ -175,6 +180,13 @@
 #define FILTER_DATA_DATA		0x0001
 #define FILTER_DATA_NULL		0x0008
 
+#if defined(QCA_WIFI_PEACH) || defined(QCA_WIFI_WCN7750)
+#define FP_MGMT_FILTER	FILTER_MGMT_ALL & \
+			~(FILTER_MGMT_PROBE_RES | FILTER_MGMT_BEACON)
+#else
+#define FP_MGMT_FILTER	FILTER_MGMT_ALL
+#endif
+
 /*
  * Monitor version 1 for LT chipset
  * Monitor version 2 for be+ chipsets
@@ -211,6 +223,8 @@
 #define CDP_LEGACY_MCS5  5
 #define CDP_LEGACY_MCS6  6
 #define CDP_LEGACY_MCS7  7
+
+#define CDP_HTT_STATS_MAX_CHAINS 8
 
 QDF_DECLARE_EWMA(tx_lag, 1024, 8)
 struct cdp_stats_cookie;
@@ -328,6 +342,8 @@ enum htt_cmn_dbg_stats_type {
  * @TXRX_SOC_WBM_IDLE_HPTP_DUMP: WBM idle link desc SRNG HP/TP dump
  * @TXRX_SRNG_USAGE_WM_STATS: SRNG usage watermark stats
  * @TXRX_PEER_STATS: Per link peer stats
+ * @TXRX_LPC_COC_STATS: TX/RX MON stats for local packet capture or
+ *                      STA monitor mode capturing operating channel
  * @TXRX_HOST_STATS_MAX:
  */
 enum cdp_host_txrx_stats {
@@ -351,6 +367,7 @@ enum cdp_host_txrx_stats {
 	TXRX_SOC_WBM_IDLE_HPTP_DUMP = 16,
 	TXRX_SRNG_USAGE_WM_STATS = 17,
 	TXRX_PEER_STATS   = 18,
+	TXRX_LPC_COC_STATS = 19,
 	TXRX_HOST_STATS_MAX,
 };
 
@@ -533,12 +550,24 @@ enum ol_txrx_peer_state {
  * @peer_id: Peer ID
  * @state: peer state
  * @mld_peer: whether is mld peer
+ * @txpt_classify_idx_valid: Is txpt_classify_idx valid
+ * @txpt_classify_idx: peer msdu queue flow_index
+ * @is_peer_assoc_done: peer assoc state
+ * @ast_idx: peer ast index
  */
 struct cdp_peer_output_param {
 	uint8_t vdev_id;
 	uint16_t peer_id;
 	enum ol_txrx_peer_state state;
 	bool mld_peer;
+#ifdef CONFIG_BORON
+	bool txpt_classify_idx_valid;
+	uint8_t txpt_classify_idx;
+#endif
+#ifdef DRIVER_PASSTHRU_MODE
+	uint8_t is_peer_assoc_done;
+	uint16_t ast_idx;
+#endif
 };
 
 /**
@@ -663,10 +692,12 @@ struct cdp_mscs_params {
 /**
  * enum cdp_peer_event - Peer events
  * @CDP_PEER_EVENT_MAP: Peer map event
+ * @CDP_PEER_EVENT_MLO_MAP: MLO Peer map event
  * @CDP_PEER_EVENT_UNMAP: Peer unmap event
  */
 enum cdp_peer_event {
 	CDP_PEER_EVENT_MAP,
+	CDP_PEER_EVENT_MLO_MAP,
 	CDP_PEER_EVENT_UNMAP,
 };
 
@@ -1172,10 +1203,10 @@ typedef void (*ol_txrx_pktdump_cb)(ol_txrx_soc_handle soc,
 /**
  * typedef ol_txrx_get_tsf_time() - callback to get tsf time
  * @osif_dev:
- * @input_time:
+ * @qtime:
  * @tsf_time:
  */
-typedef QDF_STATUS(*ol_txrx_get_tsf_time)(void *osif_dev, uint64_t input_time,
+typedef QDF_STATUS(*ol_txrx_get_tsf_time)(void *osif_dev, uint64_t qtime,
 					  uint64_t *tsf_time);
 
 /**
@@ -1361,6 +1392,10 @@ struct cdp_soc_t {
  * @CDP_CONFIG_MLD_PEER_VDEV: Change MLD peer's vdev
  * @CDP_CONFIG_PEER_FREQ: Set peer frequency
  * @CDP_CONFIG_PEER_DMS: Dms capability of peer
+ * @CDP_CONFIG_TX_PKT_INFO: TX packet count
+ * @CDP_CONFIG_RX_PKT_INFO: RX packet count
+ * @CDP_CONFIG_PEER_BW: configure peer bandwidth
+ * @CDP_CONFIG_PEER_ASSOC_STATE: set peer assoc state
  */
 enum cdp_peer_param_type {
 	CDP_CONFIG_NAWDS,
@@ -1370,6 +1405,10 @@ enum cdp_peer_param_type {
 	CDP_CONFIG_MLD_PEER_VDEV,
 	CDP_CONFIG_PEER_FREQ,
 	CDP_CONFIG_PEER_DMS,
+	CDP_CONFIG_TX_PKT_INFO,
+	CDP_CONFIG_RX_PKT_INFO,
+	CDP_CONFIG_PEER_BW,
+	CDP_CONFIG_PEER_ASSOC_STATE,
 };
 
 /**
@@ -1409,6 +1448,11 @@ enum cdp_peer_param_type {
  * @CDP_CONFIG_RXDMA_BUF_RING_SIZE: RXDMA buffer ring size configure
  * @CDP_CONFIG_DELAY_STATS: set/get delay stats
  * @CDP_CONFIG_MON_FCS_CAP: Set FCS monitor capture
+ * @CDP_CONFIG_MON_VERSION: SET monitor version
+ * @CDP_CONFIG_CUST_BEGIN: Customer enum begin
+ * @CDP_CONFIG_CUST_END: Customer enum end
+ * @CDP_CONFIG_LAST: Last enum
+ * @CDP_CONFIG_MAX: Max enum
  */
 enum cdp_pdev_param_type {
 	CDP_CONFIG_DEBUG_SNIFFER,
@@ -1445,6 +1489,13 @@ enum cdp_pdev_param_type {
 	CDP_CONFIG_RXDMA_BUF_RING_SIZE,
 	CDP_CONFIG_DELAY_STATS,
 	CDP_CONFIG_MON_FCS_CAP,
+	CDP_CONFIG_MON_VERSION,
+
+	/* Add QCA enums above this */
+	CDP_CONFIG_CUST_BEGIN,
+	CDP_CONFIG_CUST_END,
+	CDP_CONFIG_LAST,
+	CDP_CONFIG_MAX = CDP_CONFIG_LAST - 1,
 };
 
 /**
@@ -1457,6 +1508,8 @@ enum cdp_pdev_param_type {
  * @cdp_peer_param_in_twt: in TWT session or not
  * @cdp_peer_param_nac: Enable nac
  * @cdp_peer_param_freq: Peer frequency
+ * @cdp_peer_param_bw: peer bandwidth
+ * @cdp_peer_param_assoc_done: peer assoc param
  *
  * @cdp_vdev_param_nawds: set nawds enable/disable
  * @cdp_vdev_param_mcast_en: enable/disable multicast enhancement
@@ -1556,6 +1609,9 @@ enum cdp_pdev_param_type {
  * @cdp_scan_radio_support: Set scan radio support capability
  * @cdp_monitor_version: monitor version
  * @cdp_tx_vdev_nss_support: Vdev Tx NSS report support
+ * @pkt_info.peer_id: ID of the peer
+ * @pkt_info.pkts: packet count
+ * @cdp_passthru_ampdu_support: passthru ampdu support
  */
 typedef union cdp_config_param_t {
 	/* peer params */
@@ -1565,6 +1621,8 @@ typedef union cdp_config_param_t {
 	uint8_t cdp_peer_param_nac;
 	bool cdp_peer_param_in_twt;
 	uint32_t cdp_peer_param_freq;
+	enum cdp_peer_bw cdp_peer_param_bw;
+	uint8_t cdp_peer_param_assoc_done;
 
 	/* vdev params */
 	bool cdp_vdev_param_wds;
@@ -1685,6 +1743,12 @@ typedef union cdp_config_param_t {
 	bool cdp_scan_radio_support;
 	uint8_t cdp_monitor_version;
 	bool cdp_tx_vdev_nss_support;
+	struct {
+		uint16_t peer_id;
+		struct cdp_pkt_info pkts;
+	} pkt_info;
+	bool cdp_dyn_resource_mgr_support;
+	bool cdp_passthru_ampdu_support;
 } cdp_config_param_type;
 
 /**
@@ -1876,6 +1940,8 @@ enum cdp_vdev_param_type {
  * @CDP_SCAN_RADIO_SUPPORT: Scan Radio capability
  * @CDP_SAWF_MSDUQ_RECLAIM_SUPPORT: To initiate msduq reclaim related functions
  * @CDP_VDEV_TX_NSS_SUPPORT: FW Support vdev Tx NSS command
+ * @CDP_DYN_RESOURCE_MGR_SUPPORT: Dynamic RX buffer allocation support
+ * @CDP_CFG_PASSTHRU_AMPDU_SUPPORT: Passthru ampdu support
  */
 enum cdp_psoc_param_type {
 	CDP_ENABLE_RATE_STATS,
@@ -1914,6 +1980,8 @@ enum cdp_psoc_param_type {
 	CDP_SAWF_MSDUQ_RECLAIM_SUPPORT,
 #endif
 	CDP_VDEV_TX_NSS_SUPPORT,
+	CDP_DYN_RESOURCE_MGR_SUPPORT,
+	CDP_CFG_PASSTHRU_AMPDU_SUPPORT,
 };
 
 #ifdef CONFIG_AP_PLATFORM
@@ -2124,6 +2192,16 @@ enum cdp_stat_update_type {
 };
 
 /**
+ * enum cdp_haps_state - Different HAPS states
+ * @STATE_UNPAUSE: unpause state
+ * @STATE_PAUSE: pause state
+ */
+enum cdp_haps_state {
+	STATE_UNPAUSE = 0,
+	STATE_PAUSE
+};
+
+/**
  * struct cdp_tx_sojourn_stats - Tx sojourn stats
  * @ppdu_seq_id: ppdu_seq_id from tx completion
  * @avg_sojourn_msdu: average sojourn msdu time
@@ -2287,6 +2365,8 @@ struct cdp_delayed_tx_completion_ppdu_user {
  * @msduq_bitmap: msduq bitmap
  * @rts_success: rts success
  * @rts_failure: rts failure
+ * @tx_pwr_multiplier: tx power multiplier
+ * @tx_pwr: transmit power
  */
 struct cdp_tx_completion_ppdu_user {
 	uint32_t completion_status:8,
@@ -2396,6 +2476,8 @@ struct cdp_tx_completion_ppdu_user {
 	uint8_t mprot_type:3,
 		rts_success:1,
 		rts_failure:1;
+	uint8_t tx_pwr_multiplier;
+	int8_t tx_pwr;
 };
 
 /**
@@ -2560,6 +2642,7 @@ struct cdp_tx_mgmt_comp_info {
  * @phy_ppdu_tx_time_us: Phy per PPDU TX duration
  * @ppdu_bytes: accumulated bytes per ppdu for mem limit feature
  * @htt_seq_type: Seq type
+ * @chain_mask: chain mask for the PPDU
  * @txmode_type: tx mode type UL/DL
  * @txmode: tx mode
  * @num_ul_users: Number of UL expected users
@@ -2614,6 +2697,7 @@ struct cdp_tx_completion_ppdu {
 	uint16_t phy_ppdu_tx_time_us;
 	uint32_t ppdu_bytes;
 	uint8_t htt_seq_type;
+	uint32_t chain_mask;
 	uint8_t txmode_type;
 	uint8_t txmode;
 	uint32_t num_ul_users;
@@ -3079,6 +3163,28 @@ struct cdp_txrx_stats_req {
 	char		*peer_addr;
 };
 
+#ifdef WLAN_LOCAL_PKT_CAPTURE_SUBFILTER
+/**
+ * struct cdp_subfilter_monitor_filter - monitor subfilter info
+ * @data_tx_frame_filter: Subfilter configuration for TX DATA
+ * @data_rx_frame_filter: Subfilter configuration for RX DATA
+ * @mgmt_tx_frame_filter: Subfilter configuration for TX MGMT
+ * @mgmt_rx_frame_filter: Subfilter configuration for RX MGMT
+ * @ctrl_tx_frame_filter: Subfilter configuration for TX CTRL
+ * @ctrl_rx_frame_filter: Subfilter configuration for RX CTRL
+ * @connected_beacon_interval: Interval for connected beacon
+ */
+
+struct cdp_subfilter_monitor_filter {
+	uint32_t data_tx_frame_filter;
+	uint32_t data_rx_frame_filter;
+	uint32_t mgmt_tx_frame_filter;
+	uint32_t mgmt_rx_frame_filter;
+	uint32_t ctrl_tx_frame_filter;
+	uint32_t ctrl_rx_frame_filter;
+	uint32_t connected_beacon_interval;
+};
+#endif
 /**
  * struct cdp_monitor_filter - monitor filter info
  * @mode: set filter mode
@@ -3091,6 +3197,7 @@ struct cdp_txrx_stats_req {
  * @fpmo_mgmt : set Filter Pass and Monitor Other MGMT Configuration
  * @fpmo_ctrl : set Filter Pass and Monitor Other CTRL Configuration
  * @fpmo_data : set Filter Pass and Monitor Other DATA Configuration
+ * @fp_subfilter: set Filter Pass subfilter configuration
  */
 struct cdp_monitor_filter {
 	uint16_t mode;
@@ -3103,6 +3210,9 @@ struct cdp_monitor_filter {
 	uint16_t fpmo_mgmt;
 	uint16_t fpmo_ctrl;
 	uint16_t fpmo_data;
+#ifdef WLAN_LOCAL_PKT_CAPTURE_SUBFILTER
+	struct cdp_subfilter_monitor_filter fp_subfilter;
+#endif
 };
 
 /**

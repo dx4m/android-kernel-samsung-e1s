@@ -28,10 +28,16 @@
 # define CONKEEPALIVE_INTERVAL_MIN 0
 # define CONKEEPALIVE_INTERVAL_MAX 120
 # define CONKEEPALIVE_INTERVAL_DEFAULT 30
+#define CFG_MLO_PREFER_PERCENTAGE_MIN -29
+#define CFG_MLO_PREFER_PERCENTAGE_MAX 20
+#define CFG_MLO_PREFER_PERCENTAGE_DEFAULT 10
 #else
 # define CONKEEPALIVE_INTERVAL_MIN 0
 # define CONKEEPALIVE_INTERVAL_MAX 1000
 # define CONKEEPALIVE_INTERVAL_DEFAULT 30
+#define CFG_MLO_PREFER_PERCENTAGE_MIN 0
+#define CFG_MLO_PREFER_PERCENTAGE_MAX 30
+#define CFG_MLO_PREFER_PERCENTAGE_DEFAULT 10
 #endif
 /*
  * <ini>
@@ -676,9 +682,9 @@
  */
 #define CFG_MLO_PREFER_PERCENTAGE CFG_INI_INT(\
 			"RoamCommon_Mlo_TpPrefer", \
-			0, \
-			30, \
-			10,\
+			CFG_MLO_PREFER_PERCENTAGE_MIN, \
+			CFG_MLO_PREFER_PERCENTAGE_MAX, \
+			CFG_MLO_PREFER_PERCENTAGE_DEFAULT,\
 			CFG_VALUE_OR_DEFAULT, \
 			"mlo prefer percentage")
 
@@ -716,32 +722,6 @@
 #define CFG_MLO_SAME_LINK_MLD_ADDR_CFG CFG(CFG_MLO_SAME_LINK_MLD_ADDR)
 #else
 #define CFG_MLO_SAME_LINK_MLD_ADDR_CFG
-#endif
-
-/*
- * <ini>
- * eht_disable_punct_in_us_lpi - Flag to Disable eht puncture in US LPI mode
- * @Min: false
- * @Max: true
- * @Default: false
- *
- * Related: None
- *
- * Supported Feature: 802.11be protocol
- *
- * Usage: Internal
- *
- * </ini>
- */
-#define CFG_EHT_DISABLE_PUNCT_IN_US_LPI \
-	CFG_BOOL("eht_disable_punct_in_us_lpi", \
-		 false, \
-		 "Disable eht puncture in US LPI mode")
-
-#ifdef WLAN_FEATURE_11BE
-#define CFG_EHT_DISABLE_PUNCT_IN_US_LPI_CFG CFG(CFG_EHT_DISABLE_PUNCT_IN_US_LPI)
-#else
-#define CFG_EHT_DISABLE_PUNCT_IN_US_LPI_CFG
 #endif
 
 #ifdef WLAN_FEATURE_11BE_MLO
@@ -822,7 +802,6 @@
 	CFG_MLO_SUPPORT_LINK_BAND_CFG \
 	CFG_MLO_PREFER_PERCENTAGE_CFG \
 	CFG_MLO_SAME_LINK_MLD_ADDR_CFG \
-	CFG_EHT_DISABLE_PUNCT_IN_US_LPI_CFG \
 	CFG_MLO_MLO_5GL_5GH_MLSR_CFG \
 	CFG_MLO_EPCS_SUPPORT_ENABLE_CFG
 #endif /* CFG_MLME_STA_H__ */

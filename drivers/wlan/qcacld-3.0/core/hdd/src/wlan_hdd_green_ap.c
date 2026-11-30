@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2018, 2020 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -35,6 +35,7 @@
 #include "wlan_lmac_if_def.h"
 #include <wlan_dcs_ucfg_api.h>
 #include "wlan_hdd_dcs.h"
+#include <cfg_mlme_vht_caps.h>
 
 /**
  * hdd_green_ap_check_enable() - to check whether to enable green ap or not
@@ -103,8 +104,7 @@ int hdd_green_ap_start_state_mc(struct hdd_context *hdd_ctx,
 	bool enable_green_ap = false;
 	uint8_t num_sap_sessions = 0, num_p2p_go_sessions = 0, ret = 0;
 	QDF_STATUS status;
-	bool bval = false;
-	uint8_t ps_enable;
+	uint8_t enable_mimo = WLAN_MIMO_CAP_DISABLE, ps_enable;
 
 	cfg = hdd_ctx->config;
 	if (!cfg) {
@@ -112,15 +112,14 @@ int hdd_green_ap_start_state_mc(struct hdd_context *hdd_ctx,
 		return -EINVAL;
 	}
 
-	status = ucfg_mlme_get_vht_enable2x2(hdd_ctx->psoc, &bval);
+	status = ucfg_mlme_get_vht_mimo_cap(hdd_ctx->psoc, &enable_mimo);
 	if (!QDF_IS_STATUS_SUCCESS(status)) {
 		hdd_err("unable to get vht_enable2x2");
 		return -EINVAL;
 	}
 
-	if (!bval) {
+	if (!enable_mimo)
 		hdd_debug(" 2x2 not enabled");
-	}
 
 	if (QDF_IS_STATUS_ERROR(ucfg_green_ap_get_ps_config(hdd_ctx->pdev,
 							     &ps_enable)))
@@ -247,6 +246,7 @@ __wlan_hdd_enter_sap_low_pwr_mode(struct wiphy *wiphy,
 	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_DOZED_AP_MAX + 1];
 	struct sk_buff *skb;
 	uint8_t vdev_id;
+	uint8_t mac_id;
 
 	hdd_enter_dev(wdev->netdev);
 
@@ -285,9 +285,16 @@ __wlan_hdd_enter_sap_low_pwr_mode(struct wiphy *wiphy,
 	hdd_debug("Cookie id received : %llu", cookie_id);
 
 	vdev_id = wlan_vdev_get_id(adapter->deflink->vdev);
+	status = policy_mgr_get_mac_id_by_session_id(hdd_ctx->psoc, vdev_id,
+						     &mac_id);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		hdd_err("unable to get mac id");
+		return -EINVAL;
+	}
+
 	wlan_hdd_enable_disable_dcs_cmd(
 				hdd_ctx->psoc,
-				wlan_objmgr_pdev_get_pdev_id(hdd_ctx->pdev),
+				mac_id,
 				vdev_id, lp_flags);
 
 	len = NLMSG_HDRLEN;

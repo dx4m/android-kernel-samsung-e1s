@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2015, 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -589,6 +589,19 @@ QDF_STATUS cm_process_join_req(struct cm_vdev_join_req *join_req);
 QDF_STATUS
 cm_remove_force_bss_on_join_fail(struct cm_vdev_join_req *join_req);
 
+#if defined(WLAN_FEATURE_11BE_MLO)
+/**
+ * cm_get_pre_auth_mld_addr - Get mld address from preauth list
+ * @mac: pointer to mac object
+ * @peer_addr : input peer link address
+ * @mld_addr: output mld address
+ *
+ * Return: None
+ */
+void cm_get_pre_auth_mld_addr(struct mac_context *mac,
+			      uint8_t *peer_addr,
+			      uint8_t *mld_addr);
+#endif
 #ifdef WLAN_FEATURE_HOST_ROAM
 /**
  * cm_process_preauth_req() - Process preauth request
@@ -790,13 +803,15 @@ cm_send_rso_stop(struct wlan_objmgr_vdev *vdev)
 #ifdef WLAN_FEATURE_11BE_MLO
 /**
  * cm_get_ml_partner_info() - Fill ML partner info from scan entry
- * @pdev: PDEV object
+ * @psoc: psoc object
  * @conn_req: Connect request pointer
+ * @mlo_support_link_num: Supported Link Count
  *
  * Return: QDF_STATUS
  */
 QDF_STATUS
-cm_get_ml_partner_info(struct wlan_objmgr_pdev *pdev,
-		       struct cm_connect_req *conn_req);
+cm_get_ml_partner_info(struct wlan_objmgr_psoc *psoc,
+		       struct cm_connect_req *conn_req,
+		       uint8_t mlo_support_link_num);
 #endif
 #endif /* __WLAN_CM_VDEV_API_H__ */

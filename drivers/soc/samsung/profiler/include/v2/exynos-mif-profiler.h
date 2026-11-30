@@ -5,6 +5,10 @@
 
 /* Result during profile time */
 
+#define PROFILER_MIF_MAIN_THR 1600
+#define PROFILER_MIF_RATIO_THR 48
+#define PROFILER_MIF_STAY_COUNTER 15
+
 struct mif_freq_state {
 	u64		sum;
 	u64		avg;
@@ -39,6 +43,11 @@ static struct profiler {
 
 	const char			*tz_name;		/* currently do not use in MIF */
 	struct thermal_zone_device	*tz;			/* currently do not use in MIF */
+
+	const char *bts_name;
+	s32 bts_id;
+	struct bts_bw bts_bw;
+	int bts_stay;
 
 	struct freq_cstate		fc;			/* latest time_in_state info */
 	struct freq_cstate_snapshot	fc_snap[NUM_OF_USER];	/* previous time_in_state info */

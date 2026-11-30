@@ -76,6 +76,15 @@ void mlo_get_soc_list(struct wlan_objmgr_psoc **soc_list, uint8_t grp_id,
 		      uint8_t tot_socs, enum MLO_SOC_LIST curr);
 
 /**
+ * mlo_set_soc_list() - API to set the SOC participating in MLO
+ * @grp_id: ID of the required mlo group
+ * @psoc: Soc to be added in the list.
+ *
+ * Return: None
+ */
+void mlo_set_soc_list(uint8_t grp_id, struct wlan_objmgr_psoc *psoc);
+
+/**
  * mlo_setup_update_soc_id_list() - API to update the list of SOCs ids
  *                                  participating in that MLO group
  * @grp_id: ID of the required mlo group
@@ -144,6 +153,20 @@ void mlo_setup_update_num_links(struct wlan_objmgr_psoc *psoc,
  */
 void mlo_setup_update_chip_info(struct wlan_objmgr_psoc *psoc, uint8_t chip_id,
 				uint8_t *adj_chip_id);
+
+/**
+ * mlo_set_3_link_forced_primary_umac() - API to force primary_umac
+ *
+ * @ml_peer: mlo peer
+ * @link_vdevs: list of link vdevs
+ * @psoc_id: Return the PSOC-ID to force the primary umac
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS mlo_set_3_link_forced_primary_umac(
+		struct wlan_mlo_peer_context *ml_peer,
+		struct wlan_objmgr_vdev *link_vdevs[],
+		uint8_t *psoc_id);
 
 /**
  * mlo_chip_adjacent() - API to return if two chips are adjacent
@@ -377,5 +400,6 @@ void mlo_update_wsi_remap_support(struct wlan_objmgr_psoc *psoc,
 				  bool wsi_remap_support)
 {
 }
+
 #endif /* WLAN_MLO_MULTI_CHIP */
 #endif /* _WLAN_MLO_MGR_SETUP_H_ */

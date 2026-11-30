@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2013-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -33,6 +33,9 @@
 #include <qdf_tracepoint.h>
 #include <qdf_pkt_add_timestamp.h>
 #include "wlan_dp_public_struct.h"
+#ifdef NDP_TX_BW_FLOW_CTRL
+#include "wlan_hdd_nan_datapath.h"
+#endif
 
 struct hdd_netif_queue_history;
 struct hdd_context;
@@ -133,27 +136,22 @@ void hdd_tx_timeout(struct net_device *dev);
  * Return: None
  */
 void hdd_tsf_timestamp_rx(hdd_cb_handle ctx, qdf_nbuf_t netbuf);
-
-/**
- * hdd_get_tsf_time_cb() - HDD helper function to get TSF time
- * @netdev: netdev
- * @input_time: Input time
- * @tsf_time: time from TFS module
- *
- * Return: None
- */
-void hdd_get_tsf_time_cb(qdf_netdev_t netdev, uint64_t input_time,
-			 uint64_t *tsf_time);
 #else
 static inline
 void hdd_tsf_timestamp_rx(hdd_cb_handle ctx, qdf_nbuf_t netbuf) { }
 
-static inline
-void hdd_get_tsf_time_cb(qdf_netdev_t netdev, uint64_t input_time,
-			 uint64_t *tsf_time)
-{
-}
 #endif
+
+/**
+ * hdd_get_tsf_time_cb() - HDD helper function to get TSF time
+ * @netdev: netdev
+ * @qtime: qtime
+ * @tsf_time: time from TFS module
+ *
+ * Return: None
+ */
+void hdd_get_tsf_time_cb(qdf_netdev_t netdev, uint64_t qtime,
+			 uint64_t *tsf_time);
 
 /**
  * hdd_legacy_gro_get_napi() - HDD function to get napi in legacy gro case
@@ -411,6 +409,30 @@ void wlan_hdd_set_tx_flow_info(void);
 #else
 static inline void wlan_hdd_set_tx_flow_info(void)
 {
+}
+#endif
+
+#ifdef NDP_TX_BW_FLOW_CTRL
+/**
+ * wlan_hdd_get_txq_info_for_ac() - Get tx queue information for access category
+ * @adapter: pointer to hdd adapter
+ * @ac: access category
+ * @txq_base_idx: tx queue base index for ac
+ * @num_queues: num of tx queues
+ *
+ * Return: None
+ */
+void wlan_hdd_get_txq_info_for_ac(struct hdd_adapter *adapter,
+				  enum hdd_wmm_linuxac ac,
+				  uint8_t *txq_base_idx, uint8_t *num_queues);
+#else
+static inline
+void wlan_hdd_get_txq_info_for_ac(struct hdd_adapter *adapter,
+				  enum hdd_wmm_linuxac ac,
+				  uint8_t *txq_base_idx, uint8_t *num_queues)
+{
+	*num_queues = TX_QUEUES_PER_AC;
+	*txq_base_idx = TX_GET_NON_HI_PRIO_QUEUE_IDX(ac, 0);
 }
 #endif
 #endif /* end #if !defined(WLAN_HDD_TX_RX_H) */

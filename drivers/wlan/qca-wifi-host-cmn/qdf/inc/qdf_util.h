@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2014-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -93,6 +93,7 @@ typedef __qdf_page_t qdf_page_t;
  * @expr: expression to test
  */
 #define qdf_assert_always(expr)  __qdf_assert(expr)
+#define qdf_assert_perf(expr)  __qdf_assert_perf(expr)
 
 /**
  * qdf_assert_with_debug - invoke function to dump needed info before assert
@@ -148,6 +149,8 @@ typedef __qdf_page_t qdf_page_t;
 	((mac1)->bytes[3] == (mac2)->bytes[3] && \
 	 (mac1)->bytes[4] == (mac2)->bytes[4] && \
 	 (mac1)->bytes[5] == (mac2)->bytes[5])
+
+#define BITS_IN_A_BYTE 8
 
 /* Get number of bits from the index bit */
 #define QDF_GET_BITS(_val, _index, _num_bits) \
@@ -985,6 +988,19 @@ static inline int qdf_ffs64(uint64_t x)
 static inline int qdf_get_smp_processor_id(void)
 {
 	return __qdf_get_smp_processor_id();
+}
+
+/**
+ * qdf_get_raw_smp_processor_id() - Get the current CPU id
+ *
+ * This API should be called with pre-emption disabled,
+ * otherwise the value will be stale at use.
+ *
+ * Return: current CPU id
+ */
+static inline int qdf_get_raw_smp_processor_id(void)
+{
+	return __qdf_get_raw_smp_processor_id();
 }
 
 /**

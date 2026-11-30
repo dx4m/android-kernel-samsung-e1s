@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  * SPDX-License-Identifier: ISC
  */
 
@@ -15,6 +15,12 @@
 #include <cdp_txrx_cmn.h>
 #include <cdp_txrx_ctrl.h>
 #include "cfg_ucfg_api.h"
+
+/*DP resource MAP used in resource level selection*/
+static struct wlan_dp_resource_map dp_resource_map[] = {
+	{RESOURCE_LVL_1, RESOURCE_LVL_1_TPUT_MBPS, RESOURCE_LVL_1_RX_BUFFERS},
+	{RESOURCE_LVL_2, RESOURCE_LVL_2_TPUT_MBPS, RESOURCE_LVL_2_RX_BUFFERS},
+};
 
 static uint64_t
 wlan_dp_resource_mgr_phymode_to_tput(enum wlan_phymode phymode)
@@ -138,6 +144,15 @@ wlan_dp_resource_mgr_post_downscale_resource_req(
 	struct dp_rx_refill_thread *refill_thread;
 	struct dp_txrx_handle *dp_ext_hdl;
 
+	/*
+	 * Refill thread got de-inited first due to dp cleanup
+	 * so, downscale request can be skipped.
+	 */
+	if (rsrc_ctx->refill_thread_deinit) {
+		dp_info("Downscale not required as refill de-init done");
+		return;
+	}
+
 	if (delay_req) {
 		dp_rsrc_mgr_debug("DP rsrc mgr downscale req dealyed to timer ctx");
 		qdf_timer_mod(&rsrc_ctx->timer,
@@ -185,7 +200,7 @@ wlan_dp_resource_mgr_timer_handler(void *arg)
 	req_rx_buff_descs = rsrc_ctx->cur_rsrc_map[rsrc_level].num_rx_buffers;
 
 	if (cur_req_rx_buff_descs > req_rx_buff_descs) {
-		dp_info("Downscale required cur_rx_buf:%u to req_rx_buf:%u",
+		dp_info("Downscale required cur_rx_buf:%llu to req_rx_buf:%llu",
 			cur_req_rx_buff_descs, req_rx_buff_descs);
 		wlan_dp_resource_mgr_post_downscale_resource_req(rsrc_ctx,
 								 false);
@@ -223,7 +238,7 @@ void wlan_dp_resource_mgr_downscale_resources(void)
 			  in_use_rx_buff_descs, req_rx_buff_descs);
 
 	if (cur_req_rx_buff_descs > req_rx_buff_descs) {
-		dp_info("Downscaling cur_rx_buf:%u to req_rx_buf:%u",
+		dp_info("Downscaling cur_rx_buf:%llu to req_rx_buf:%llu",
 			cur_req_rx_buff_descs, req_rx_buff_descs);
 		status = cdp_set_req_buff_descs(cdp_soc, req_rx_buff_descs, 0);
 		if (QDF_IS_STATUS_ERROR(status))
@@ -272,7 +287,7 @@ void wlan_dp_resource_mgr_upscale_resources(
 			additional_rx_buffers = (req_rx_buff_descs -
 				in_use_rx_buff_descs);
 
-		dp_info("Upscaling cur_rx_buf:%u req_rx_buf:%u additional:%u",
+		dp_info("Upscaling cur_rx_buf:%llu req_rx_buf:%llu additional:%llu",
 			cur_req_rx_buff_descs, req_rx_buff_descs,
 			additional_rx_buffers);
 	}
@@ -287,7 +302,7 @@ void wlan_dp_resource_mgr_upscale_resources(
 		num_alloc_buff = cdp_buffers_replenish_on_demand(cdp_soc,
 							 batch_count, 0);
 		if (!num_alloc_buff) {
-			dp_err("failed to allocate rx buffers, count:%u",
+			dp_err("failed to allocate rx buffers, count:%llu",
 			       batch_count);
 			break;
 		}
@@ -302,7 +317,7 @@ void wlan_dp_resource_mgr_upscale_resources(
 	}
 
 	if (additional_rx_buffers)
-		dp_err("Upscale request deficit:%u", additional_rx_buffers);
+		dp_err("Upscale request deficit:%llu", additional_rx_buffers);
 }
 
 static uint32_t
@@ -557,7 +572,7 @@ wlan_dp_resource_mgr_select_resource_level(
 	else
 		dp_info("Resource level change not required");
 
-	dp_info("Resource level:%u selected for tput:%u req_tput:%u",
+	dp_info("Resource level:%u selected for tput:%llu req_tput:%llu",
 		rsrc_ctx->cur_resource_level, rsrc_ctx->cur_max_tput,
 		total_tput);
 }
@@ -711,7 +726,8 @@ wlan_dp_resource_mgr_notify_ndp_channel_info(
 {
 	struct wlan_dp_peer_priv_context *priv_ctx;
 	struct wlan_dp_resource_vote_node *vote_node;
-	enum QDF_OPMODE opmode = QDF_NDI_MODE;
+	struct  wlan_objmgr_vdev *vdev;
+	enum QDF_OPMODE opmode;
 	enum wlan_phymode mac0_phymode = 0, mac1_phymode = 0;
 	uint64_t mac0_tput = 0, mac1_tput = 0;
 	enum wlan_phymode host_phymode;
@@ -719,6 +735,20 @@ wlan_dp_resource_mgr_notify_ndp_channel_info(
 
 	if (!rsrc_ctx)
 		return;
+
+	vdev = wlan_peer_get_vdev(peer);
+	if (!vdev) {
+		dp_err("unable to get vdev ref from peer");
+		return;
+	}
+
+	opmode = wlan_vdev_mlme_get_opmode(vdev);
+	if (opmode != QDF_NDI_MODE) {
+		/*NDP_CONFIRM came on peer but vdev maps to different opmode*/
+		dp_err("NDP channel notify came for peer/vdev opmode not proper");
+		QDF_BUG(0);
+		return;
+	}
 
 	dp_rsrc_mgr_debug("NDP notify channel info called");
 	for (i = 0; i < num_channels; i++) {
@@ -740,6 +770,11 @@ wlan_dp_resource_mgr_notify_ndp_channel_info(
 
 	qdf_spin_lock_bh(&rsrc_ctx->rsrc_mgr_lock);
 	priv_ctx = dp_get_peer_priv_obj(peer);
+	if (!priv_ctx) {
+		qdf_spin_unlock_bh(&rsrc_ctx->rsrc_mgr_lock);
+		dp_err("DP peer priv ctx not present");
+		return;
+	}
 	if (priv_ctx->vote_node) {
 		vote_node = priv_ctx->vote_node;
 		if (vote_node->phymode0 == mac0_phymode &&
@@ -779,218 +814,16 @@ wlan_dp_resource_mgr_notify_ndp_channel_info(
 	vote_node->tput0 = mac0_tput;
 	vote_node->phymode1 = mac1_phymode;
 	vote_node->tput1 = mac1_tput;
+	vote_node->nan_vote = true;
 	wlan_dp_resource_mgr_list_insert_vote_node(&rsrc_ctx->nan_list,
 						   vote_node, opmode);
-	dp_info("NDP new node phymode0:%u tput0:%u phymode1:%u tput1:%u list_len:%u",
+	dp_info("NDP new node phymode0:%u tput0:%llu phymode1:%u tput1:%llu list_len:%u",
 		vote_node->phymode0, vote_node->tput0,
 		vote_node->phymode1, vote_node->tput1,
 		qdf_list_size(&rsrc_ctx->nan_list));
 select_max_phymodes:
 	wlan_dp_resource_mgr_select_max_phymodes(rsrc_ctx);
 	qdf_spin_unlock_bh(&rsrc_ctx->rsrc_mgr_lock);
-}
-
-static struct wlan_dp_resource_vote_node*
-wlan_dp_resource_mgr_find_ml_vote_node(qdf_list_t *mac_n_list,
-				       uint8_t *self_mac, uint8_t *remote_mac)
-{
-	struct wlan_dp_resource_vote_node *vote_node_cur;
-	qdf_list_node_t *cur_node = NULL, *next_node = NULL;
-	QDF_STATUS status;
-
-	status = qdf_list_peek_front(mac_n_list, &cur_node);
-	while (QDF_IS_STATUS_SUCCESS(status)) {
-		vote_node_cur = qdf_container_of(cur_node,
-				struct wlan_dp_resource_vote_node, node);
-
-		if ((qdf_mem_cmp(self_mac, &vote_node_cur->self_mac,
-			       QDF_MAC_ADDR_SIZE) == 0) &&
-		   (qdf_mem_cmp(remote_mac, &vote_node_cur->remote_mac,
-			       QDF_MAC_ADDR_SIZE) == 0)) {
-			return vote_node_cur;
-		}
-
-		status = qdf_list_peek_next(mac_n_list, cur_node, &next_node);
-		cur_node = next_node;
-		next_node = NULL;
-	}
-
-	return NULL;
-}
-
-static void
-wlan_dp_resource_mgr_handle_ml_sta_phymode_update(
-				struct wlan_dp_resource_mgr_ctx *rsrc_ctx,
-				struct wlan_objmgr_peer *peer)
-{
-	qdf_list_t *mac_n_list = &rsrc_ctx->mac_n_list;
-	struct wlan_dp_resource_vote_node *vote_node;
-	struct wlan_dp_resource_ml_vote_info *ml_vote_info = NULL;
-	uint8_t *self_mac =
-		wlan_vdev_mlme_get_macaddr(wlan_peer_get_vdev(peer));
-	uint8_t *remote_mac = wlan_peer_get_macaddr(peer);
-	enum wlan_phymode phymode;
-	struct mlo_link_info *link_info;
-	uint8_t link_info_iter;
-
-	/*vote is based on connected BSS peer*/
-	if (wlan_peer_get_peer_type(peer) != WLAN_PEER_AP)
-		return;
-
-	qdf_spin_lock_bh(&rsrc_ctx->rsrc_mgr_lock);
-	/*Vote node is part of list, update existing phymode*/
-	vote_node = wlan_dp_resource_mgr_find_ml_vote_node(mac_n_list, self_mac,
-							   remote_mac);
-	if (vote_node) {
-		/*Increment refcount only for first time set phymode*/
-		if (vote_node->vdev_id == WLAN_INVALID_VDEV_ID) {
-			qdf_atomic_inc(&vote_node->ml_vote_info->ref_cnt);
-			vote_node->vdev_id = wlan_vdev_get_id(wlan_peer_get_vdev(peer));
-			dp_info("Partner link assoc ref_cnt:%u",
-				qdf_atomic_read(&vote_node->ml_vote_info->ref_cnt));
-		}
-
-		phymode = wlan_peer_get_phymode(peer);
-		if (vote_node->phymode == phymode) {
-			qdf_spin_unlock_bh(&rsrc_ctx->rsrc_mgr_lock);
-			return;
-		}
-		vote_node->phymode = phymode;
-		vote_node->tput =
-			wlan_dp_resource_mgr_phymode_to_tput(phymode);
-
-		/*
-		 * Removing from the sorted list, since phymode changed.
-		 * Adding to list in based on new phymode throughput value.
-		 */
-		qdf_list_remove_node(mac_n_list, &vote_node->node);
-		wlan_dp_resource_mgr_list_insert_vote_node(mac_n_list,
-							   vote_node,
-							   QDF_STA_MODE);
-		goto select_max_phymodes;
-	}
-
-	/*
-	 * vote node is not part of list, first link assoc happening
-	 * fetch partner links and add vote nodes for all the links.
-	 */
-	link_info = mlo_mgr_get_ap_link(wlan_peer_get_vdev(peer));
-	if (!link_info) {
-		qdf_spin_unlock_bh(&rsrc_ctx->rsrc_mgr_lock);
-		dp_err("Resource mgr not able to get STA ML link info");
-		return;
-	}
-
-	for (link_info_iter = 0; link_info_iter < WLAN_MAX_ML_BSS_LINKS;
-	     link_info_iter++) {
-		if (qdf_is_macaddr_zero(&link_info->ap_link_addr))
-			break;
-
-		vote_node = qdf_mem_malloc(sizeof(*vote_node));
-		if (!vote_node) {
-			dp_err("Failed to allocate memory for resource vote node");
-			break;
-		}
-
-		/*Allocate common STA ML info*/
-		if (!ml_vote_info) {
-			ml_vote_info = qdf_mem_malloc(sizeof(struct wlan_dp_resource_ml_vote_info));
-			if (!ml_vote_info) {
-				qdf_mem_free(vote_node);
-				dp_err("Failed to allocate memory for resource vote node");
-					break;
-			}
-		}
-
-		ml_vote_info->num_links++;
-		vote_node->ml_vote_info = ml_vote_info;
-		vote_node->phymode = link_info->link_chan_info->ch_phymode;
-		vote_node->tput = wlan_dp_resource_mgr_phymode_to_tput(vote_node->phymode);
-		vote_node->mac_id = UNKNOWN_MAC_ID;
-		vote_node->vdev_id = WLAN_INVALID_VDEV_ID;
-		qdf_copy_macaddr(&vote_node->self_mac, &link_info->link_addr);
-		qdf_copy_macaddr(&vote_node->remote_mac, &link_info->ap_link_addr);
-		if((qdf_mem_cmp(self_mac, &vote_node->self_mac,
-				QDF_MAC_ADDR_SIZE) == 0) &&
-				(qdf_mem_cmp(remote_mac, &vote_node->remote_mac,
-				QDF_MAC_ADDR_SIZE) == 0)) {
-			/*Main assoc link vote node ref count*/
-			vote_node->vdev_id = wlan_vdev_get_id(wlan_peer_get_vdev(peer));
-			qdf_atomic_inc(&ml_vote_info->ref_cnt);
-			dp_rsrc_mgr_debug("Main assoc link node added ref_cnt:%u", qdf_atomic_read(&ml_vote_info->ref_cnt));
-		}
-
-		wlan_dp_resource_mgr_list_insert_vote_node(mac_n_list,
-							   vote_node,
-							   QDF_STA_MODE);
-		link_info++;
-	}
-
-	dp_info("ML STA vote nodes added num_links:%u", link_info_iter);
-	if (!ml_vote_info) {
-		qdf_spin_unlock_bh(&rsrc_ctx->rsrc_mgr_lock);
-		dp_err("Resource mgr ML STA links not added");
-		return;
-	}
-
-select_max_phymodes:
-	wlan_dp_resource_mgr_select_max_phymodes(rsrc_ctx);
-	qdf_spin_unlock_bh(&rsrc_ctx->rsrc_mgr_lock);
-}
-
-static void
-wlan_dp_resource_mgr_handle_ml_sta_remove_phymode(
-				struct wlan_dp_resource_mgr_ctx *rsrc_ctx,
-				struct wlan_objmgr_peer *peer)
-{
-	qdf_list_t *mac_n_list = &rsrc_ctx->mac_n_list;
-	struct wlan_dp_resource_ml_vote_info *ml_vote_info = NULL;
-	uint8_t *self_mac =
-		wlan_vdev_mlme_get_macaddr(wlan_peer_get_vdev(peer));
-	uint8_t *remote_mac = wlan_peer_get_macaddr(peer);
-	struct wlan_dp_resource_vote_node *vote_node_cur;
-	qdf_list_node_t *cur_node = NULL, *next_node = NULL;
-	QDF_STATUS status;
-
-	dp_rsrc_mgr_debug("ML STA remove phymode called");
-	vote_node_cur = wlan_dp_resource_mgr_find_ml_vote_node(mac_n_list, self_mac,
-							       remote_mac);
-	if (!vote_node_cur) {
-		dp_rsrc_mgr_debug("ML STA vote node not present to remove");
-		return;
-	}
-	ml_vote_info = vote_node_cur->ml_vote_info;
-
-	if (vote_node_cur->vdev_id == WLAN_INVALID_VDEV_ID)
-		return;
-	vote_node_cur->vdev_id = WLAN_INVALID_VDEV_ID;
-	/*ML STA peer delete as part of link switch*/
-	if (!qdf_atomic_dec_and_test(&ml_vote_info->ref_cnt))
-		return;
-
-	/*ML STA disconnection, remove all link vote nodes*/
-	status = qdf_list_peek_front(mac_n_list, &cur_node);
-	while (QDF_IS_STATUS_SUCCESS(status)) {
-		vote_node_cur = qdf_container_of(cur_node,
-						 struct wlan_dp_resource_vote_node, node);
-
-		status = qdf_list_peek_next(mac_n_list, cur_node, &next_node);
-		if(vote_node_cur->ml_vote_info == ml_vote_info) {
-			qdf_list_remove_node(mac_n_list, &vote_node_cur->node);
-			qdf_mem_free(vote_node_cur);
-			ml_vote_info->num_links--;
-
-		}
-
-		cur_node = next_node;
-		next_node = NULL;
-	}
-
-	if (ml_vote_info->num_links)
-		dp_err("DP resource mgr ML link vote nodes are not in sync");
-	qdf_mem_free(ml_vote_info);
-
-	wlan_dp_resource_mgr_select_max_phymodes(rsrc_ctx);
 }
 
 static void
@@ -1016,10 +849,6 @@ wlan_dp_resource_mgr_phymode_update(struct wlan_objmgr_peer *peer, void *arg)
 	if (opmode == QDF_NDI_MODE)
 		return;
 
-	if ((opmode == QDF_STA_MODE) && wlan_peer_is_mlo(peer))
-		return wlan_dp_resource_mgr_handle_ml_sta_phymode_update(
-							rsrc_ctx, peer);
-
 	if ((opmode == QDF_SAP_MODE) || (opmode == QDF_P2P_GO_MODE)) {
 		/*
 		 * For SAP resource vote node is attached to self peer,
@@ -1036,6 +865,11 @@ wlan_dp_resource_mgr_phymode_update(struct wlan_objmgr_peer *peer, void *arg)
 
 	qdf_spin_lock_bh(&rsrc_ctx->rsrc_mgr_lock);
 	priv_ctx = dp_get_peer_priv_obj(vote_peer);
+	if (!priv_ctx) {
+		qdf_spin_unlock_bh(&rsrc_ctx->rsrc_mgr_lock);
+		dp_err("DP peer priv ctx not present");
+		return;
+	}
 	if (priv_ctx->vote_node) {
 		vote_node = priv_ctx->vote_node;
 		if (vote_node->phymode == vote_phymode) {
@@ -1115,8 +949,17 @@ wlan_dp_resource_mgr_vote_node_free(struct wlan_objmgr_peer *peer)
 
 	qdf_spin_lock_bh(&rsrc_ctx->rsrc_mgr_lock);
 	priv_ctx = dp_get_peer_priv_obj(vote_peer);
+	if (!priv_ctx) {
+		qdf_spin_unlock_bh(&rsrc_ctx->rsrc_mgr_lock);
+		dp_err("DP peer priv ctx not present");
+		return;
+	}
 	if (priv_ctx->vote_node) {
 		vote_node = priv_ctx->vote_node;
+		if (opmode != QDF_NDI_MODE && vote_node->nan_vote) {
+			dp_err("opmode not proper for nan vote resource");
+			QDF_BUG(0);
+		}
 		if (opmode == QDF_NDI_MODE)
 			qdf_list_remove_node(&rsrc_ctx->nan_list,
 					     &vote_node->node);
@@ -1125,15 +968,14 @@ wlan_dp_resource_mgr_vote_node_free(struct wlan_objmgr_peer *peer)
 				&rsrc_ctx->mac_list[vote_node->mac_id],
 				&vote_node->node);
 
-		dp_info("vote node freed on vdev_id:%u mac_id:%u list_len:%u",
+		dp_info("vote node freed on vdev_id:%u mac_id:%u list_len:%u nan_vote:%u",
 			wlan_vdev_get_id(vdev), vote_node->mac_id,
-			qdf_list_size(&rsrc_ctx->mac_list[vote_node->mac_id]));
+			qdf_list_size(&rsrc_ctx->mac_list[vote_node->mac_id]),
+			vote_node->nan_vote);
 		qdf_mem_free(vote_node);
 		priv_ctx->vote_node = NULL;
 		wlan_dp_resource_mgr_select_max_phymodes(rsrc_ctx);
-	} else if (opmode == QDF_STA_MODE)
-		wlan_dp_resource_mgr_handle_ml_sta_remove_phymode(rsrc_ctx,
-								  peer);
+	}
 
 	qdf_spin_unlock_bh(&rsrc_ctx->rsrc_mgr_lock);
 }
@@ -1154,10 +996,7 @@ void wlan_dp_resource_mgr_notify_vdev_mac_id_migration(
 		return;
 
 	dp_rsrc_mgr_debug("vdev migration came for opmode:%u", opmode);
-	/*ML-STA connections are mac_n_list no handling required*/
-	if (((opmode == QDF_STA_MODE) &&
-	    wlan_vdev_mlme_is_mlo_vdev(vdev)) ||
-			(opmode == QDF_NDI_MODE))
+	if (opmode == QDF_NDI_MODE)
 		return;
 
 	qdf_spin_lock_bh(&rsrc_ctx->rsrc_mgr_lock);
@@ -1165,7 +1004,7 @@ void wlan_dp_resource_mgr_notify_vdev_mac_id_migration(
 		wlan_objmgr_peer_get_ref(peer, WLAN_DP_ID);
 		/*If vote node is present then no active connection*/
 		priv_ctx = dp_get_peer_priv_obj(peer);
-		if (priv_ctx->vote_node) {
+		if (priv_ctx && priv_ctx->vote_node) {
 			dp_info("vote_node found for vdev_id:%u migration prev:%u new:%u",
 				wlan_vdev_get_id(vdev), old_mac_id, new_mac_id);
 			vote_node = priv_ctx->vote_node;
@@ -1217,6 +1056,27 @@ wlan_dp_resource_mgr_list_detach(struct wlan_dp_resource_mgr_ctx *rsrc_ctx)
 	qdf_list_destroy(&rsrc_ctx->nan_list);
 	for (i = 0; i < MAX_MAC_RESOURCES; i++)
 		qdf_list_destroy(&rsrc_ctx->mac_list[i]);
+}
+
+void
+wlan_dp_resource_mgr_notify_refill_thread_deinit(void)
+{
+	struct wlan_dp_psoc_context *dp_ctx;
+	struct wlan_dp_resource_mgr_ctx *rsrc_ctx;
+
+	dp_ctx =  dp_get_context();
+	if (!dp_ctx) {
+		dp_err("DP context is NULL");
+		return;
+	}
+
+	rsrc_ctx = dp_ctx->rsrc_mgr_ctx;
+	if (!rsrc_ctx)
+		return;
+
+	qdf_spin_lock_bh(&rsrc_ctx->rsrc_mgr_lock);
+	rsrc_ctx->refill_thread_deinit = true;
+	qdf_spin_unlock_bh(&rsrc_ctx->rsrc_mgr_lock);
 }
 
 void
@@ -1283,6 +1143,7 @@ void wlan_dp_resource_mgr_attach(struct wlan_dp_psoc_context *dp_ctx)
 	struct wlan_dp_resource_mgr_ctx *rsrc_ctx;
 	struct cdp_soc_t *cdp_soc = dp_ctx->cdp_soc;
 	cdp_config_param_type val = {0};
+	cdp_config_param_type set_val = {0};
 	QDF_STATUS status;
 	int i;
 
@@ -1342,6 +1203,15 @@ void wlan_dp_resource_mgr_attach(struct wlan_dp_psoc_context *dp_ctx)
 		goto attach_err;
 	}
 
+	set_val.cdp_dyn_resource_mgr_support = true;
+	status = cdp_txrx_set_psoc_param(dp_ctx->cdp_soc,
+					 CDP_DYN_RESOURCE_MGR_SUPPORT, set_val);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		dp_err("Failed to set dynamic resource mgr support status %d",
+		       status);
+		goto unregister_handler;
+	}
+
 	qdf_spinlock_create(&rsrc_ctx->rsrc_mgr_lock);
 	wlan_dp_resource_mgr_list_attach(rsrc_ctx);
 
@@ -1358,6 +1228,12 @@ void wlan_dp_resource_mgr_attach(struct wlan_dp_psoc_context *dp_ctx)
 		rsrc_ctx->mac_count);
 	return;
 
+unregister_handler:
+	status = wlan_objmgr_unregister_peer_phymode_change_notify_handler(
+			WLAN_COMP_DP, wlan_dp_resource_mgr_phymode_update,
+			rsrc_ctx);
+	if (QDF_IS_STATUS_ERROR(status))
+		dp_err("Failed to unregister peer phymode notification handler");
 attach_err:
 	dp_err("DP resource mgr attach failure");
 	qdf_mem_free(rsrc_ctx);
@@ -1380,6 +1256,9 @@ void wlan_dp_resource_mgr_detach(struct wlan_dp_psoc_context *dp_ctx)
 			return;
 		}
 
+		/*Remove timer before it expires*/
+		qdf_timer_stop(&dp_ctx->rsrc_mgr_ctx->timer);
+		/*wait for timer which started execution*/
 		qdf_timer_free(&dp_ctx->rsrc_mgr_ctx->timer);
 		wlan_dp_resource_mgr_list_detach(dp_ctx->rsrc_mgr_ctx);
 		qdf_spinlock_destroy(&dp_ctx->rsrc_mgr_ctx->rsrc_mgr_lock);

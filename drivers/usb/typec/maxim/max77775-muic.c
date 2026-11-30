@@ -338,6 +338,19 @@ static void com_to_open(struct max77775_muic_data *muic_data)
 	max77775_switch_path(muic_data, reg_val);
 }
 
+void max77775_muic_set_com_open(struct max77775_muic_data *muic_data)
+{
+	if (!muic_data) {
+		md75_err_usb("%s: no muic data\n", __func__);
+		return;
+	}
+
+	mutex_lock(&muic_data->muic_mutex);
+	md75_info_usb("%s: set COM_OPEN\n", __func__);
+	com_to_open(muic_data);
+	mutex_unlock(&muic_data->muic_mutex);
+}
+
 static int com_to_usb_ap(struct max77775_muic_data *muic_data)
 {
 	u8 reg_val;
@@ -387,10 +400,16 @@ static void max77775_muic_hiccup_on(struct max77775_muic_data *muic_data)
 static void com_to_uart_ap(struct max77775_muic_data *muic_data)
 {
 	u8 reg_val;
-	if ((muic_data->pdata->opmode == OPMODE_MUIC) && muic_data->pdata->rustproof_on)
+	if (IS_ENABLED(CONFIG_SAMSUNG_PRODUCT_SHIP)) {
+		md75_info_usb("%s: UART AP path blocked in ship mode, set COM_OPEN\n",
+				__func__);
 		reg_val = COM_OPEN;
-	else
+	} else if ((muic_data->pdata->opmode == OPMODE_MUIC) &&
+			muic_data->pdata->rustproof_on) {
+		reg_val = COM_OPEN;
+	} else {
 		reg_val = COM_UART;
+	}
 
 	md75_info_usb("%s(%d)\n", __func__, reg_val);
 
@@ -402,10 +421,16 @@ static void com_to_uart_cp(struct max77775_muic_data *muic_data)
 {
 	u8 reg_val;
 
-	if ((muic_data->pdata->opmode == OPMODE_MUIC) && muic_data->pdata->rustproof_on)
+	if (IS_ENABLED(CONFIG_SAMSUNG_PRODUCT_SHIP)) {
+		md75_info_usb("%s: UART CP path blocked in ship mode, set COM_OPEN\n",
+				__func__);
 		reg_val = COM_OPEN;
-	else
+	} else if ((muic_data->pdata->opmode == OPMODE_MUIC) &&
+			muic_data->pdata->rustproof_on) {
+		reg_val = COM_OPEN;
+	} else {
 		reg_val = COM_UART_CP;
+	}
 
 	md75_info_usb("%s(%d)\n", __func__, reg_val);
 

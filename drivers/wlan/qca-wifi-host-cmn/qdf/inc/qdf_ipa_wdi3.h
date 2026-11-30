@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2019, 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -134,6 +134,10 @@ typedef __qdf_ipa_wdi_pipe_setup_info_smmu_t qdf_ipa_wdi_pipe_setup_info_smmu_t;
 	__QDF_IPA_WDI_SETUP_INFO_SMMU_RX_PMAC_ID(txrx, pmac_id)
 #define QDF_IPA_WDI_SETUP_INFO_SMMU_CHIP_ID(txrx, chip_id)	\
 	__QDF_IPA_WDI_SETUP_INFO_SMMU_CHIP_ID(txrx, chip_id)
+#ifdef WLAN_FEATURE_MULTI_LINK_SAP
+#define QDF_IPA_WDI_SETUP_INFO_SMMU_RX_PEER_METADATA_VER(txrx, ver) \
+	__QDF_IPA_WDI_SETUP_INFO_SMMU_RX_PEER_METADATA_VER(txrx, ver)
+#endif
 
 typedef __qdf_ipa_ep_cfg_t qdf_ipa_ep_cfg_t;
 
@@ -284,6 +288,10 @@ typedef __qdf_ipa_wdi_pipe_setup_info_t qdf_ipa_wdi_pipe_setup_info_t;
 	__QDF_IPA_WDI_SETUP_INFO_RX_PMAC_ID(txrx, pmac_id)
 #define QDF_IPA_WDI_SETUP_INFO_CHIP_ID(txrx, chip_id)	\
 	__QDF_IPA_WDI_SETUP_INFO_CHIP_ID(txrx, chip_id)
+#ifdef WLAN_FEATURE_MULTI_LINK_SAP
+#define QDF_IPA_WDI_SETUP_INFO_RX_PEER_METADATA_VER(txrx, ver) \
+	__QDF_IPA_WDI_SETUP_INFO_RX_PEER_METADATA_VER(txrx, ver)
+#endif
 
 /**
  * qdf_ipa_wdi_conn_in_params_t - information provided by
@@ -363,6 +371,16 @@ typedef __qdf_ipa_wdi_perf_profile_t qdf_ipa_wdi_perf_profile_t;
 	__QDF_IPA_WDI_PERF_PROFILE_CLIENT(profile)
 #define QDF_IPA_WDI_PERF_PROFILE_MAX_SUPPORTED_BW_MBPS(profile)	\
 	__QDF_IPA_WDI_PERF_PROFILE_MAX_SUPPORTED_BW_MBPS(profile)
+
+/**
+ * qdf_ipa_wdi_outstanding_buffs - number of outstanding buffer at IPA.
+ */
+typedef __qdf_ipa_wdi_outstanding_buffs qdf_ipa_wdi_outstanding_buffs;
+
+#define QDF_IPA_WDI_TX_OUTSTANDING_BUFFS(buff)	\
+	__QDF_IPA_WDI_TX_OUTSTANDING_BUFFS(buff)
+#define QDF_IPA_WDI_RX_OUTSTANDING_BUFFS(buff)  \
+	__QDF_IPA_WDI_RX_OUTSTANDING_BUFFS(buff)
 
 /**
  * qdf_ipa_wdi_reg_intf - Client should call this function to
@@ -697,5 +715,12 @@ static inline int qdf_ipa_wdi_opt_dpath_notify_ctrl_flt_del_per_inst(
 	return 0;
 }
 #endif
+
+static inline int
+qdf_ipa_wdi_get_outstanding_buffers(qdf_ipa_wdi_hdl_t hdl,
+				    qdf_ipa_wdi_outstanding_buffs *out)
+{
+	return __qdf_ipa_wdi_get_outstanding_buffers(hdl, out);
+}
 #endif /* IPA_OFFLOAD */
 #endif /* QDF_IPA_WDI3_H */

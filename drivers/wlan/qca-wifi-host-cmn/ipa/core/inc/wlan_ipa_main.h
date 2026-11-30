@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2018-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -51,7 +51,15 @@ extern uint8_t g_instances_added;
 	QDF_TRACE_INFO(QDF_MODULE_ID_IPA, params)
 #define ipa_debug(params...) \
 	QDF_TRACE_DEBUG(QDF_MODULE_ID_IPA, params)
-
+/* logs for IPA logging Infra */
+#define ipa_log(params...) WLAN_IPA_LOGGING(params)
+/* To collect common log in both wlan and IPA logging infra */
+#define ipa_log_debug(params...) \
+	do { ipa_debug(params); ipa_log(params); } while (0)
+#define ipa_log_err(params...) \
+	do { ipa_err(params); ipa_log(params); } while (0)
+#define ipa_log_info(params...) \
+	do { ipa_info(params); ipa_log(params); } while (0)
 #define ipa_nofl_fatal(params...) \
 	QDF_TRACE_FATAL_NO_FL(QDF_MODULE_ID_IPA, params)
 #define ipa_nofl_err(params...) \
@@ -73,6 +81,24 @@ extern uint8_t g_instances_added;
 	QDF_TRACE_ENTER(QDF_MODULE_ID_IPA, "enter")
 #define IPA_EXIT() \
 	QDF_TRACE_EXIT(QDF_MODULE_ID_IPA, "exit")
+
+/**
+ * enum opt_dp_flt_op - opt_dp operations
+ * @IPA_OPT_DP_RESV: opt_dp filter reservation
+ * @IPA_OPT_DP_ADD: opt_dp filter addition
+ * @IPA_OPT_DP_CTRL_ADD: opt_dp_ctrl filter addition
+ * @IPA_OPT_DP_RELEASE: opt_dp filter release
+ * @IPA_OPT_DP_REM:  opt_dp filter removal
+ * @IPA_OPT_DP_CTRL_REM: opt_dp_ctrl filter removal
+ */
+enum opt_dp_flt_op {
+	IPA_OPT_DP_RESV = 1,
+	IPA_OPT_DP_ADD,
+	IPA_OPT_DP_CTRL_ADD,
+	IPA_OPT_DP_RELEASE,
+	IPA_OPT_DP_REM,
+	IPA_OPT_DP_CTRL_REM
+};
 
 /**
  * ipa_set_cap_offload() - set IPA capability offload support
@@ -287,22 +313,26 @@ void ipa_uc_stat(struct wlan_objmgr_pdev *pdev);
  * ipa_set_opt_dp_ctrl_flt() - flt add for opt_dp_ctrl
  * @pdev: pdev obj
  * @flt: flt params
+ * @opr: operation type
  *
  * Return: None
  */
 void ipa_set_opt_dp_ctrl_flt(struct wlan_objmgr_pdev *pdev,
-			     struct ipa_wdi_opt_dpath_flt_add_cb_params *flt);
+			     struct ipa_wdi_opt_dpath_flt_add_cb_params *flt,
+			     uint8_t opr);
 
 /*
  * ipa_set_opt_dp_ctrl_flt_rm() - flt del for opt_dp_ctrl
  * @pdev: pdev obj
  * @flt: flt params
+ * @opr: operation type
  *
  * Return: None
  */
 void ipa_set_opt_dp_ctrl_flt_rm(
 			struct wlan_objmgr_pdev *pdev,
-			struct ipa_wdi_opt_dpath_flt_rem_cb_params *flt);
+			struct ipa_wdi_opt_dpath_flt_rem_cb_params *flt,
+			uint8_t opr);
 
 /**
  * ipa_uc_rt_debug_host_dump() - IPA rt debug host dump
@@ -509,11 +539,11 @@ int ipa_uc_smmu_map(bool map, uint32_t num_buf, qdf_mem_info_t *buf_arr);
 
 /**
  * ipa_is_fw_wdi_activated - Is FW WDI activated?
- * @pdev: pdev obj
+ * @psoc: psoc obj
  *
  * Return: true if FW WDI activated, false otherwise
  */
-bool ipa_is_fw_wdi_activated(struct wlan_objmgr_pdev *pdev);
+bool ipa_is_fw_wdi_activated(struct wlan_objmgr_psoc *psoc);
 
 /**
  * ipa_uc_cleanup_sta() - disconnect and cleanup sta iface
@@ -718,11 +748,24 @@ wlan_psoc_ipa_evt_wq_attach(struct wlan_objmgr_psoc *psoc);
 void wlan_psoc_ipa_evt_wq_detach(struct wlan_objmgr_psoc *psoc);
 #endif
 
+#ifdef WLAN_FEATURE_MULTI_LINK_SAP
+/**
+ * ipa_reg_is_mlo_vdev_cb() - Register callback to get if vdev is mlo vdev
+ * @pdev: pdev objmgr handle
+ * @cb: pointer to callback function
+ *
+ * Return: None
+ */
+void
+ipa_reg_is_mlo_vdev_cb(struct wlan_objmgr_pdev *pdev, wlan_ipa_is_mlo_vdev cb);
+#endif /* WLAN_FEATURE_MULTI_LINK_SAP */
+
 #else /* Not IPA_OFFLOAD */
 typedef QDF_STATUS (*wlan_ipa_softap_xmit)(qdf_nbuf_t nbuf, qdf_netdev_t dev);
 typedef void (*wlan_ipa_send_to_nw)(qdf_nbuf_t nbuf, qdf_netdev_t dev);
 typedef void (*wlan_ipa_rps_enable)(uint8_t vdev_id, bool enable);
 typedef bool (*wlan_ipa_driver_unloading)(void);
+typedef bool (*wlan_ipa_is_mlo_vdev)(uint8_t vdev_id);
 
 #endif /* IPA_OFFLOAD */
 #endif /* end  of _WLAN_IPA_MAIN_H_ */

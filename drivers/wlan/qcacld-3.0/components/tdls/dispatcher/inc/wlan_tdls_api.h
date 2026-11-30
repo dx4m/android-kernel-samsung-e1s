@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2020, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -209,6 +209,17 @@ void wlan_tdls_notify_channel_switch_start(struct wlan_objmgr_psoc *psoc,
  */
 void wlan_tdls_handle_p2p_client_connect(struct wlan_objmgr_psoc *psoc,
 					 struct wlan_objmgr_vdev *vdev);
+
+/**
+ * wlan_tdls_recompute_offchannel_mode() - Recompute TDLS offchannel mode
+ * related parameters
+ * @psoc: Pointer to PSOC object
+ * @vdev: Pointer to vdev
+ *
+ * Return: None
+ */
+void wlan_tdls_recompute_offchannel_mode(struct wlan_objmgr_psoc *psoc,
+					 struct wlan_objmgr_vdev *vdev);
 #else
 static inline
 void wlan_tdls_notify_channel_switch_complete(struct wlan_objmgr_psoc *psoc,
@@ -270,8 +281,28 @@ bool wlan_tdls_is_addba_request_allowed(struct wlan_objmgr_vdev *vdev,
 void wlan_tdls_delete_all_peers(struct wlan_objmgr_vdev *vdev,
 				enum wlan_tdls_peer_delete_reason);
 
-#else
+/*
+ * wlan_tdls_update_peer_kickout_count() - Update the TDLS peer sta kickout
+ * count
+ * @vdev: Pointer to vdev private object
+ * @macaddr: Peer mac address
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS wlan_tdls_update_peer_kickout_count(struct wlan_objmgr_vdev *vdev,
+					       uint8_t *macaddr);
 
+/**
+ * wlan_tdls_is_key_install_allowed() - API to check if key_install request
+ * is allowed for TDLS peer in current state.
+ * @vdev: Vdev object pointer
+ * @mac_addr: Mac address of the peer
+ *
+ * Return: True if key_install can be allowed
+ */
+bool wlan_tdls_is_key_install_allowed(struct wlan_objmgr_vdev *vdev,
+				      struct qdf_mac_addr *mac_addr);
+#else
 static inline
 void wlan_tdls_register_lim_callbacks(struct wlan_objmgr_psoc *psoc,
 				      struct tdls_callbacks *cbs)
@@ -377,7 +408,28 @@ bool wlan_tdls_is_addba_request_allowed(struct wlan_objmgr_vdev *vdev,
 }
 
 static inline
-void wlan_tdls_delete_all_peers(struct wlan_objmgr_vdev *vdev)
+void wlan_tdls_delete_all_peers(struct wlan_objmgr_vdev *vdev,
+				uint8_t wlan_tdls_peer_delete_reason)
+
+{}
+
+static inline
+QDF_STATUS wlan_tdls_update_peer_kickout_count(struct wlan_objmgr_vdev *vdev,
+					       uint8_t *macaddr)
+{
+	return QDF_STATUS_SUCCESS;
+}
+
+static inline
+bool wlan_tdls_is_key_install_allowed(struct wlan_objmgr_vdev *vdev,
+				      struct qdf_mac_addr *mac_addr)
+{
+	return false;
+}
+
+static inline void
+wlan_tdls_recompute_offchannel_mode(struct wlan_objmgr_psoc *psoc,
+				    struct wlan_objmgr_vdev *vdev)
 {}
 #endif
 #endif

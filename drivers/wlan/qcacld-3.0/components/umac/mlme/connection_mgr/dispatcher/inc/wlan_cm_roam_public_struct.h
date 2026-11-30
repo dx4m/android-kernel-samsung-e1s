@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -115,6 +115,8 @@
 #define MAX_BSSID_FAVORED      16
 #define WLAN_MAX_BTM_CANDIDATES      8
 
+#define FW_ROAM_SYNC_TIMEOUT 7000
+
 /* Default value of WTC reason code */
 #define DISABLE_VENDOR_BTM_CONFIG 2
 
@@ -172,6 +174,9 @@
 #define BMISS_MIN_RSSI  1
 #define MIN_RSSI_2G_TO_5G_ROAM 2
 #define CM_CFG_VALID_CHANNEL_LIST_LEN 100
+
+#define WLAN_ROAM_SCAN_TYPE_PARTIAL_SCAN 0
+#define WLAN_ROAM_SCAN_TYPE_FULL_SCAN 1
 
 /**
  * enum roam_trigger_sub_reason - Roam trigger sub reasons
@@ -250,6 +255,46 @@ enum wlan_roam_frame_subtype {
 };
 
 /**
+ * enum wlan_roam_frame_tx_status - TX/RX packet status
+ * @ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_INVALID:
+ * Invalid status
+ * @ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_ACK:
+ * successfully sent + acked
+ * @ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_NO_ACK:
+ * packet sent but no ack received
+ * @ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_FAIL:
+ * Transmission failure during packet transfer
+ * @ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_DROP:
+ * packet dropped due to congestion
+ * @ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_FILTERED:
+ * Packet dropped due TX filter
+ * @ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TXOP_ABORT:
+ * TX operation is aborted
+ * @ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_TID_DEL:
+ * TX TID deleted
+ * @ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_SW_ABORT:
+ * operation aborted by FW
+ * @ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_MIG_DROP:
+ * Packet Dropped to TX Migration
+ * @ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_MLO_TID_MIG:
+ * Packet Dropped due to TX TID Migration
+ */
+enum wlan_roam_frame_tx_status {
+	ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_INVALID = 0,
+	ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_ACK = 1,
+	ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_NO_ACK = 2,
+	ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_FAIL = 3,
+	ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_DROP =
+		ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_FAIL,
+	ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_FILTERED = 4,
+	ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TXOP_ABORT = 5,
+	ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_TID_DEL = 6,
+	ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_SW_ABORT = 7,
+	ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_MIG_DROP = 8,
+	ROAM_FRAME_INFO_FRAME_TYPE_EXT_STATUS_TX_MLO_TID_MIG = 9,
+};
+
+/**
  * struct cm_roam_neighbor_report_offload_params - neighbor report offload
  *                                                 parameters
  * @offload_11k_enable_bitmask: neighbor report offload bitmask control
@@ -319,6 +364,23 @@ struct rso_chan_info {
  * @roam_scan_n_probes:
  * @roam_scan_inactivity_time:
  * @roam_inactive_data_packet_count:
+ * @band_2g_weightage: 2.4 GHz band weight value in percentage used to
+ * individually manage the calculated scores for candidates in 2.4 GHz band
+ * @band_5g_weightage: 5 GHz band weight value in percentage used to
+ * individually manage the calculated scores for candidates in 5 GHz band
+ * @band_6g_weightage: 6 GHz band weight value in percentage used to
+ * individually manage the calculated scores for candidates in 6 GHz band
+ * @roam_periodic_scan_interval: the interval in seconds after which STA
+ * performs periodic partial scans till roaming succeeds or RSSI recovers
+ * above threshold
+ * @roam_score_delta: delta value expected over the roam score of the candidate
+ * ap over the roam score of the current AP
+ * @roam_rssi_delta_6ghz_to_non_6ghz: RSSI Delta value to be used for roaming
+ * from 6 GHz to Non 6GHz AP.
+ * @min_roam_score_delta: Minimum difference between connected AP's and
+ * candidate AP's roam score to start roaming.
+ * @reconnect_disallow_period: duration after which STA is allowed
+ * to reconnect to the same BSSID sending DEAUTH/DISASSOC frames.
  */
 struct rso_cfg_params {
 	uint32_t neighbor_scan_period;
@@ -350,6 +412,14 @@ struct rso_cfg_params {
 	uint8_t roam_scan_n_probes;
 	uint32_t roam_scan_inactivity_time;
 	uint32_t roam_inactive_data_packet_count;
+	uint32_t band_2g_weightage;
+	uint32_t band_5g_weightage;
+	uint32_t band_6g_weightage;
+	uint32_t roam_periodic_scan_interval;
+	uint32_t roam_score_delta;
+	uint8_t roam_rssi_delta_6ghz_to_non_6ghz;
+	uint32_t min_roam_score_delta;
+	uint32_t reconnect_disallow_period;
 };
 
 /**
@@ -433,6 +503,9 @@ enum roam_fail_params {
  * command rejected due to reassociation request received for same AP.
  * @ROAM_FAIL_REASON_MLD_EXTRA_SCAN_REQUIRED: Roaming is not triggered as part
  * of the first roam scan as additional scan is required to scan all MLD links
+ * @ROAM_FAIL_REASON_TTLM_REQUIRED: Roaming is not triggered as TTLM is required
+ * @ROAM_FAIL_REASON_LINKRECONFIG_REQUIRED: Roaming is not triggered as
+ * linkreconfig is required.
  * @ROAM_FAIL_REASON_UNKNOWN: Default reason
  */
 enum wlan_roam_failure_reason_code {
@@ -478,6 +551,8 @@ enum wlan_roam_failure_reason_code {
 	ROAM_FAIL_REASON_OTHER_PRIORITY_ROAM_SCAN,
 	ROAM_FAIL_REASON_REASSOC_TO_SAME_AP,
 	ROAM_FAIL_REASON_MLD_EXTRA_SCAN_REQUIRED,
+	ROAM_FAIL_REASON_TTLM_REQUIRED,
+	ROAM_FAIL_REASON_LINKRECONFIG_REQUIRED,
 	ROAM_FAIL_REASON_UNKNOWN = 255,
 };
 
@@ -612,6 +687,9 @@ struct sae_roam_auth_map {
  *                cross-AKM roaming
  * @is_disable_btm: btm roaming disabled or not from userspace
  * @is_aggressive_roaming_mode: Aggressive roaming is set or not
+ * @roam_cfg_rt_params_enabled: Flag used to cache the status of if real time
+ * roam control param values changed by vendor commands.The same shall be
+ * returned whenever queried for roam_cfg_rt_params_enabled status.
  */
 struct rso_config {
 #ifdef WLAN_FEATURE_HOST_ROAM
@@ -668,6 +746,7 @@ struct rso_config {
 	uint16_t rso_rsn_caps;
 	bool is_disable_btm;
 	bool is_aggressive_roaming_mode;
+	bool roam_cfg_rt_params_enabled;
 };
 
 /**
@@ -711,6 +790,14 @@ struct rso_roam_policy_params {
 
 #define DEFAULT_RSSI_DB_GAP     30  /* every 30 dbm for one category */
 #define ENABLE_FT_OVER_DS      1   /* enable ft_over_ds */
+
+/*
+ * Default value for the reconnect disallow period. This parameter is
+ * used to configure the duration in seconds for which FW disallows to select
+ * a target AP that has transmitted a deauthentication frame or disassociation
+ * frame to avoid repeated roaming and disconnections.
+ */
+#define DEFAULT_RECONNECT_DISALLOW_PERIOD 0
 
 /**
  * struct rso_config_params - global RSO params
@@ -783,6 +870,7 @@ struct rso_config_params {
  * @ROAM_BAND: Allowed band for roaming in FW
  * @HI_RSSI_SCAN_RSSI_DELTA:
  * @ROAM_RSSI_DIFF_6GHZ: roam rssi diff for 6 GHz AP
+ * @ROAM_RSSI_DELTA_6GHZ_TO_NON_6GHZ: roam rssi diff for Non 6 GHz AP
  * @IS_DISABLE_BTM: disable btm roaming
  * @IS_ROAM_AGGRESSIVE : Aggressive Roaming mode
  * @ROAM_COMMON_AGGRESSIVE_MIN_ROAM_DELTA: Roam min roam delta in aggressive
@@ -791,6 +879,15 @@ struct rso_config_params {
  * @ROAM_AGGRESSIVE_SCAN_STEP_RSSI: Roam scan step rssi in aggressive mode
  * @ROAM_AGGRESSIVE_NEIGHBOR_LOOKUP_RSSI_THRESHOLD: Roam neighbour lookup
  *                                                  threshold in aggressive mode
+ * @ROAM_2P4GHZ_BAND_WEIGHTAGE: 2.4 GHz band weight value for roaming
+ * @ROAM_5GHZ_BAND_WEIGHTAGE: 5 GHz band weight value for roaming
+ * @ROAM_6GHZ_BAND_WEIGHTAGE: 6 GHz band weight value for roaming
+ * @ROAM_RESCAN_RSSI_DIFF : Roam rescan rssi difference value
+ * @ROAM_PERIODIC_SCAN_INTERVAL: Roam periodic scan interval value
+ * @ROAM_SCORE_DELTA: Roam score delta value
+ * @ROAM_CONFIG_RT_PARAMS_ENABLED: Roam config RT params enabled
+ * @MIN_ROAM_SCORE_DELTA: Min roam score delta value
+ * @RECONNECT_DISALLOW_PERIOD: Reconnect disallow period value.
  */
 enum roam_cfg_param {
 	RSSI_CHANGE_THRESHOLD,
@@ -823,12 +920,22 @@ enum roam_cfg_param {
 	ROAM_BAND,
 	HI_RSSI_SCAN_RSSI_DELTA,
 	ROAM_RSSI_DIFF_6GHZ,
+	ROAM_RSSI_DELTA_6GHZ_TO_NON_6GHZ,
 	IS_DISABLE_BTM,
 	IS_ROAM_AGGRESSIVE,
 	ROAM_COMMON_AGGRESSIVE_MIN_ROAM_DELTA,
 	ROAM_AGGRESSIVE_SCORE_DELTA,
 	ROAM_AGGRESSIVE_SCAN_STEP_RSSI,
 	ROAM_AGGRESSIVE_NEIGHBOR_LOOKUP_RSSI_THRESHOLD,
+	ROAM_2P4GHZ_BAND_WEIGHTAGE,
+	ROAM_5GHZ_BAND_WEIGHTAGE,
+	ROAM_6GHZ_BAND_WEIGHTAGE,
+	ROAM_RESCAN_RSSI_DIFF,
+	ROAM_PERIODIC_SCAN_INTERVAL,
+	ROAM_SCORE_DELTA,
+	ROAM_CONFIG_RT_PARAMS_ENABLED,
+	MIN_ROAM_SCORE_DELTA,
+	RECONNECT_DISALLOW_PERIOD,
 };
 
 /**
@@ -978,6 +1085,13 @@ struct ap_profile {
  *                BITS 16-23 :- It contains scoring percentage of WPA3 security
  *                BITS 24-31 :- reserved
  *                The value of each index must be 0-100
+ * @sta_sap_mcc_weightage: STA + SAP MCC weightage
+ * @band_2g_weightage: 2.4 GHz band weight value in percentage used to
+ * individually manage the calculated scores for candidates in 2.4 GHz band
+ * @band_5g_weightage: 5 GHz band weight value in percentage used to
+ * individually manage the calculated scores for candidates in 5 GHz band
+ * @band_6g_weightage: 6 GHz band weight value in percentage used to
+ * individually manage the calculated scores for candidates in 6 GHz band
  */
 struct scoring_param {
 	uint32_t disable_bitmap;
@@ -1011,6 +1125,10 @@ struct scoring_param {
 #endif
 	int32_t security_weightage;
 	uint32_t security_index_score;
+	uint32_t sta_sap_mcc_weightage;
+	uint32_t band_2g_weightage;
+	uint32_t band_5g_weightage;
+	uint32_t band_6g_weightage;
 };
 
 /**
@@ -1458,10 +1576,13 @@ struct vendor_handoff_cfg {
  * struct wlan_roam_disconnect_params - Emergency deauth/disconnect roam params
  * @vdev_id: VDEV on which the parameters should be applied
  * @enable: Enable or disable disconnect roaming.
+ * @reconnect_disallow_period: duration after which STA is allowed
+ * to reconnect to the same BSSID sending DEAUTH/DISASSOC frames
  */
 struct wlan_roam_disconnect_params {
 	uint32_t vdev_id;
 	bool enable;
+	uint32_t reconnect_disallow_period;
 };
 
 /**
@@ -1956,6 +2077,9 @@ struct wlan_roam_reason_vsie_enable {
  * roam_scan_inactivity_time.
  * @full_scan_period: Full scan period is the idle period in seconds
  * between two successive full channel roam scans.
+ * @roam_periodic_scan_interval: the interval in seconds after which STA
+ * performs periodic partial scans till roaming succeeds or RSSI recovers
+ * above threshold.
  */
 struct wlan_roam_scan_period_params {
 	uint32_t vdev_id;
@@ -1965,6 +2089,7 @@ struct wlan_roam_scan_period_params {
 	uint32_t roam_scan_inactivity_time;
 	uint32_t roam_inactive_data_packet_count;
 	uint32_t full_scan_period;
+	uint32_t roam_periodic_scan_interval;
 };
 
 /**
@@ -2067,6 +2192,8 @@ struct wlan_roam_mlo_config {
  * scan only on prior discovery of any 6 GHz support in the environment.
  * @wlan_roam_rssi_diff_6ghz: This value is used as to how better the RSSI of
  * the new/roamable 6GHz AP should be for roaming.
+ * @wlan_roam_rssi_delta_6ghz_to_non_6ghz: This value is used as to how better
+ * the RSSI of the new/roamable non 6GHz AP should be for roaming.
  */
 struct wlan_roam_start_config {
 	struct wlan_roam_offload_scan_rssi_params rssi_params;
@@ -2092,6 +2219,7 @@ struct wlan_roam_start_config {
 	uint8_t wlan_exclude_rm_partial_scan_freq;
 	uint8_t wlan_roam_full_scan_6ghz_on_disc;
 	uint8_t wlan_roam_rssi_diff_6ghz;
+	uint8_t wlan_roam_rssi_delta_6ghz_to_non_6ghz;
 	/* other wmi cmd structures */
 };
 
@@ -2149,6 +2277,8 @@ struct wlan_roam_stop_config {
  * scan only on prior discovery of any 6 GHz support in the environment.
  * @wlan_roam_rssi_diff_6ghz: This value is used as to how better the RSSI of
  * the new/roamable 6GHz AP should be for roaming.
+ * @wlan_roam_rssi_delta_6ghz_to_non_6ghz: This value is used as to how better
+ * the RSSI of the new/roamable non 6GHz AP should be for roaming.
  */
 struct wlan_roam_update_config {
 	struct wlan_roam_beacon_miss_cnt beacon_miss_cnt;
@@ -2168,6 +2298,7 @@ struct wlan_roam_update_config {
 	uint8_t wlan_exclude_rm_partial_scan_freq;
 	uint8_t wlan_roam_full_scan_6ghz_on_disc;
 	uint8_t wlan_roam_rssi_diff_6ghz;
+	uint8_t wlan_roam_rssi_delta_6ghz_to_non_6ghz;
 };
 
 #if defined(WLAN_FEATURE_HOST_ROAM) || defined(WLAN_FEATURE_ROAM_OFFLOAD)
@@ -2195,6 +2326,21 @@ enum roam_offload_state {
 	WLAN_ROAMING_IN_PROG,
 	WLAN_ROAM_SYNCH_IN_PROG,
 	WLAN_MLO_ROAM_SYNCH_IN_PROG,
+};
+
+/**
+ * enum wlan_roam_policy - Represents the policies for roaming.
+ * @WLAN_ROAMING_NOT_ALLOWED: Roaming is not allowed/disabled.
+ * @WLAN_ROAMING_ALLOWED_WITHIN_ESS: Roaming is allowed with in an ESS with
+ * default RSSI thresholds.
+ * @WLAN_ROAMING_MODE_AGGRESSIVE: This mode is an extension of
+ * WLAN_ROAMING_MODE_AGGRESSIVE. The driver/firmware roams on higher RSSI
+ * thresholds when compared to WLAN_ROAMING_ALLOWED_WITHIN_ESS.
+ */
+enum wlan_roam_policy {
+	WLAN_ROAMING_NOT_ALLOWED,
+	WLAN_ROAMING_ALLOWED_WITHIN_ESS,
+	WLAN_ROAMING_MODE_AGGRESSIVE,
 };
 
 #define WLAN_ROAM_SCAN_CANDIDATE_AP 0
@@ -2330,7 +2476,7 @@ enum roam_rt_stats_type {
  * @status_code: Status code from 802.11 spec, section 9.4.1.9
  * @auth_algo: Authentication algorithm as defined in 802.11 spec,
  * 9.4.1.1 Authentication Algorithm Number field
- * @tx_status: Frame TX status defined by enum qdf_dp_tx_rx_status
+ * @tx_status: Frame TX status defined by enum wlan_diag_tx_rx_status
  * applicable only for tx frames
  * @rssi: Frame rssi
  * @retry_count: Frame retry count
@@ -2347,7 +2493,7 @@ struct roam_frame_info {
 	uint8_t type;
 	uint8_t subtype;
 	uint8_t is_rsp;
-	enum qdf_dp_tx_rx_status tx_status;
+	uint32_t tx_status;
 	uint16_t seq_num;
 	uint8_t auth_algo;
 	uint16_t status_code;
@@ -2715,6 +2861,7 @@ struct roam_pmkid_req_event {
  * offload scan
  * @send_roam_frequencies: send roam frequencies to FW
  * @send_roam_idle_trigger: Send roam idle params to FW
+ * @send_roam_disconnect_params: Send roam disconnect params to FW
  */
 struct wlan_cm_roam_tx_ops {
 	QDF_STATUS (*send_vdev_set_pcl_cmd)(struct wlan_objmgr_vdev *vdev,
@@ -2779,6 +2926,9 @@ struct wlan_cm_roam_tx_ops {
 	QDF_STATUS (*send_roam_frequencies)(
 			struct wlan_objmgr_vdev *vdev,
 			struct wlan_roam_scan_channel_list *rso_ch_info);
+	QDF_STATUS (*send_roam_disconnect_params)(wmi_unified_t wmi_handle,
+						  uint8_t command,
+						  struct wlan_roam_disconnect_params *req);
 };
 
 /**
@@ -2803,10 +2953,14 @@ enum roam_scan_freq_scheme {
  * structure
  * @vendor_handoff_context: vendor handoff context
  * @req_in_progress: to check whether vendor handoff request in progress or not
+ * @pending_fetch: vendor handoff param fetch was deferred because an MLO
+ *   link switch was in progress on the assoc vdev. The fetch will be
+ *   triggered automatically when RSO is re-enabled after the link switch.
  */
 struct wlan_cm_vendor_handoff_param {
 	void *vendor_handoff_context;
 	bool req_in_progress;
+	bool pending_fetch;
 };
 #endif
 

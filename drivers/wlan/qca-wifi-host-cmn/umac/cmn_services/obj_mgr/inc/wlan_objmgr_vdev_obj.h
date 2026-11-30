@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -243,6 +243,9 @@
  /* MLO link rejection handling is in progress on this VDEV */
 #define WLAN_VDEV_OP_MLO_LINK_REJECTION_IN_PROGRESS 0x04000000
 
+/* MLO Link recfg mac update in progress on this VDEV */
+#define WLAN_VDEV_OP_LNK_CFG_UPDATE_MAC_IN_PROGRESS 0x08000000
+
  /* flag to indicate disconnect only legacy peers due to moving to DFS channel
   * from non-DFS channel
   */
@@ -281,6 +284,9 @@
 /* Invalid VDEV link id*/
 #define WLAN_INVALID_LINK_ID 255
 
+/* VDEV type flag: MLO bridge vap */
+#define WLAN_MLO_BRIDGE_VAP        0x800000
+
 /**
  * struct wlan_vdev_create_params - Create params, HDD/OSIF passes this
  *				    structure While creating VDEV
@@ -292,6 +298,7 @@
  * @mataddr:        MAT address
  * @mldaddr:        MLD address
  * @mlo_sap_sync_disable:  flag for disable mlo sap sync between vdevs
+ * @wfd_mode: WFD mode
  */
 struct wlan_vdev_create_params {
 	enum QDF_OPMODE opmode;
@@ -302,6 +309,9 @@ struct wlan_vdev_create_params {
 	uint8_t mataddr[QDF_MAC_ADDR_SIZE];
 	uint8_t mldaddr[QDF_MAC_ADDR_SIZE];
 	bool mlo_sap_sync_disable;
+#ifdef FEATURE_WLAN_SUPPORT_P2P_R2
+	uint32_t wfd_mode;
+#endif
 };
 
 /**
@@ -362,6 +372,7 @@ struct wlan_channel {
  * WLAN_VDEV_FEXT2_MLO feature flag in vdev MLME
  * @mlo_sap_sync_disable: flag to disable mlo sap vdev sync
  * @rsno_gen_supported: RSNO generation supported for connection
+ * @wfd_mode: WFD mode
  */
 struct wlan_objmgr_vdev_mlme {
 	enum QDF_OPMODE vdev_opmode;
@@ -396,6 +407,9 @@ struct wlan_objmgr_vdev_mlme {
 #endif
 #endif
 	uint8_t rsno_gen_supported;
+#ifdef FEATURE_WLAN_SUPPORT_P2P_R2
+	uint32_t wfd_mode;
+#endif
 };
 
 /**
@@ -1854,6 +1868,12 @@ static inline bool wlan_vdev_mlme_is_mlo_ap_sync_disabled(
 	return (wlan_vdev_mlme_get_opmode(vdev) == QDF_SAP_MODE) &&
 			wlan_vdev_mlme_get_mlo_sap_sync_disable(vdev);
 }
+#elif defined(WLAN_FEATURE_11BE_MLO_ADV_FEATURE)
+static inline bool wlan_vdev_mlme_is_mlo_ap_sync_disabled(
+					struct wlan_objmgr_vdev *vdev)
+{
+	return true;
+}
 #else
 static inline bool wlan_vdev_mlme_is_mlo_ap_sync_disabled(
 				struct wlan_objmgr_vdev *vdev)
@@ -2021,6 +2041,53 @@ wlan_vdev_mlme_is_mlo_link_rejection_in_progress(struct wlan_objmgr_vdev *vdev)
 	return wlan_vdev_mlme_op_flags_get(vdev, flag);
 }
 
+/**
+ * wlan_vdev_mlme_set_link_recfg_mac_update_in_progress() - Set link recfg mac
+ * address update in progress flag for VDEV.
+ * @vdev: VDEV object manager.
+ *
+ * Return: void
+ */
+static inline void
+wlan_vdev_mlme_set_link_recfg_mac_update_in_progress(
+					struct wlan_objmgr_vdev *vdev)
+{
+	unsigned long flag = WLAN_VDEV_OP_LNK_CFG_UPDATE_MAC_IN_PROGRESS;
+
+	wlan_vdev_mlme_op_flags_set(vdev, flag);
+}
+
+/**
+ * wlan_vdev_mlme_clear_link_recfg_mac_update_in_progress() - Clear link recfg
+ * mac address update in progress flag for VDEV.
+ * @vdev: VDEV object manager
+ *
+ * Return: void
+ */
+static inline void
+wlan_vdev_mlme_clear_link_recfg_mac_update_in_progress(
+					struct wlan_objmgr_vdev *vdev)
+{
+	unsigned long flag = WLAN_VDEV_OP_LNK_CFG_UPDATE_MAC_IN_PROGRESS;
+
+	wlan_vdev_mlme_op_flags_clear(vdev, flag);
+}
+
+/**
+ * wlan_vdev_mlme_is_link_recfg_mac_update_in_progress() - Return true if VDEV
+ * is link recfg mac address update in progress flag
+ * @vdev: VDEV object manager.
+ *
+ * Return: bool
+ */
+static inline bool
+wlan_vdev_mlme_is_link_recfg_mac_update_in_progress(
+					struct wlan_objmgr_vdev *vdev)
+{
+	unsigned long flag = WLAN_VDEV_OP_LNK_CFG_UPDATE_MAC_IN_PROGRESS;
+
+	return wlan_vdev_mlme_op_flags_get(vdev, flag);
+}
 #else
 static inline void
 wlan_vdev_mlme_set_mlo_link_switch_in_progress(struct wlan_objmgr_vdev *vdev)
@@ -2054,6 +2121,24 @@ wlan_vdev_mlme_is_mlo_link_rejection_in_progress(struct wlan_objmgr_vdev *vdev)
 	return false;
 }
 
+static inline void
+wlan_vdev_mlme_set_link_recfg_mac_update_in_progress(
+					struct wlan_objmgr_vdev *vdev)
+{
+}
+
+static inline void
+wlan_vdev_mlme_clear_link_recfg_mac_update_in_progress(
+					struct wlan_objmgr_vdev *vdev)
+{
+}
+
+static inline bool
+wlan_vdev_mlme_is_link_recfg_mac_update_in_progress(
+					struct wlan_objmgr_vdev *vdev)
+{
+	return false;
+}
 #endif /* WLAN_FEATURE_11BE_MLO_ADV_FEATURE  */
 
 #ifdef WLAN_MCAST_MLO
@@ -2224,6 +2309,22 @@ bool wlan_vdev_mlme_is_link_sta_vdev(struct wlan_objmgr_vdev *vdev)
 }
 
 static inline void
+wlan_vdev_mlme_set_link_recfg_mac_update_in_progress(struct wlan_objmgr_vdev *vdev)
+{
+}
+
+static inline void
+wlan_vdev_mlme_clear_link_recfg_mac_update_in_progress(struct wlan_objmgr_vdev *vdev)
+{
+}
+
+static inline bool
+wlan_vdev_mlme_is_link_recfg_mac_update_in_progress(struct wlan_objmgr_vdev *vdev)
+{
+		return false;
+}
+
+static inline void
 wlan_vdev_mlme_set_mlo_link_rejection_in_progress(struct wlan_objmgr_vdev *vdev)
 {
 }
@@ -2238,7 +2339,28 @@ wlan_vdev_mlme_is_mlo_link_rejection_in_progress(struct wlan_objmgr_vdev *vdev)
 {
 	return false;
 }
+#endif
 
+#ifdef WLAN_FEATURE_MLO_SAP_LINK_REMOVAL
+/**
+ * wlan_vdev_mlme_is_mlo_link_removal_in_progress() - whether it is mlo sap in
+ * link removal progress
+ * @vdev: VDEV object
+ *
+ * Return: True if it is mlo sap link removal, otherwise false.
+ */
+static inline
+bool wlan_vdev_mlme_is_mlo_link_removal_in_progress(struct wlan_objmgr_vdev *vdev)
+{
+	return wlan_vdev_mlme_op_flags_get(vdev,
+				WLAN_VDEV_OP_MLO_LINK_REMOVAL_IN_PROGRESS);
+}
+#else
+static inline
+bool wlan_vdev_mlme_is_mlo_link_removal_in_progress(struct wlan_objmgr_vdev *vdev)
+{
+	return false;
+}
 #endif
 
 /**
@@ -2750,4 +2872,55 @@ wlan_vdev_read_skip_pumac_cnt(struct wlan_objmgr_vdev *vdev)
  * Return: STA peer count
  */
 uint8_t wlan_vdev_get_peer_sta_count(struct wlan_objmgr_vdev *vdev);
+
+#ifdef FEATURE_WLAN_SUPPORT_P2P_R2
+/**
+ * wlan_vdev_mlme_get_wfd_mode() - get WFD mode from VDEV MLME object
+ * @vdev: VDEV object
+ *
+ * Return: WFD mode
+ */
+static inline uint8_t
+wlan_vdev_mlme_get_wfd_mode(struct wlan_objmgr_vdev *vdev)
+{
+	return vdev->vdev_mlme.wfd_mode;
+}
+
+/**
+ * wlan_vdev_set_wfd_mode() - set WFD mode in VDEV MLME object
+ * @vdev: VDEV object
+ * @wfd_mode: WFD mode
+ *
+ * Return: void
+ */
+void wlan_vdev_set_wfd_mode(struct wlan_objmgr_vdev *vdev, uint8_t wfd_mode);
+
+/**
+ * wlan_vdev_p2p_is_wfd_r2_mode() - This API checks whether P2P has WFD R2
+ * mode or not.
+ * @psoc: Pointer to PSOC object
+ * @vdev_id: VDEV ID
+ *
+ * Return: true if P2P is in WFD R2 mode, otherwise false
+ */
+bool wlan_vdev_p2p_is_wfd_r2_mode(struct wlan_objmgr_psoc *psoc,
+				  uint8_t vdev_id);
+#else
+static inline uint8_t
+wlan_vdev_mlme_get_wfd_mode(struct wlan_objmgr_vdev *vdev)
+{
+	return 0xFF;
+}
+
+static inline void
+wlan_vdev_set_wfd_mode(struct wlan_objmgr_vdev *vdev, uint8_t wfd_mode)
+{
+}
+
+static inline bool
+wlan_vdev_p2p_is_wfd_r2_mode(struct wlan_objmgr_psoc *psoc, uint8_t vdev_id)
+{
+	return false;
+}
+#endif /* FEATURE_WLAN_SUPPORT_P2P_R2 */
 #endif /* _WLAN_OBJMGR_VDEV_OBJ_H_*/

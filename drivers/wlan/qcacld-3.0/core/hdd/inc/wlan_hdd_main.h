@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -144,7 +144,13 @@
  * @buf_len: Length of the read memory requested
  * @offset: APF work memory offset to fetch from
  * @lock: APF Context lock
+ * @apf_inst_pool: Pointers to stored instructions
+ * @apf_inst_total_len: Total expected length for each slot
+ * @apf_inst_curr_len: Current accumulated length for each slot
+ * @apf_inst_index: Index of the current active slot (circular buffer)
+ * @apf_inst_timestamp: Timestamp when instruction was stored (microseconds)
  */
+#define APF_HISTORY_LEN 5
 struct hdd_apf_context {
 	unsigned int magic;
 	qdf_event_t qdf_apf_event;
@@ -154,26 +160,72 @@ struct hdd_apf_context {
 	uint32_t buf_len;
 	uint32_t offset;
 	qdf_spinlock_t lock;
+	uint8_t *apf_inst_pool[APF_HISTORY_LEN];
+	uint32_t apf_inst_total_len[APF_HISTORY_LEN];
+	uint32_t apf_inst_curr_len[APF_HISTORY_LEN];
+	uint8_t apf_inst_index;
+	uint64_t apf_inst_timestamp[APF_HISTORY_LEN];
 };
 #endif /* FEATURE_WLAN_APF */
 
 #ifdef TX_MULTIQ_PER_AC
-#define TX_GET_QUEUE_IDX(ac, off) (((ac) * TX_QUEUES_PER_AC) + (off))
 #define TX_QUEUES_PER_AC 4
 #else
-#define TX_GET_QUEUE_IDX(ac, off) (ac)
 #define TX_QUEUES_PER_AC 1
 #endif
 
-/** Number of Tx Queues */
+#define TX_HI_PRIO_QUEUE_IDX  0
+
 #if defined(QCA_LL_TX_FLOW_CONTROL_V2) || \
 	defined(QCA_HL_NETDEV_FLOW_CONTROL) || \
 	defined(QCA_LL_PDEV_TX_FLOW_CONTROL)
 /* Only one HI_PRIO queue */
-#define NUM_TX_QUEUES (4 * TX_QUEUES_PER_AC + 1)
+#define NUM_HI_PRIO_TX_QUEUES 1
 #else
-#define NUM_TX_QUEUES (4 * TX_QUEUES_PER_AC)
+#define NUM_HI_PRIO_TX_QUEUES 0
 #endif
+
+/** Number of Tx Queues */
+#define NUM_TX_QUEUES (4 * TX_QUEUES_PER_AC + NUM_HI_PRIO_TX_QUEUES)
+#define NDP_NUM_TX_QUEUES_BK_VO_VI_PRIO (3 * TX_QUEUES_PER_AC + \
+					 NUM_HI_PRIO_TX_QUEUES)
+
+/* Get the tx queue index based on access category and flow hash */
+#define TX_GET_NON_HI_PRIO_QUEUE_IDX(ac, flowq_idx) \
+	(((ac) - HDD_LINUX_AC_VO) * \
+	 TX_QUEUES_PER_AC + (flowq_idx) + \
+	 NUM_HI_PRIO_TX_QUEUES)
+
+#define TX_BE_BASE_QUEUE_IDX \
+	TX_GET_NON_HI_PRIO_QUEUE_IDX(HDD_LINUX_AC_BE, 0)
+
+#ifdef NDP_TX_BW_FLOW_CTRL
+#define NDP_MAX_NUM_PEERS 8
+#define NDP_NUM_TX_QUEUES_PER_PEER TX_QUEUES_PER_AC
+/* One default queue for traffic not classifiable into the peer queues */
+#define NDP_NUM_TX_QUEUES_BE NDP_MAX_NUM_PEERS * NDP_NUM_TX_QUEUES_PER_PEER + 1
+/*
+ * Get the tx queue index for NDP peers based on access category,
+ * flow hash and peer index
+ */
+#define NDP_TX_GET_BE_QUEUE_IDX(ac, flowq_idx, peer_idx) \
+	(TX_BE_BASE_QUEUE_IDX + 1 + \
+	 (peer_idx) * NDP_NUM_TX_QUEUES_PER_PEER + \
+	 (flowq_idx))
+#else /* NDP_TX_BW_FLOW_CTRL */
+#define NDP_NUM_TX_QUEUES_BE TX_QUEUES_PER_AC
+#define NDP_TX_GET_BE_QUEUE_IDX(ac, flowq_idx, peer_idx) \
+	TX_GET_NON_HI_PRIO_QUEUE_IDX(ac, flowq_idx)
+#endif /* NDP_TX_BW_FLOW_CTRL */
+
+#define NDP_NUM_TX_QUEUES           (NDP_NUM_TX_QUEUES_BE + \
+				     NDP_NUM_TX_QUEUES_BK_VO_VI_PRIO)
+
+#define NDP_TX_QUEUE_INDEX_PEER_BW_SHIFT   8
+#define NDP_TX_QUEUE_INDEX_PEER_BW_MASK    0xF00
+#define NDP_TX_QUEUE_INDEX_MASK            0xFF
+
+#define MAX_NUM_TX_QUEUES  QDF_MAX(NDP_NUM_TX_QUEUES, NUM_TX_QUEUES)
 
 #define NUM_RX_QUEUES 5
 
@@ -234,7 +286,7 @@ static inline bool in_compat_syscall(void) { return is_compat_task(); }
 #define HDD_NL80211_BAND_6GHZ   NL80211_BAND_6GHZ
 #endif
 
-#define TSF_GPIO_PIN_INVALID 255
+#define TSF_GPIO_PIN_INVALID 512
 
 /** Length of the TX queue for the netdev */
 #define HDD_NETDEV_TX_QUEUE_LEN (3000)
@@ -277,6 +329,8 @@ enum hdd_adapter_flags {
  * @SOFTAP_INIT_DONE: Software Access Point (SAP) is initialized
  * @VENDOR_ACS_RESPONSE_PENDING: Waiting for event for vendor acs
  * @SOFTAP_ADD_INTF_LINK: add_intf_link is set for multi link SAP
+ * @SOFTAP_LINK_REMOVAL_IN_PROGRESS: mlo sap link remove flag
+ * @WLAN_LINK_FLAG_BITS_MAX: Max bit size of this enum
  */
 enum hdd_link_flags {
 	SME_SESSION_OPENED,
@@ -284,6 +338,8 @@ enum hdd_link_flags {
 	SOFTAP_INIT_DONE,
 	VENDOR_ACS_RESPONSE_PENDING,
 	SOFTAP_ADD_INTF_LINK,
+	SOFTAP_LINK_REMOVAL_IN_PROGRESS,
+	WLAN_LINK_FLAG_BITS_MAX,
 };
 
 /**
@@ -543,6 +599,8 @@ typedef enum {
 	NET_DEV_HOLD_GET_STA_CONNECTIONS = 64,
 	NET_DEV_HOLD_LOCAL_PKT_CAPTURE = 65,
 	NET_DEV_HOLD_SENT_FRAME_TO_USERSPACE = 66,
+	NET_DEV_HOLD_SYSFS_APFMODE_STORE = 67,
+	NET_DEV_HOLD_APF_INSTRUCTION = 68,
 
 	/* Keep it at the end */
 	NET_DEV_HOLD_ID_MAX
@@ -601,6 +659,7 @@ struct hdd_peer_stats {
  * struct wlan_hdd_station_stats_info - Station stats info
  * @signal: Signal strength of last received PPDU
  * @signal_avg: Average signal strength
+ * @chains: valid chains bitmap
  * @chain_signal_avg: Per-chain signal strength average
  * @rxrate: Last unicast data frame rx rate
  * @txrate: Current unicasr tx rate
@@ -612,10 +671,13 @@ struct hdd_peer_stats {
  * @tx_failed: Number of failed transmissions (MPDUs)
  * @rx_mpdu_count: Number of MPDUs received from this station
  * @fcs_err_count: Number of MPDUs received from this station with an FCS error
+ * @filled: bitflag of flags using the bits of &enum nl80211_sta_info to
+ *  indicate the relevant values in this struct for them
  */
 struct wlan_hdd_station_stats_info {
 	int8_t signal;
 	int8_t signal_avg;
+	uint8_t chains;
 	int8_t chain_signal_avg[IEEE80211_MAX_CHAINS];
 	struct rate_info txrate;
 	struct rate_info rxrate;
@@ -627,6 +689,7 @@ struct wlan_hdd_station_stats_info {
 	uint32_t tx_failed;
 	uint32_t rx_mpdu_count;
 	uint32_t fcs_err_count;
+	uint64_t filled;
 };
 
 /**
@@ -666,6 +729,16 @@ struct wlan_hdd_peer_info {
 };
 #endif
 
+#define MAX_BCN_HISTORY 10
+
+/**
+ * struct bcn_his_info_stats - beacon rssi history stats
+ * @bcn_history: Beacon real RSSI history array
+ */
+struct bcn_his_info_stats {
+	struct bcn_his_info bcn_history[MAX_BCN_HISTORY];
+};
+
 #define MAX_SUBTYPES_TRACKED	4
 
 struct hdd_stats {
@@ -677,6 +750,7 @@ struct hdd_stats {
 	struct hdd_peer_stats peer_stats;
 	struct hdd_pmf_stats hdd_pmf_stats;
 	struct pmf_bcn_protect_stats bcn_protect_stats;
+	struct bcn_his_info_stats bcn_rssi_his_stats;
 };
 
 /**
@@ -813,6 +887,10 @@ enum bss_stop_reason {
  * @nss: number of streams
  * @mcs: mcs index for HT/VHT mode
  * @rate_flags: rate flags for last tx/rx
+ * @gi: Guard interval used
+ * @bw: band width
+ * @dcm: dual carrier modulation enabled
+ * @version: version of rate_info
  *
  * rate info in HDD
  */
@@ -822,6 +900,10 @@ struct hdd_rate_info {
 	uint8_t nss;
 	uint8_t mcs;
 	enum tx_rate_info rate_flags;
+	enum txrate_gi gi;
+	uint8_t bw;
+	uint8_t dcm;
+	uint8_t version;
 };
 
 enum hdd_work_status {
@@ -960,7 +1042,7 @@ struct hdd_netif_queue_history {
 	uint16_t netif_action;
 	uint16_t netif_reason;
 	uint32_t pause_map;
-	unsigned long tx_q_state[NUM_TX_QUEUES];
+	unsigned long tx_q_state[MAX_NUM_TX_QUEUES];
 };
 
 /**
@@ -1045,11 +1127,15 @@ struct hdd_context;
  * @client_id: host id for a client
  * @port_id: client id coming from upper layer
  * @in_use: set true for a client when host receives vendor cmd for that client
+ * @req_latency_level: Requested latency level
+ * @is_wfc_state: To track whether the host receives the WFC_STATE cmd or not
  */
 struct wlm_multi_client_info_table {
 	uint32_t client_id;
 	uint32_t port_id;
 	bool in_use;
+	uint16_t req_latency_level;
+	bool is_wfc_state;
 };
 #endif
 
@@ -1188,7 +1274,7 @@ struct wlan_hdd_link_info {
 	uint32_t mscs_counter;
 #endif /* WLAN_FEATURE_MSCS */
 
-	unsigned long link_flags;
+	qdf_bitmap(link_flags, WLAN_LINK_FLAG_BITS_MAX);
 	struct freq_change_info ch_chng_info;
 	struct work_struct  sap_stop_bss_work;
 };
@@ -1214,6 +1300,33 @@ struct get_station_client_info {
 	uint32_t port_id;
 	bool in_use;
 };
+
+/**
+ * enum hdd_wlm_latency_level - Latency level values should match the definition
+ * in the INI "wlm_latency_level".
+ *
+ * @HDD_WLM_LATENCY_LEVEL_NORMAL: Default WLAN operation level focused on
+ * throughput.
+ *
+ * @HDD_WLM_LATENCY_LEVEL_XR: XR level to benefit extended reality (XR)
+ * applications by reducing latency and power through constrained scan,
+ * roaming, and adaptive power save.
+ *
+ * @HDD_WLM_LATENCY_LEVEL_LOW: Low latency level to benefit applications like
+ * concurrent downloading or video streaming through constrained scan and
+ * adaptive power save.
+ *
+ * @HDD_WLM_LATENCY_LEVEL_ULTRALOW: Ultra-low latency level to benefit gaming
+ * and voice applications through constrained scan, roaming, and adaptive
+ * power save.
+ */
+enum hdd_wlm_latency_level {
+	HDD_WLM_LATENCY_LEVEL_NORMAL = 0,
+	HDD_WLM_LATENCY_LEVEL_XR = 1,
+	HDD_WLM_LATENCY_LEVEL_LOW = 2,
+	HDD_WLM_LATENCY_LEVEL_ULTRALOW = 3,
+};
+
 
 /**
  * struct hdd_adapter - hdd vdev/net_device context
@@ -1289,10 +1402,13 @@ struct get_station_client_info {
  * @history_index:
  * @queue_oper_history:
  * @queue_oper_stats:
+ * @ndp_peer_bitmap: NDP peer bitmap
+ * @ndp_peer_pause_bitmap: bitmap of paused NDP peers
  * @debugfs_phy: debugfs entry
  * @lfr_fw_status:
  * @active_ac:
  * @latency_level: 0 - normal, 1 - xr, 2 - low, 3 - ultralow
+ * @cached_latency_level: Cached latency level as requested by user space
  * @multi_client_ll_support: to check multi client ll support in driver
  * @client_info: To store multi client id information
  * @multi_ll_response_cookie: cookie for multi client ll command
@@ -1346,7 +1462,14 @@ struct get_station_client_info {
  *		      based on wlm mode
  * @discon_link_info: link_info pointer on which post disconnect stats to be
  *                    fetched
+ * @wfd_mode: WFD mode for P2P interface
  * @enable_active_apf_mode: Enable active APF mode flag
+ * @dhcp_config_setsuspend: Enable when DHCP in progress and get setsuspend cmd
+ * @idle_roam_monitor_enabled: True when idle roam monitor WMI command has been
+ *  sent to firmware during the current screen-off state. Used to prevent
+ *  re-enabling idle roaming if the framework re-sends SETSUSPENDMODE 1 after
+ *  a roam (without SETSUSPENDMODE 0 in between) while DHCP is still in
+ *  progress. Reset to false when SETSUSPENDMODE 0 (screen ON) is received.
  */
 struct hdd_adapter {
 	uint32_t magic;
@@ -1412,7 +1535,7 @@ struct hdd_adapter {
 	struct hdd_wapi_info wapi_info;
 #endif
 
-#ifdef WLAN_FEATURE_TSF
+#ifdef WLAN_FEATURE_TSF_PLUS
 	struct hdd_vdev_tsf tsf;
 #endif
 	struct hdd_multicast_addr_list mc_addr_list;
@@ -1466,11 +1589,16 @@ struct hdd_adapter {
 	struct hdd_netif_queue_history
 		 queue_oper_history[WLAN_HDD_MAX_HISTORY_ENTRY];
 	struct hdd_netif_queue_stats queue_oper_stats[WLAN_REASON_TYPE_MAX];
+#ifdef NDP_TX_BW_FLOW_CTRL
+	uint8_t ndp_peer_bitmap[CDP_PEER_BW_MAX];
+	uint8_t ndp_peer_pause_bitmap[CDP_PEER_BW_MAX];
+#endif
 
 	struct dentry *debugfs_phy;
 	struct lfr_firmware_status lfr_fw_status;
 	uint8_t active_ac;
 	uint16_t latency_level;
+	uint16_t cached_latency_level;
 #ifdef MULTI_CLIENT_LL_SUPPORT
 	bool multi_client_ll_support;
 	struct wlm_multi_client_info_table client_info[WLM_MAX_HOST_CLIENT];
@@ -1545,7 +1673,12 @@ struct hdd_adapter {
 	struct get_station_client_info sta_client_info[GET_STA_MAX_HOST_CLIENT];
 	bool wlm_ll_conn_flag;
 	struct wlan_hdd_link_info *discon_link_info;
+#ifdef FEATURE_WLAN_SUPPORT_P2P_R2
+	uint8_t wfd_mode;
+#endif
 	bool enable_active_apf_mode;
+	bool dhcp_config_setsuspend;
+	bool idle_roam_monitor_enabled;
 };
 
 #define WLAN_HDD_GET_STATION_CTX_PTR(link_info) (&(link_info)->session.station)
@@ -1930,6 +2063,53 @@ enum wlan_state_ctrl_str_id {
 #define MAX_TGT_HW_NAME_LEN 32
 #define HDD_MAX_IFACE_TYPE 2
 
+#ifdef FEATURE_WLAN_TX_POWERBOOST
+/**
+ * struct hdd_tx_pb_dma_buf - HDD Power boost DMA buffer
+ *
+ * @vaddr: Aligned virtual address of the buffer
+ * @vaddr_unaligned: Unaligned virtual address of the buffer
+ * @paddr: Aligned physical address of the buffer
+ * @paddr_unaligned: Unaligned physical address of the buffer
+ * @size: Size of the buffer
+ */
+struct hdd_tx_pb_dma_buf {
+	void *vaddr;
+	void *vaddr_unaligned;
+	qdf_dma_addr_t paddr;
+	qdf_dma_addr_t paddr_unaligned;
+	uint32_t size;
+};
+
+/**
+ * struct hdd_tx_powerboost - HDD Tx powerboost
+ *
+ * @tx_powerboost_enabled: Feature enabled or not
+ * @pb_metadata: Powerboost meta data
+ * @txpb_app_launched: Userspace app launched or not
+ * @dma: DMA info
+ * @txpb_wake_lock: Tx power boost wake lock
+ * @txpb_runtime_lock: Tx power boost runtime lock
+ * @txpb_req_q: Tx powerboost request queue
+ * @txpb_req_q_lock: Protect Tx powerboost request queue
+ */
+struct hdd_tx_powerboost {
+	bool tx_powerboost_enabled;
+	struct reg_txpb_cmn_params pb_metadata;
+	bool txpb_app_launched;
+	struct hdd_tx_pb_dma_buf dma;
+	qdf_wake_lock_t txpb_wake_lock;
+	qdf_runtime_lock_t txpb_runtime_lock;
+	qdf_list_t txpb_req_q;
+	qdf_mutex_t txpb_req_q_lock;
+};
+#endif
+
+#ifdef DRIVER_PASSTHRU_MODE
+#define WLAN_HDD_PASSTHRU_CHAN_HOP_CAP_BIT BIT(0)
+#define WLAN_HDD_PASSTHRU_AMPDU_RA_CAP_BIT BIT(1)
+#endif
+
 /**
  * struct hdd_context - hdd shared driver and psoc/device context
  * @psoc: object manager psoc context
@@ -2113,6 +2293,7 @@ enum wlan_state_ctrl_str_id {
  * @max_chipset_log_size: Stores max chipset log size value
  * @dual_sta_policy: Concurrent STA policy configuration
  * @is_therm_stats_in_progress:
+ * @bwm_dutycycle_off_percent: bandwidth mitigation dutycycle off percent
  * @is_vdev_macaddr_dynamic_update_supported:
  * @power_type:
  * @is_wlan_disabled: if wlan is disabled by userspace
@@ -2128,6 +2309,7 @@ enum wlan_state_ctrl_str_id {
  * @more_peer_data: more mlo peer data in peer stats
  * @lpc_info: Local packet capture info
  * @is_lpc_ps_disabled: Indicate if LPC has disabled power save
+ * @cached_txpower_valid: Indicate if tx power in driver cache is valid
  * @combination: interface combination register to wiphy
  * @wlan_hdd_akm_suites: Supported AKM suites for various interfaces
  * @sta_akms: Station mode supported AKMs
@@ -2138,6 +2320,10 @@ enum wlan_state_ctrl_str_id {
  * @get_sta_user_notif: Get station notifier callback to handle port_id on
  *			userspace application close/abort
  * @usd_adapter: adapter on which USD frames to be forwarded to userspace
+ * @tx_pb: Tx powerboost context
+ * @tas_enabled: Indicate if TAS has enabled
+ * @tas_send_to_fw: Indicate if TAS has sent to FW
+ * @passthru_cap_bitmap: passthru capability bitmap
  */
 struct hdd_context {
 	struct wlan_objmgr_psoc *psoc;
@@ -2301,7 +2487,7 @@ struct hdd_context {
 	/* Lock to control access to dnbs and coex avoid freq list */
 	struct mutex avoid_freq_lock;
 #endif
-#ifdef WLAN_FEATURE_TSF
+#ifdef WLAN_FEATURE_TSF_PLUS
 	struct hdd_ctx_tsf tsf;
 #endif
 
@@ -2382,9 +2568,7 @@ struct hdd_context {
 #ifdef FEATURE_CLUB_LL_STATS_AND_GET_STATION
 	bool is_get_station_clubbed_in_ll_stats_req;
 #endif
-#ifdef FEATURE_WPSS_THERMAL_MITIGATION
 	bool multi_client_thermal_mitigation;
-#endif
 	bool is_dual_mac_cfg_updated;
 	bool is_regulatory_update_in_progress;
 	qdf_event_t regulatory_update_event;
@@ -2401,6 +2585,9 @@ struct hdd_context {
 	struct hdd_dual_sta_policy dual_sta_policy;
 #ifdef THERMAL_STATS_SUPPORT
 	bool is_therm_stats_in_progress;
+#endif
+#ifdef WLAN_DDR_BW_MITIGATION
+	uint8_t bwm_dutycycle_off_percent;
 #endif
 #ifdef WLAN_FEATURE_DYNAMIC_MAC_ADDR_UPDATE
 	bool is_vdev_macaddr_dynamic_update_supported;
@@ -2428,6 +2615,8 @@ struct hdd_context {
 	bool is_lpc_ps_disabled;
 #endif
 
+	bool cached_txpower_valid;
+
 	struct ieee80211_iface_combination *combination;
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)) || \
 	defined(CFG80211_IFTYPE_AKM_SUITES_SUPPORT)
@@ -2439,8 +2628,18 @@ struct hdd_context {
 	qdf_list_t hdd_hlp_data_list;
 	struct work_struct hlp_processing_work;
 	struct notifier_block get_sta_user_notif;
-#ifdef FEATURE_WLAN_SUPPORT_USD
+#if defined(FEATURE_WLAN_SUPPORT_USD) || defined(FEATURE_WLAN_SUPPORT_P2P_R2)
 	struct hdd_adapter *usd_adapter;
+#endif
+#ifdef FEATURE_WLAN_TX_POWERBOOST
+	struct hdd_tx_powerboost tx_pb;
+#endif
+#if defined(WLAN_SYSFS) && defined(WLAN_TAS_SYSFS)
+	bool tas_enabled;
+	bool tas_send_to_fw;
+#endif
+#ifdef DRIVER_PASSTHRU_MODE
+	uint64_t passthru_cap_bitmap;
 #endif
 };
 
@@ -3094,6 +3293,22 @@ void hdd_adapter_put(struct hdd_adapter *adapter);
 struct wlan_hdd_link_info *
 hdd_get_link_info_by_link_addr(struct hdd_context *hdd_ctx,
 			       struct qdf_mac_addr *link_addr);
+
+/**
+ * hdd_get_link_info_by_mac_and_vdev_for_adapter() - Get link info by MAC and vdev ID
+ * @adapter: adapter reference
+ * @mac_addr: MAC address to match
+ * @vdev_id: Vdev ID to match
+ *
+ * Find link_info that matches both MAC address and vdev_id.
+ * This is more robust than matching MAC address alone.
+ *
+ * Return: Pointer to link_info on success, NULL on failure
+ */
+struct wlan_hdd_link_info *
+hdd_get_link_info_by_mac_and_vdev_for_adapter(struct hdd_adapter *adapter,
+					      struct qdf_mac_addr *mac_addr,
+					      uint8_t vdev_id);
 
 struct hdd_adapter *hdd_get_adapter_by_macaddr(struct hdd_context *hdd_ctx,
 					       tSirMacAddr mac_addr);
@@ -3762,7 +3977,7 @@ QDF_STATUS hdd_switch_sap_channel(struct wlan_hdd_link_info *link_info,
 
 /**
  * hdd_switch_sap_chan_freq() - Move SAP to the given channel
- * @adapter: AP adapter
+ * @link_info: link info
  * @chan_freq: Channel frequency
  * @ch_width: channel bandwidth
  * @forced: Force to switch channel, ignore SCC/MCC check
@@ -3772,7 +3987,7 @@ QDF_STATUS hdd_switch_sap_channel(struct wlan_hdd_link_info *link_info,
  *
  * Return: QDF_STATUS_SUCCESS if successfully
  */
-QDF_STATUS hdd_switch_sap_chan_freq(struct hdd_adapter *adapter,
+QDF_STATUS hdd_switch_sap_chan_freq(struct wlan_hdd_link_info *link_info,
 				    qdf_freq_t chan_freq,
 				    enum phy_ch_width ch_width,
 				    bool forced);
@@ -3877,6 +4092,15 @@ wlan_hdd_set_roaming_state(struct wlan_hdd_link_info *cur_link_info,
 QDF_STATUS hdd_post_cds_enable_config(struct hdd_context *hdd_ctx);
 
 QDF_STATUS hdd_abort_mac_scan_all_adapters(struct hdd_context *hdd_ctx);
+
+/**
+ * hdd_abort_non_sap_scan_all_adapters() - This function abort scan of all modes
+ * except SAP scan like ACS
+ * @hdd_ctx: hdd context
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS hdd_abort_non_sap_scan_all_adapters(struct hdd_context *hdd_ctx);
 
 /**
  * wlan_hdd_stop_sap() - This function stops bss of SAP.
@@ -4412,6 +4636,24 @@ int hdd_start_ap_adapter(struct hdd_adapter *adapter, bool rtnl_held);
 int hdd_configure_cds(struct hdd_context *hdd_ctx);
 int hdd_set_fw_params(struct hdd_adapter *adapter);
 
+/**
+ * hdd_send_tas_mode() - Retrieve TAS mode and send pdev param to firmware
+ * @hdd_ctx: HDD context
+ *
+ * This function reads the TAS configuration stored in hdd context and
+ * sends the TAS mode parameter to firmware via mlme_check_index_setparam.
+ *
+ * Return: 0 on success, negative errno on failure
+ */
+#if defined(WLAN_SYSFS) && defined(WLAN_TAS_SYSFS)
+int hdd_send_tas_mode(struct hdd_context *hdd_ctx);
+#else
+static inline int hdd_send_tas_mode(struct hdd_context *hdd_ctx)
+{
+	return 0;
+}
+#endif
+
 #ifdef MULTI_CLIENT_LL_SUPPORT
 /**
  * wlan_hdd_deinit_multi_client_info_table() - to deinit multi client info table
@@ -4893,13 +5135,15 @@ QDF_STATUS hdd_component_psoc_open(struct wlan_objmgr_psoc *psoc);
 /**
  * hdd_component_psoc_close() - Close the legacy components
  * @psoc: Pointer to psoc object
+ * @is_recovering: is driver recovery in progress
  *
  * This function closes the legacy components and resets the
  * component's private objects.
  *
  * Return: None
  */
-void hdd_component_psoc_close(struct wlan_objmgr_psoc *psoc);
+void hdd_component_psoc_close(struct wlan_objmgr_psoc *psoc,
+			      bool is_recovering);
 
 /**
  * hdd_component_psoc_enable() - Trigger psoc enable for CLD Components
@@ -5623,6 +5867,25 @@ hdd_link_switch_vdev_mac_addr_update(int32_t ieee_old_link_id,
 /**
  * hdd_roam_vdev_mac_addr_update() - API to update OSIF/HDD on VDEV
  * mac addr update due to roaming.
+ * @primary_vdev: VDEV undergoing roaming
+ * @vdev_id: vdev ID for which the HDD MAC address needs to be updated
+ * @old_self_mac: Current self link mac of VDEV
+ * @new_self_mac: New self link mac of VDEV
+ *
+ * Check if both @old_self_mac and @new_self_mac are part of adapter
+ * corresponding to @vdev_id. Then take necessary actions to support
+ * MAC update and update DP to change link MAC address to new link's address.
+ *
+ * Return: QDF_STATUS
+ */
+QDF_STATUS hdd_roam_vdev_mac_addr_update(struct wlan_objmgr_vdev *primary_vdev,
+					 uint8_t vdev_id,
+					 struct qdf_mac_addr *old_self_mac,
+					 struct qdf_mac_addr *new_self_mac);
+
+/**
+ * hdd_link_recfg_mac_addr_update() - API to update OSIF/HDD on VDEV
+ * mac addr update due to link rejection in link recfg.
  * @vdev: vdev pointer
  * @old_self_mac: Current self link mac of VDEV
  * @new_self_mac: New self link mac of VDEV
@@ -5633,9 +5896,9 @@ hdd_link_switch_vdev_mac_addr_update(int32_t ieee_old_link_id,
  *
  * Return: QDF_STATUS
  */
-QDF_STATUS hdd_roam_vdev_mac_addr_update(struct wlan_objmgr_vdev *vdev,
-					 struct qdf_mac_addr *old_self_mac,
-					 struct qdf_mac_addr *new_self_mac);
+QDF_STATUS hdd_link_recfg_mac_addr_update(struct wlan_objmgr_vdev *vdev,
+					  struct qdf_mac_addr *old_self_mac,
+					  struct qdf_mac_addr *new_self_mac);
 
 /**
  * hdd_get_link_info_by_ieee_link_id() - Find link info pointer matching with
@@ -5966,11 +6229,12 @@ bool hdd_allow_new_intf(struct hdd_context *hdd_ctx,
 /**
  *hdd_set_disconnect_link_info_cb() - set STA disconnected link info
  *@vdev_id: vdev_id
+ *@is_disconnect_sent: Is disconnect sent OTA
  *
  * Return: None
  */
 void
-hdd_set_disconnect_link_info_cb(uint8_t vdev_id);
+hdd_set_disconnect_link_info_cb(uint8_t vdev_id, bool is_disconnect_sent);
 
 #ifdef WLAN_FEATURE_11BE_MLO_ADV_FEATURE
 /*
@@ -6027,37 +6291,31 @@ static inline bool hdd_hold_rtnl_lock(void) { return false; }
 static inline void hdd_release_rtnl_lock(void) { }
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 7, 0)
-static inline void hdd_wiphy_lock(struct wiphy *wiphy, struct wireless_dev *dev_ptr)
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0))
+static inline
+struct class *wlan_hdd_class_create(const char *name)
 {
-	if (wiphy)
-		wiphy_lock(wiphy);
-	else if (dev_ptr)
-		mutex_lock(&dev_ptr->mtx);
-}
-
-static inline void hdd_wiphy_unlock(struct wiphy *wiphy, struct wireless_dev *dev_ptr)
-{
-	if (wiphy)
-		wiphy_unlock(wiphy);
-	else if (dev_ptr)
-		mutex_unlock(&dev_ptr->mtx);
+	return class_create(THIS_MODULE, name);
 }
 #else
-static inline void hdd_wiphy_lock(struct wiphy *wiphy, struct wireless_dev *dev_ptr)
+static inline
+struct class *wlan_hdd_class_create(const char *name)
 {
-	if (wiphy)
-		wiphy_lock(wiphy);
-	else if (dev_ptr)
-		mutex_lock(&dev_ptr->wiphy->mtx);
+	return class_create(name);
 }
+#endif
 
-static inline void hdd_wiphy_unlock(struct wiphy *wiphy, struct wireless_dev *dev_ptr)
+#ifdef WLAN_FEATURE_LOCAL_PKT_CAPTURE
+/**
+ * hdd_lpc_disable_powersave() - Disable LPC power save
+ * @hdd_ctx: Pointer to hdd context
+ *
+ * Return: None
+ */
+void hdd_lpc_disable_powersave(struct hdd_context *hdd_ctx);
+#else
+static inline void hdd_lpc_disable_powersave(struct hdd_context *hdd_ctx)
 {
-	if (wiphy)
-		wiphy_unlock(wiphy);
-	else if (dev_ptr)
-		mutex_unlock(&dev_ptr->wiphy->mtx);
 }
 #endif
 #endif /* end #if !defined(WLAN_HDD_MAIN_H) */

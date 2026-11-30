@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -236,6 +236,7 @@ struct sap_context {
 	qdf_event_t ft_pending_event;
 	uint32_t freq_before_ch_switch;
 	struct ch_params ch_params_before_ch_switch;
+	bool is_dfs_wakelock_held;
 #ifdef WLAN_FEATURE_P2P_P2P_STA
 /*
  *This param is used for GO+GO force scc logic where after
@@ -333,6 +334,7 @@ void sap_chan_sel_exit(struct sap_sel_ch_info *ch_info_params);
  * @ch_info: Pointer to sap_sel_ch_info structure
  * @domain: Regulatory Domain
  * @operating_band: Operating band
+ * @only_2g_freq: only 2 GHz
  *
  * Return: QDF_STATUS
  *
@@ -340,7 +342,8 @@ void sap_chan_sel_exit(struct sap_sel_ch_info *ch_info_params);
 QDF_STATUS
 sap_sort_channel_list(struct mac_context *mac_ctx, uint8_t vdev_id,
 		      qdf_list_t *ch_list, struct sap_sel_ch_info *ch_info,
-		      v_REGDOMAIN_t *domain, uint32_t *operating_band);
+		      v_REGDOMAIN_t *domain, uint32_t *operating_band,
+		      bool only_2g_freq);
 
 /**
  * sap_select_channel() - select SAP channel
@@ -399,6 +402,15 @@ void sap_dfs_cac_timer_callback(void *data);
  * DFS global structure.
  */
 void sap_cac_reset_notify(mac_handle_t mac_handle);
+
+/**
+ * sap_cac_reset_current_notify() - Current BSS cleanup notification handler
+ * @sap_ctx: SAP context
+ *
+ * This function should be called upon stop bss or channel switch to
+ * clean up DFS global structure of current SAP
+ */
+void sap_cac_reset_current_notify(struct sap_context *sap_ctx);
 
 bool is_concurrent_sap_ready_for_channel_change(mac_handle_t mac_handle,
 						struct sap_context *sap_ctx);
@@ -558,6 +570,23 @@ bool sap_plus_sap_cac_skip(struct mac_context *mac,
 void
 sap_build_start_bss_config(struct start_bss_config *sap_bss_cfg,
 			   struct sap_config *config);
+
+/**
+ * sap_is_ch_non_overlap() - returns true if non-overlapping channel
+ * @sap_ctx: Sap context
+ * @ch: channel number
+ *
+ * Returns: true if non-overlapping (1, 6, 11) channel, false otherwise
+ */
+bool sap_is_ch_non_overlap(struct sap_context *sap_ctx, uint16_t ch);
+
+/**
+ * sap_get_bw_score_multiplier() - get bw score multiplier
+ * @ch_width: channel width
+ *
+ * Return: multiplier
+ */
+uint8_t sap_get_bw_score_multiplier(enum phy_ch_width ch_width);
 
 #ifdef QCA_DFS_BW_PUNCTURE
 /**

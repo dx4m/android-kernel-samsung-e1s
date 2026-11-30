@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -728,7 +728,8 @@ struct cdp_cmn_ops {
 					    char *buf, uint32_t buf_size);
 	QDF_STATUS (*txrx_sysfs_set_stat_type)(ol_txrx_soc_handle soc,
 					       uint32_t stat_type,
-					       uint32_t mac_id);
+					       uint32_t mac_id,
+					       uint8_t vdev_id);
 #endif /* WLAN_SYSFS_DP_STATS */
 #ifdef WLAN_FEATURE_PKT_CAPTURE_V2
 	void (*set_pkt_capture_mode)(struct cdp_soc_t *soc, bool val);
@@ -737,10 +738,14 @@ struct cdp_cmn_ops {
 	void (*set_rtpm_tput_policy)(struct cdp_soc_t *soc, bool val);
 #endif
 
-#if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_MLO_MULTI_CHIP)
+#if defined(WLAN_FEATURE_11BE_MLO)
+	void (*txrx_ppeds_cfg_astidx_cache_mapping)(struct cdp_soc_t *soc,
+						    uint8_t vdev_id);
+#if defined(WLAN_MLO_MULTI_CHIP)
 	void (*txrx_recovery_vdev_flush_peers)(struct cdp_soc_t *soc,
 					       uint8_t vdev_id,
 					       bool mlo_peers_only);
+#endif
 #endif
 	QDF_STATUS (*txrx_umac_reset_deinit)(ol_txrx_soc_handle soc,
 					     uint8_t recovery_type);
@@ -1033,6 +1038,14 @@ struct cdp_ctrl_ops {
 	uint32_t (*txrx_buffers_replenish_on_demand)(struct cdp_soc_t *soc,
 						     uint32_t num_buffers,
 						     uint32_t pedv_id);
+	QDF_STATUS
+	(*txrx_qos_latency_stats_request)(struct cdp_soc_t *soc,
+					  uint8_t vdev_id,
+					  struct cdp_qos_latency_stats *req);
+	QDF_STATUS
+	(*txrx_qos_latency_get_stats)(struct cdp_soc_t *soc,
+				      uint8_t vdev_id,
+				      struct cdp_qos_latency_stats_req *stats);
 };
 
 struct cdp_me_ops {
@@ -1242,6 +1255,7 @@ struct cdp_mon_ops {
  * @txrx_update_pdev_stats:
  * @txrx_get_peer_stats_param:
  * @txrx_get_peer_stats:
+ * @txrx_update_son_peer_stats:
  * @txrx_get_peer_stats_based_on_peer_type:
  * @txrx_get_per_link_stats:
  * @txrx_get_soc_stats:
@@ -1282,6 +1296,7 @@ struct cdp_mon_ops {
  * @tx_latency_stats_fetch: fetch tx latency stats for specified link
  * mac address
  * @tx_latency_stats_register_cb: register tx latency stats callback
+ * @txrx_process_ul_delay: Process UL delay
  */
 struct cdp_host_stats_ops {
 	int (*txrx_host_stats_get)(struct cdp_soc_t *soc, uint8_t vdev_id,
@@ -1352,6 +1367,10 @@ struct cdp_host_stats_ops {
 		(*txrx_get_peer_stats)(struct cdp_soc_t *soc, uint8_t vdev_id,
 				       uint8_t *peer_mac,
 				       struct cdp_peer_stats *peer_stats);
+	QDF_STATUS
+	(*txrx_update_son_peer_stats)(struct cdp_soc_t *soc,
+				      uint8_t vdev_id,
+				      struct cdp_peer_stats *peer_stats);
 	QDF_STATUS
 		(*txrx_get_peer_stats_based_on_peer_type)(struct cdp_soc_t *soc,
 							  uint8_t vdev_id,
@@ -1521,6 +1540,10 @@ struct cdp_host_stats_ops {
 					     struct cdp_tx_latency *latency);
 	QDF_STATUS (*tx_latency_stats_register_cb)(struct cdp_soc_t *soc,
 						   cdp_tx_latency_cb cb);
+#endif
+#ifdef WLAN_FEATURE_TSF_UPLINK_DELAY
+	QDF_STATUS (*txrx_process_ul_delay)(struct cdp_soc_t *soc,
+					    uint8_t vdev_id);
 #endif
 };
 
@@ -1739,6 +1762,7 @@ struct ol_if_ops {
 					    uint8_t *target_pdev_id);
 	bool (*is_roam_inprogress)(uint32_t vdev_id);
 	enum QDF_GLOBAL_MODE (*get_con_mode)(void);
+	void (*dp_trigger_recovery)(enum qdf_hang_reason reason);
 #if defined(WLAN_FEATURE_11BE_MLO) && defined(WLAN_MLO_MULTI_CHIP)
 	uint8_t (*peer_get_num_mlo_links)(struct cdp_ctrl_objmgr_psoc *psoc,
 					  uint8_t vdev_id,
@@ -1845,7 +1869,7 @@ struct ol_if_ops {
 				       uint8_t vdev_id,
 				       struct ol_txrx_hardtart_ctxt *ctxt);
 #endif
-#if defined(IPA_WDS_EASYMESH_FEATURE) && defined(FEATURE_AST)
+#ifdef IPA_WDS_EASYMESH_FEATURE
 void (*peer_send_wds_disconnect)(struct cdp_ctrl_objmgr_psoc *psoc,
 				 uint8_t *mac_addr, uint8_t vdev_id);
 #endif
@@ -1883,6 +1907,7 @@ void (*peer_send_wds_disconnect)(struct cdp_ctrl_objmgr_psoc *psoc,
 					   enum cdp_peer_event event,
 					   uint16_t peer_id, uint8_t vdev_id,
 					   uint8_t *peer_mac_addr);
+	void (*rx_fst_inv_peer_id)(uint16_t peer_id);
 #endif
 };
 
@@ -2327,6 +2352,7 @@ struct cdp_throttle_ops {
  * @ipa_uc_set_quota:
  * @ipa_pcie_link_up: Hold PCIe link in L0
  * @ipa_pcie_link_down: Release PCIe link L0 hold
+ * @ipa_dump_ring_hp_tp: Dump HP-TP of rings facing IPA
  * @ipa_enable_autonomy:
  * @ipa_disable_autonomy:
  * @ipa_setup:
@@ -2347,10 +2373,12 @@ struct cdp_throttle_ops {
  * @ipa_rx_super_rule_setup: Setup cce super rules based on filter tuple
  * @ipa_tx_super_rule_setup: Setup tx super rules based on filter tuple
  * @ipa_tx_opt_dp_ctrl_pkt: handle opt_dp_ctrl tx pkt
+ * @ipa_print_opt_dp_log: opt_dp logging during filter operations
  * @ipa_opt_dp_ctrl_debug_enable: get opt_dp_ctrl debug ini value
  * @ipa_ast_create: Create/Update ast entry
  * @ipa_get_wdi_version: Get WDI version
  * @ipa_is_ring_ipa_rx: Check whether the given ring is ipa rx ring or not
+ * @ipa_is_completion_pending: Check if Tx completion pending for IPA ring
  */
 struct cdp_ipa_ops {
 	QDF_STATUS (*ipa_get_resource)(struct cdp_soc_t *soc_hdl,
@@ -2389,6 +2417,7 @@ struct cdp_ipa_ops {
 #ifdef IPA_OPT_WIFI_DP
 	int (*ipa_pcie_link_up)(struct cdp_soc_t *soc_hdl);
 	void (*ipa_pcie_link_down)(struct cdp_soc_t *soc_hdl);
+	void (*ipa_dump_ring_hp_tp)(struct cdp_soc_t *soc_hdl);
 #endif
 	QDF_STATUS (*ipa_enable_autonomy)(struct cdp_soc_t *soc_hdl,
 					  uint8_t pdev_id);
@@ -2447,6 +2476,7 @@ struct cdp_ipa_ops {
 	QDF_STATUS (*ipa_rx_buf_smmu_pool_mapping)(
 					      struct cdp_soc_t *soc_hdl,
 					      uint8_t pdev_id,
+					      bool is_ipa_deinit,
 					      bool create,
 					      const char *func,
 					      uint32_t line);
@@ -2466,6 +2496,9 @@ struct cdp_ipa_ops {
 	QDF_STATUS (*ipa_tx_opt_dp_ctrl_pkt)(struct cdp_soc_t *soc_hdl,
 					     uint8_t vdev_id,
 					     qdf_nbuf_t nbuf);
+	void (*ipa_print_opt_dp_log)(struct cdp_soc_t *soc_hdl,
+				     bool is_opt_dp_filter_active,
+				     void *dp_flt_params);
 #ifdef IPA_OPT_WIFI_DP_CTRL
 	bool (*ipa_opt_dp_ctrl_debug_enable)(struct cdp_soc_t *soc_hdl);
 #endif
@@ -2477,6 +2510,7 @@ struct cdp_ipa_ops {
 	void (*ipa_get_wdi_version)(struct cdp_soc_t *soc_hdl,
 				    uint8_t *wdi_ver);
 	bool (*ipa_is_ring_ipa_rx)(struct cdp_soc_t *soc_hdl, uint8_t ring_id);
+	bool (*ipa_is_completion_pending)(struct cdp_soc_t *soc_hdl);
 };
 #endif
 
@@ -2662,6 +2696,10 @@ struct cdp_sawf_ops {
 				uint8_t start_or_stop, uint8_t *peer_mac,
 				uint16_t peer_id, uint16_t flow_count);
 	QDF_STATUS
+	(*txrx_pull_tx_peer_stats)(uint8_t *peer_mac, uint32_t *min_tput,
+				   uint32_t *max_tput, uint32_t *avg_tput,
+				   uint32_t *per, uint32_t *retries_pct);
+	QDF_STATUS
 	(*txrx_get_peer_sawf_admctrl_stats)(struct cdp_soc_t *soc, uint8_t *mac,
 					    void *data,
 					    enum cdp_peer_type peer_type);
@@ -2677,7 +2715,8 @@ struct cdp_sawf_ops {
 #endif
 #ifdef WLAN_FEATURE_11BE_MLO_3_LINK_TX
 	uint16_t
-	(*get_peer_msduq)(struct net_device *netdev, uint8_t *dest_mac,
+	(*get_peer_msduq)(struct cdp_soc_t *soc_hdl, uint8_t vdev_id,
+			  uint8_t *peer_mac,
 			  uint32_t dscp_pcp, bool pcp);
 	QDF_STATUS
 	(*sawf_3_link_peer_flow_count)(struct cdp_soc_t *hdl,
@@ -2743,8 +2782,20 @@ struct cdp_fse_ops {
 			   uint32_t *src_ip, uint32_t src_port,
 			   uint32_t *dest_ip, uint32_t dest_port,
 			   uint8_t protocol, uint8_t version, uint8_t pdev_id);
+	QDF_STATUS
+	(*fse_rule_dump)(struct cdp_soc_t *soc_hdl, uint8_t pdev_id);
 };
 #endif /* WLAN_SUPPORT_RX_FLOW_TAG */
+
+#ifdef WLAN_HAPS_ENABLE
+struct cdp_haps_ops {
+	void
+	(*haps_handle_ind)(ol_osif_vdev_handle osif_vdev,
+			   enum cdp_haps_state new_state,
+			   qdf_ktime_t time_rcvd, bool is_one_shot,
+			   bool is_direct_reg_write);
+};
+#endif
 
 struct cdp_ops {
 	struct cdp_cmn_ops          *cmn_drv_ops;
@@ -2804,6 +2855,9 @@ struct cdp_ops {
 #endif
 #ifdef WLAN_SUPPORT_RX_FLOW_TAG
 	struct cdp_fse_ops *fse_ops;
+#endif
+#ifdef WLAN_HAPS_ENABLE
+	struct cdp_haps_ops *haps_ops;
 #endif
 };
 #endif

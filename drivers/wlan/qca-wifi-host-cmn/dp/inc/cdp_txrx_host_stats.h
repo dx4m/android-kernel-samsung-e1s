@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -542,6 +542,27 @@ cdp_host_get_peer_stats(ol_txrx_soc_handle soc, uint8_t vdev_id,
 							     peer_stats);
 }
 
+/**
+ * cdp_son_update_peer_stats() - Call to update peer ezmesh stats
+ *
+ * @soc: soc handle
+ * @vdev_id: vdev_id of vdev object
+ * @peer_stats: stats from cdp to update peer stats
+ *
+ * Return: QDF_STATUS
+ */
+static inline QDF_STATUS
+cdp_son_update_peer_stats(ol_txrx_soc_handle soc, uint8_t vdev_id,
+			  struct cdp_peer_stats *peer_stats)
+{
+	if (!soc->ops->host_stats_ops ||
+	    !soc->ops->host_stats_ops->txrx_update_son_peer_stats)
+		return QDF_STATUS_E_FAILURE;
+
+	return soc->ops->host_stats_ops->txrx_update_son_peer_stats(soc,
+								    vdev_id,
+								    peer_stats);
+}
 
 /**
  * cdp_host_get_peer_stats_based_on_peer_type() - Fetch peer stats based on the
@@ -576,6 +597,73 @@ cdp_host_get_peer_stats_based_on_peer_type(ol_txrx_soc_handle soc, uint8_t vdev_
 								peer_stats,
 								peer_type);
 }
+
+#ifdef QCA_PEER_EXT_STATS
+#ifdef CONFIG_SAWF
+/**
+ * cdp_pull_tx_peer_stats - pull tx peer stats
+ * @soc: soc
+ * @peer_mac: peer mac addr
+ * @min_tput: pointer to min threshold
+ * @max_tput: pointer to max threshold
+ * @avg_tput: pointer to average threshold
+ * @per: packet pointer to error rate
+ * @retries_pct: pointer to retries percentage
+ *
+ * Return: QDF_STATUS_SUCCESS on success
+ */
+static inline QDF_STATUS
+cdp_pull_tx_peer_stats(ol_txrx_soc_handle soc,
+		       uint8_t *peer_mac,
+		       uint32_t *min_tput,
+		       uint32_t *max_tput,
+		       uint32_t *avg_tput,
+		       uint32_t *per,
+		       uint32_t *retries_pct)
+{
+	if (!soc || !soc->ops) {
+		dp_cdp_debug("Invalid Instance");
+		QDF_BUG(0);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (!soc->ops->sawf_ops ||
+	    !soc->ops->sawf_ops->txrx_pull_tx_peer_stats)
+		return QDF_STATUS_E_FAILURE;
+
+	return soc->ops->sawf_ops->txrx_pull_tx_peer_stats(peer_mac,
+							   min_tput,
+							   max_tput,
+							   avg_tput,
+							   per,
+							   retries_pct);
+}
+#else
+/**
+ * cdp_pull_tx_peer_stats - pull tx peer stats
+ * @soc: soc
+ * @peer_mac: peer mac addr
+ * @min_tput: pointer to min threshold
+ * @max_tput: pointer to max threshold
+ * @avg_tput: pointer to average threshold
+ * @per: packet pointer to error rate
+ * @retries_pct: pointer to retries percentage
+ *
+ * Return: QDF_STATUS_SUCCESS on success
+ */
+static inline QDF_STATUS
+cdp_pull_tx_peer_stats(ol_txrx_soc_handle soc,
+		       uint8_t *peer_mac,
+		       uint32_t *min_tput,
+		       uint32_t *max_tput,
+		       uint32_t *avg_tput,
+		       uint32_t *per,
+		       uint32_t *retries_pct)
+{
+	return QDF_STATUS_E_FAILURE;
+}
+#endif
+#endif
 
 /**
  * cdp_host_get_per_link_peer_stats() - Call to get peer stats
@@ -912,7 +1000,6 @@ cdp_mon_pdev_get_rx_stats(ol_txrx_soc_handle soc, uint8_t pdev_id,
 {
 	if (!soc || !soc->ops) {
 		dp_cdp_debug("Invalid Instance");
-		QDF_BUG(0);
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -1490,4 +1577,33 @@ cdp_host_tx_latency_stats_register_cb(ol_txrx_soc_handle soc,
 	return soc->ops->host_stats_ops->tx_latency_stats_register_cb(soc, cb);
 }
 #endif
+#ifdef WLAN_FEATURE_TSF_UPLINK_DELAY
+/**
+ * cdp_process_ul_delay() - Process UL delay
+ * @soc: SOC TXRX handle
+ * @vdev_id: vdev id
+ *
+ * Return: QDF_STATUS
+ */
+static inline QDF_STATUS
+cdp_process_ul_delay(ol_txrx_soc_handle soc, uint8_t vdev_id)
+{
+	if (!soc || !soc->ops) {
+		dp_cdp_err("Invalid SOC instance");
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (!soc->ops->host_stats_ops ||
+	    !soc->ops->host_stats_ops->txrx_process_ul_delay)
+		return QDF_STATUS_E_FAILURE;
+
+	return soc->ops->host_stats_ops->txrx_process_ul_delay(soc, vdev_id);
+}
+#else
+static inline QDF_STATUS
+cdp_process_ul_delay(ol_txrx_soc_handle soc, uint8_t vdev_id)
+{
+	return QDF_STATUS_SUCCESS;
+}
+#endif /* WLAN_FEATURE_TSF_UPLINK_DELAY */
 #endif /* _CDP_TXRX_HOST_STATS_H_ */

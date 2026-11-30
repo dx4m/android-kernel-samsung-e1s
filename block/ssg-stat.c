@@ -216,7 +216,9 @@ ssize_t ssg_stat_inflight_show(struct elevator_queue *e, char *page)
 	if (unlikely(!ssg->stats))
 		return 0;
 
+	mutex_lock(&ssg->queue->sysfs_lock);
 	get_ssg_inflight(ssg->queue, inflight);
+	mutex_unlock(&ssg->queue->sysfs_lock);
 
 	return snprintf(page, PAGE_SIZE, "%u %u %u\n", inflight[REQ_OP_READ],
 			inflight[REQ_OP_WRITE], inflight[REQ_OP_DISCARD]);
@@ -277,7 +279,9 @@ ssize_t ssg_stat_rqs_info_show(struct elevator_queue *e, char *page)
 	if (unlikely(!ssg->stats))
 		return 0;
 
+	mutex_lock(&ssg->queue->sysfs_lock);
 	print_ssg_rqs(ssg->queue, page);
+	mutex_unlock(&ssg->queue->sysfs_lock);
 
 	return strlen(page);
 }

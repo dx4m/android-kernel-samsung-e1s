@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -132,6 +132,58 @@ static struct vdev_osif_priv *wlan_objmgr_vdev_get_osif_priv(
 	return osif_priv;
 }
 
+#ifdef FEATURE_WLAN_SUPPORT_P2P_R2
+void wlan_vdev_set_wfd_mode(struct wlan_objmgr_vdev *vdev, uint8_t wfd_mode)
+{
+	vdev->vdev_mlme.wfd_mode = wfd_mode;
+}
+
+/**
+ * wlan_vdev_get_wfd_mode() - Get WFD mode from the VDEV create parameter
+ * @params: pointer to VDEV create parameter structure
+ *
+ * Return: WFD mode
+ */
+static inline uint8_t
+wlan_vdev_get_wfd_mode(struct wlan_vdev_create_params *params)
+{
+	return params->wfd_mode;
+}
+
+bool wlan_vdev_p2p_is_wfd_r2_mode(struct wlan_objmgr_psoc *psoc,
+				  uint8_t vdev_id)
+{
+	uint8_t wfd_mode;
+	struct wlan_objmgr_vdev *vdev;
+
+	if (!psoc) {
+		obj_mgr_err("psoc is NULL");
+		return false;
+	}
+
+	vdev = wlan_objmgr_get_vdev_by_id_from_psoc(psoc, vdev_id,
+						    WLAN_MLME_OBJMGR_ID);
+	if (!vdev) {
+		obj_mgr_err("vdev is NULL for id%d", vdev_id);
+		return false;
+	}
+
+	wfd_mode = wlan_vdev_mlme_get_wfd_mode(vdev);
+
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_MLME_OBJMGR_ID);
+	if (wfd_mode == P2P_MODE_WFD_R2 || wfd_mode == P2P_MODE_WFD_PCC)
+		return true;
+
+	return false;
+}
+#else
+static inline uint8_t
+wlan_vdev_get_wfd_mode(struct wlan_vdev_create_params *params)
+{
+	return 0xFF;
+}
+#endif /* FEATURE_WLAN_SUPPORT_P2P_R2 */
+
 struct wlan_objmgr_vdev *wlan_objmgr_vdev_obj_create(
 			struct wlan_objmgr_pdev *pdev,
 			struct wlan_vdev_create_params *params)
@@ -143,6 +195,7 @@ struct wlan_objmgr_vdev *wlan_objmgr_vdev_obj_create(
 	wlan_objmgr_vdev_status_handler stat_handler;
 	void *arg;
 	QDF_STATUS obj_status;
+	uint8_t wfd_mode;
 
 	if (!pdev) {
 		obj_mgr_err("pdev is NULL");
@@ -175,6 +228,9 @@ struct wlan_objmgr_vdev *wlan_objmgr_vdev_obj_create(
 	}
 
 	wlan_create_vdev_mlo_lock(vdev);
+
+	/* Set create flags */
+	vdev->vdev_objmgr.c_flags = params->flags;
 
 	wlan_objmgr_vdev_trace_init_lock(vdev);
 	/* Initialize spinlock */
@@ -221,10 +277,11 @@ struct wlan_objmgr_vdev *wlan_objmgr_vdev_obj_create(
 	/* set mlo sap vdev sync disabled */
 	wlan_vdev_mlme_set_mlo_sap_sync_disable(
 		vdev, params->mlo_sap_sync_disable);
-	/* Set create flags */
-	vdev->vdev_objmgr.c_flags = params->flags;
 	/* store os-specific pointer */
 	vdev->vdev_nif.osdev = wlan_objmgr_vdev_get_osif_priv(vdev);
+	/* set WFD mode */
+	wfd_mode = wlan_vdev_get_wfd_mode(params);
+	wlan_vdev_set_wfd_mode(vdev, wfd_mode);
 
 	/* peer count to 0 */
 	vdev->vdev_objmgr.wlan_peer_count = 0;
@@ -387,6 +444,7 @@ wlan_objmgr_vdev_mlo_dev_ctxt_attach(struct wlan_objmgr_vdev *vdev)
 	psoc = wlan_vdev_get_psoc(vdev);
 	if (!psoc) {
 		obj_mgr_err("Failed to get psoc");
+		wlan_objmgr_vdev_obj_delete(vdev);
 		return QDF_STATUS_E_FAILURE;
 	}
 
@@ -931,6 +989,8 @@ QDF_STATUS wlan_objmgr_vdev_peer_attach(struct wlan_objmgr_vdev *vdev,
 	struct wlan_objmgr_vdev_objmgr *objmgr = &vdev->vdev_objmgr;
 	struct wlan_objmgr_pdev *pdev;
 	enum QDF_OPMODE opmode;
+	uint16_t peer_cnt;
+	uint8_t vdev_cnt;
 
 	wlan_vdev_obj_lock(vdev);
 	pdev = wlan_vdev_get_pdev(vdev);
@@ -954,9 +1014,16 @@ QDF_STATUS wlan_objmgr_vdev_peer_attach(struct wlan_objmgr_vdev *vdev,
 			return QDF_STATUS_E_FAILURE;
 		}
 	} else {
-		if (wlan_pdev_get_peer_count(pdev) >=
-			wlan_pdev_get_max_peer_count(pdev)) {
+		peer_cnt = wlan_pdev_get_peer_count(pdev);
+		vdev_cnt = wlan_pdev_get_vdev_count(pdev);
+		if ((peer_cnt >= vdev_cnt) &&
+		    ((peer_cnt - vdev_cnt) >=
+			(wlan_pdev_get_max_peer_count(pdev)
+			- wlan_pdev_get_max_vdev_count(pdev)))) {
 			wlan_pdev_obj_unlock(pdev);
+			obj_mgr_err("Peer limit reached vdev:%d peers:%d",
+				    wlan_vdev_get_id(vdev),
+				    peer_cnt - vdev_cnt);
 			return QDF_STATUS_E_FAILURE;
 		}
 	}

@@ -1568,7 +1568,7 @@ static void test_mgt_slsi_bss_connect_type_get(struct kunit *test)
 	u8                       ie[10];
 	u8                       ie_type;
 
-	KUNIT_EXPECT_EQ(test, 0, slsi_bss_connect_type_get(sdev, ie, sizeof(ie), &ie_type));
+	KUNIT_EXPECT_EQ(test, 0, slsi_bss_connect_type_get(sdev, ie, sizeof(ie)));
 }
 #endif
 

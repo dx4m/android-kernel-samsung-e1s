@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -146,12 +146,10 @@
 #define ASSOCIATED_BW \
 	QCA_WLAN_VENDOR_ATTR_GET_STATION_INFO_ASSOCIATED_BW
 
-/*
- * MSB of rx_mc_bc_cnt indicates whether FW supports rx_mc_bc_cnt
- * feature or not, if first bit is 1 it indicates that FW supports this
- * feature, if it is 0 it indicates FW doesn't support this feature
- */
-#define HDD_STATION_INFO_RX_MC_BC_COUNT (1 << 31)
+#define REMOTE_TX_RETRY \
+	QCA_WLAN_VENDOR_ATTR_GET_STATION_INFO_REMOTE_TX_RETRY
+#define REMOTE_TX_RETRY_EXHAUST \
+	QCA_WLAN_VENDOR_ATTR_GET_STATION_INFO_REMOTE_TX_RETRY_EXHAUST
 
 /*
  * Use this macro to check channel bandwidth 160MHZ
@@ -302,12 +300,14 @@ static int hdd_convert_auth_type(uint32_t auth_type)
 	case eCSR_AUTH_TYPE_RSN_8021X_SHA256:
 		ret_val = QCA_WLAN_AUTH_TYPE_SHA256;
 		break;
+	case eCSR_AUTH_TYPE_FT_SAE_EXT_KEY:
 	case eCSR_AUTH_TYPE_FT_SAE:
 		ret_val = QCA_WLAN_AUTH_TYPE_FT_SAE;
 		break;
 	case eCSR_AUTH_TYPE_FT_SUITEB_EAP_SHA384:
 		ret_val = QCA_WLAN_AUTH_TYPE_FT_SUITEB_EAP_SHA384;
 		break;
+	case eCSR_AUTH_TYPE_SAE_EXT_KEY:
 	case eCSR_AUTH_TYPE_SAE:
 		ret_val = QCA_WLAN_AUTH_TYPE_SAE;
 		break;
@@ -1494,17 +1494,10 @@ static int hdd_get_cached_station_remote(struct hdd_context *hdd_ctx,
 		hdd_err("dot11 mode put fail");
 		goto fail;
 	}
-	if (!(stainfo->rx_mc_bc_cnt & HDD_STATION_INFO_RX_MC_BC_COUNT)) {
-		hdd_debug("rx mc bc count is not supported by FW");
-	} else if (nla_put_u32(skb, REMOTE_RX_BC_MC_COUNT,
-			       (stainfo->rx_mc_bc_cnt &
-			       (~HDD_STATION_INFO_RX_MC_BC_COUNT)))) {
+
+	if (nla_put_u32(skb, REMOTE_RX_BC_MC_COUNT, stainfo->rx_mc_bc_cnt)) {
 		hdd_err("rx mc bc put fail");
 		goto fail;
-	} else {
-		hdd_nofl_debug("Remote STA RX mc_bc_count: %d",
-			       (stainfo->rx_mc_bc_cnt &
-			       (~HDD_STATION_INFO_RX_MC_BC_COUNT)));
 	}
 
 	/* Currently rx_retry count is not supported */
@@ -1603,8 +1596,14 @@ static int hdd_get_connected_station_info(struct wlan_hdd_link_info *link_info,
 		stainfo->tx_bytes = stats->peer_stats_info_ext->tx_bytes;
 		stainfo->rx_packets = stats->peer_stats_info_ext->rx_packets;
 		stainfo->rx_bytes = stats->peer_stats_info_ext->rx_bytes;
+		stainfo->tx_retries_ratio =
+			stats->peer_stats_info_ext->tx_retries_ratio;
+		stainfo->tx_failed_retrylimit =
+			stats->peer_stats_info_ext->tx_failed_retrylimit;
 		nl_buf_len += (sizeof(stainfo->tx_rate) + NLA_HDRLEN) +
-			(sizeof(stainfo->rx_rate) + NLA_HDRLEN);
+			(sizeof(stainfo->rx_rate) + NLA_HDRLEN) +
+			(sizeof(stainfo->tx_retries_ratio) + NLA_HDRLEN) +
+			(sizeof(stainfo->tx_failed_retrylimit) + NLA_HDRLEN);
 		wlan_cfg80211_mc_cp_stats_free_stats_event(stats);
 	}
 
@@ -1651,12 +1650,18 @@ static int hdd_get_connected_station_info(struct wlan_hdd_link_info *link_info,
 
 	if (txrx_rate) {
 		if (nla_put_u32(skb, REMOTE_LAST_TX_RATE, stainfo->tx_rate) ||
-		    nla_put_u32(skb, REMOTE_LAST_RX_RATE, stainfo->rx_rate)) {
+		    nla_put_u32(skb, REMOTE_LAST_RX_RATE, stainfo->rx_rate) ||
+		    nla_put_u32(skb, REMOTE_TX_RETRY,
+				stainfo->tx_retries_ratio) ||
+		    nla_put_u32(skb, REMOTE_TX_RETRY_EXHAUST,
+				stainfo->tx_failed_retrylimit)) {
 			hdd_err("put fail");
 			goto fail;
 		} else {
-			hdd_info("tx_rate %x rx_rate %x",
-				 stainfo->tx_rate, stainfo->rx_rate);
+			hdd_info("tx_rate %d rx_rate %d tx_retries_ratio %d tx_failed_retrylimit %d",
+				 stainfo->tx_rate, stainfo->rx_rate,
+				 stainfo->tx_retries_ratio,
+				 stainfo->tx_failed_retrylimit);
 		}
 	}
 
@@ -1699,25 +1704,6 @@ static int hdd_get_station_remote(struct wlan_hdd_link_info *link_info,
 					mac_addr.bytes,
 					STA_INFO_HDD_GET_STATION_REMOTE,
 					STA_INFO_MATCH_STA_OR_MLD_MAC);
-	struct wlan_objmgr_peer *peer = NULL;
-
-	if (stainfo) {
-		/* Fetch cached remote sta info if peer object not present */
-		peer = wlan_objmgr_get_peer_by_mac(hdd_ctx->psoc,
-						   stainfo->sta_mac.bytes,
-						   WLAN_OSIF_STATS_ID);
-		if (!peer) {
-			hdd_err("Peer not found with MAC " QDF_MAC_ADDR_FMT,
-				QDF_MAC_ADDR_REF(stainfo->sta_mac.bytes));
-			hdd_put_sta_info_ref(&adapter->sta_info_list,
-					     &stainfo, true,
-					     STA_INFO_HDD_GET_STATION_REMOTE);
-			stainfo = NULL;
-		} else {
-			wlan_objmgr_peer_release_ref(peer, WLAN_OSIF_STATS_ID);
-		}
-	}
-
 
 	if (!stainfo) {
 		status = hdd_get_cached_station_remote(hdd_ctx, adapter,
@@ -2570,6 +2556,7 @@ static int hdd_get_station_info_ex(struct wlan_hdd_link_info *link_info)
 	int ret;
 	struct hdd_station_info *stainfo = NULL;
 	struct qdf_mac_addr *peer_mac_addr;
+	struct wlan_objmgr_vdev *vdev;
 
 	hdd_sta_ctx = WLAN_HDD_GET_STATION_CTX_PTR(link_info);
 	ucfg_mc_cp_get_big_data_fw_support(hdd_ctx->psoc, &big_data_fw_support);
@@ -2577,11 +2564,29 @@ static int hdd_get_station_info_ex(struct wlan_hdd_link_info *link_info)
 	if (hdd_cm_is_disconnected(link_info) && big_data_fw_support)
 		big_data_stats_req = true;
 
+
+	vdev = hdd_objmgr_get_vdev_by_user(link_info, WLAN_OSIF_STATS_ID);
+	if (!vdev) {
+		hdd_err("vdev is NULL");
+		return -EINVAL;
+	}
+
+	/*
+	 * Don't process stats request if link reconfig is
+	 * in progress, as link can be deleted or link switch
+	 * may happen.
+	 */
+	if (mlo_is_link_recfg_in_progress(vdev)) {
+		hdd_debug("link reconfig already in progress");
+		hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_ID);
+		return -EBUSY;
+	}
+	hdd_objmgr_put_vdev_by_user(vdev, WLAN_OSIF_STATS_ID);
+
 	if (wlan_hdd_get_station_stats(link_info))
 		hdd_err_rl("wlan_hdd_get_station_stats fail");
 
 	wlan_hdd_get_peer_rx_rate_stats(link_info);
-
 	if (hdd_cm_is_vdev_connected(link_info)) {
 		peer_mac_addr = &link_info->session.station.conn_info.bssid;
 		stainfo = qdf_mem_malloc(sizeof(*stainfo));

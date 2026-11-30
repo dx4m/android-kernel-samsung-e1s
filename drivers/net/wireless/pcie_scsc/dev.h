@@ -560,13 +560,6 @@ struct slsi_ba_session_rx {
 #define MAX_FREQUENCY_COUNT            60
 #define MAX_LAST_DELAYD_PKT_SIZE       86
 
-#define SLSI_RSNX_H2E	BIT(5)
-enum slsi_bss_sec_ie_type {
-	SLSI_BSS_NO_IE = BIT(0),
-	SLSI_BSS_WPA_IE = BIT(1),
-	SLSI_BSS_RSN_IE = BIT(2),
-};
-
 #if !(defined(SCSC_SEP_VERSION) && SCSC_SEP_VERSION < 11) || defined(CONFIG_SCSC_WLAN_SUPPORT_6G)
 enum slsi_bss_security {
 	SLSI_BSS_SECURED_NO = BIT(0),
@@ -1694,7 +1687,12 @@ struct slsi_dev_config {
 #define SLSI_NET_INDEX_AP2  5
 #define SLSI_NET_INDEX_AP_VLAN  6
 #define SLSI_NET_INDEX_AP_VLAN2  7
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+#define SLSI_NET_INDEX_RELAY  8
+#define SLSI_NET_INDEX_NAN  9
+#else
 #define SLSI_NET_INDEX_NAN  8
+#endif
 #define SLSI_NET_INDEX_DETECT (CONFIG_SCSC_WLAN_MAX_INTERFACES + 1)
 #define SLSI_NAN_DATA_IFINDEX_START (SLSI_NET_INDEX_NAN + 1)
 
@@ -2215,6 +2213,9 @@ struct slsi_dev {
 #endif
         int                        fw_keepalive_time;
 	bool                       pcie_shutdown;
+#ifdef CONFIG_SCSC_WLAN_WONDERTAP
+	struct wondertap_priv      *wondertap_priv;
+#endif
 };
 
 /* Compact representation of channels a ESS has been seen on

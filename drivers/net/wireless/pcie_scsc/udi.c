@@ -9,6 +9,7 @@
 #include <linux/poll.h>
 #include <linux/cdev.h>
 #include <pcie_scsc/scsc_warn.h>
+#include <pcie_scsc/scsc_mx.h>
 
 #include "dev.h"
 
@@ -241,7 +242,7 @@ static int slsi_cdev_open(struct inode *inode, struct file *file)
 	slsi_procfs_inc_node();
 
 #if IS_ENABLED(CONFIG_SCSC_MXLOGGER)
-	scsc_service_register_observer(NULL, "udi");
+	scsc_service_register_observer(NULL, "udi", SCSC_SUBSYSTEM_WLAN);
 #endif
 
 	SLSI_DBG1_NODEV(SLSI_UDI, "Client:%d added\n", indx);
@@ -295,7 +296,7 @@ static int slsi_cdev_release(struct inode *inode, struct file *filp)
 	slsi_procfs_dec_node();
 
 #if IS_ENABLED(CONFIG_SCSC_MXLOGGER)
-	scsc_service_unregister_observer(NULL, "udi");
+	scsc_service_unregister_observer(NULL, "udi", SCSC_SUBSYSTEM_WLAN);
 #endif
 
 	SLSI_DBG1_NODEV(SLSI_UDI, "Client:%d removed\n", indx);

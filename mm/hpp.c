@@ -41,6 +41,9 @@ static bool app_launch;
 
 #define HUGEPAGE_ORDER HPAGE_PMD_ORDER
 
+#define BUDDY_PEEKING_BACKOFF_MS 1000
+static atomic_long_t buddy_peeking_backoff_until = ATOMIC_LONG_INIT(0);
+
 static void try_to_wake_up_khppd(void);
 
 DECLARE_WAIT_QUEUE_HEAD(khppd_wait);
@@ -432,6 +435,53 @@ static void fill_hugepage_pool(enum zone_type ht)
 	}
 }
 
+static const int migratetypes_to_peek[4] = {
+	MIGRATE_MOVABLE,
+	MIGRATE_UNMOVABLE,
+	MIGRATE_RECLAIMABLE,
+	MIGRATE_CMA,
+};
+
+static bool suitable_hpage_exists_in_buddy(gfp_t gfp, enum zone_type highest_zoneidx)
+{
+	struct pglist_data *pgdat = &contig_page_data;
+	int nr_migratetypes_to_peek = 3;
+	int zidx, midx;
+
+	if (time_before(jiffies,
+			(unsigned long)atomic_long_read(&buddy_peeking_backoff_until)))
+		return false;
+
+#ifdef CONFIG_CMA
+	if (gfp & __GFP_CMA)
+		nr_migratetypes_to_peek++;
+#endif
+
+	for (zidx = (int)highest_zoneidx; zidx >= 0; zidx--) {
+		struct zone *zone = &pgdat->node_zones[zidx];
+		struct free_area *area_hpage;
+
+		if (!zone_managed_pages(zone))
+			continue;
+
+		area_hpage = &zone->free_area[HUGEPAGE_ORDER];
+		if (!READ_ONCE(area_hpage->nr_free))
+			continue;
+
+		for (midx = 0; midx < nr_migratetypes_to_peek; midx++) {
+			int migratetype_to_peek = migratetypes_to_peek[midx];
+			struct list_head *list_to_peek = &area_hpage->free_list[migratetype_to_peek];
+
+			if (!list_empty(list_to_peek))
+				return true;
+		}
+	}
+
+	atomic_long_set(&buddy_peeking_backoff_until,
+		jiffies + msecs_to_jiffies(BUDDY_PEEKING_BACKOFF_MS));
+	return false;
+}
+
 struct page *alloc_zeroed_hugepage(gfp_t gfp_mask)
 {
 	int zidx;
@@ -445,6 +495,10 @@ struct page *alloc_zeroed_hugepage(gfp_t gfp_mask)
 		return NULL;
 
 	high_zoneidx = gfp_zone(gfp_mask);
+
+	if (suitable_hpage_exists_in_buddy(gfp_mask, high_zoneidx))
+		return NULL;
+
 	nr_hugepages_tried[high_zoneidx]++;
 	for (zidx = high_zoneidx; zidx >= 0; zidx--) {
 		__try_to_wake_up_khppd(zidx);

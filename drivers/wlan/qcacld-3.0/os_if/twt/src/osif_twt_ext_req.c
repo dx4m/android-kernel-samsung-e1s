@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -73,6 +73,10 @@ qca_wlan_vendor_twt_add_dialog_policy[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_MAX + 1] = 
 	[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_WAKE_TIME_TSF] = {.type = NLA_U64 },
 	[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_ANNOUNCE_TIMEOUT] = {.type = NLA_U32 },
 	[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_RESPONDER_PM_MODE] = {.type = NLA_U8 },
+	[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_RTWT_DOWNLINK_TID_BITMAP] = {
+							.type = NLA_U32 },
+	[QCA_WLAN_VENDOR_ATTR_TWT_SETUP_RTWT_UPLINK_TID_BITMAP] = {
+							.type = NLA_U32 },
 };
 
 static const struct nla_policy
@@ -166,12 +170,59 @@ osif_twt_setup_req_type_to_cmd(u8 req_type, enum HOST_TWT_COMMAND *twt_cmd)
 		*twt_cmd = HOST_TWT_COMMAND_SUGGEST_TWT;
 	} else if (req_type == QCA_WLAN_VENDOR_TWT_SETUP_DEMAND) {
 		*twt_cmd = HOST_TWT_COMMAND_DEMAND_TWT;
+	} else if (req_type == QCA_WLAN_VENDOR_TWT_SETUP_ALTERNATE_TWT) {
+		*twt_cmd = HOST_TWT_COMMAND_ALTERNATE_TWT;
 	} else {
 		osif_err_rl("Invalid TWT_SETUP_REQ_TYPE %d", req_type);
 		return QDF_STATUS_E_INVAL;
 	}
 	return QDF_STATUS_SUCCESS;
 }
+
+#ifdef WLAN_SUPPORT_BCAST_TWT
+#define BCAST_RECOMM_FOR_RTWT	(4)
+/**
+ * osif_twt_setup_get_rtwt_tids() - Get RTWT DL And UL TIDs
+ * @tb: nl attributes
+ * @params: wmi twt add dialog parameters
+ *
+ * Return: 0 on success and error on failure
+ */
+static int
+osif_twt_setup_get_rtwt_tids(struct nlattr **tb,
+			     struct twt_add_dialog_param *params)
+{
+	int cmd_id;
+
+	if (params->b_twt_recommendation != BCAST_RECOMM_FOR_RTWT)
+		return 0;
+
+	cmd_id = QCA_WLAN_VENDOR_ATTR_TWT_SETUP_RTWT_DOWNLINK_TID_BITMAP;
+	if (!tb[cmd_id]) {
+		osif_err_rl("Missing downlink TID for RTWT scheduling");
+		return -EINVAL;
+	}
+	params->r_twt_dl_tid_bitmap = nla_get_u32(tb[cmd_id]);
+
+	cmd_id = QCA_WLAN_VENDOR_ATTR_TWT_SETUP_RTWT_UPLINK_TID_BITMAP;
+	if (!tb[cmd_id]) {
+		osif_err_rl("Missing downlink TID for RTWT scheduling");
+		return -EINVAL;
+	}
+	params->r_twt_ul_tid_bitmap = nla_get_u32(tb[cmd_id]);
+
+	osif_debug("r_twt_dl_tid - 0x%x, r_twt_ul_tid - 0x%x",
+		   params->r_twt_dl_tid_bitmap, params->r_twt_ul_tid_bitmap);
+	return 0;
+}
+#else
+static int
+osif_twt_setup_get_rtwt_tids(struct nlattr **tb,
+			     struct twt_add_dialog_param *params)
+{
+	return 0;
+}
+#endif
 
 /**
  * osif_twt_parse_add_dialog_attrs() - Get TWT add dialog parameter
@@ -229,8 +280,11 @@ osif_twt_parse_add_dialog_attrs(struct nlattr **tb,
 	if (tb[cmd_id]) {
 		params->b_twt_recommendation = nla_get_u8(tb[cmd_id]);
 		osif_debug("TWT_SETUP_BCAST_RECOMM %d",
-			  params->b_twt_recommendation);
-	}
+			   params->b_twt_recommendation);
+		}
+
+	if (osif_twt_setup_get_rtwt_tids(tb, params))
+		return -EINVAL;
 
 	cmd_id = QCA_WLAN_VENDOR_ATTR_TWT_SETUP_BCAST_PERSISTENCE;
 	if (tb[cmd_id]) {
@@ -1025,24 +1079,14 @@ int osif_twt_get_capabilities(struct wlan_objmgr_vdev *vdev)
 	struct wlan_objmgr_psoc *psoc;
 	enum QDF_OPMODE mode;
 	QDF_STATUS status;
-	uint8_t vdev_id;
 
 	psoc = wlan_vdev_get_psoc(vdev);
 	if (!psoc)
 		return -EINVAL;
 
-	vdev_id = wlan_vdev_get_id(vdev);
 	mode = wlan_vdev_mlme_get_opmode(vdev);
 	if (mode != QDF_STA_MODE && mode != QDF_P2P_CLIENT_MODE)
 		return -EOPNOTSUPP;
-
-	if (!wlan_cm_is_vdev_connected(vdev)) {
-		osif_err_rl("Not associated!, vdev %d mode %d", vdev_id, mode);
-		return -EAGAIN;
-	}
-
-	if (wlan_cm_host_roam_in_progress(psoc, vdev_id))
-		return -EBUSY;
 
 	status = osif_twt_send_get_capabilities_response(psoc, vdev);
 	if (QDF_IS_STATUS_ERROR(status))
@@ -1087,6 +1131,13 @@ int osif_twt_setup_req(struct wlan_objmgr_vdev *vdev,
 	if (ret)
 		return ret;
 
+	if (params.twt_cmd == HOST_TWT_COMMAND_ALTERNATE_TWT &&
+	    (mode != QDF_SAP_MODE && mode != QDF_P2P_GO_MODE)) {
+		osif_err("vdev %d twt_cmd type %d not supported for mode %d",
+			 vdev_id, params.twt_cmd, mode);
+			return -EOPNOTSUPP;
+	}
+
 	if (mode == QDF_STA_MODE || mode == QDF_P2P_CLIENT_MODE) {
 		bss_chan = wlan_vdev_mlme_get_bss_chan(vdev);
 		if (!bss_chan) {
@@ -1114,14 +1165,14 @@ int osif_twt_setup_req(struct wlan_objmgr_vdev *vdev,
 		    !(peer_cap & WLAN_TWT_CAPA_BROADCAST)) {
 			osif_err_rl("vdev:%d TWT setup reject: TWT Broadcast not supported",
 				    vdev_id);
-			return -EOPNOTSUPP;
+			return -EPROTONOSUPPORT;
 		}
 
 		if (!params.flag_bcast &&
 		    !(peer_cap & WLAN_TWT_CAPA_RESPONDER)) {
 			osif_err_rl("vdev:%d TWT setup reject: TWT responder not supported",
 				    vdev_id);
-			return -EOPNOTSUPP;
+			return -EPROTONOSUPPORT;
 		}
 	} else {
 		qdf_mem_copy(params.peer_macaddr.bytes,
@@ -1132,7 +1183,7 @@ int osif_twt_setup_req(struct wlan_objmgr_vdev *vdev,
 	ret = osif_is_twt_command_allowed(psoc, vdev, WLAN_TWT_SETUP);
 	if (ret) {
 		osif_err("TWT setup command not allowed");
-		return ret;
+		return -EOPNOTSUPP;
 	}
 
 	/*
@@ -1150,7 +1201,7 @@ int osif_twt_setup_req(struct wlan_objmgr_vdev *vdev,
 							  reason);
 		if (ret) {
 			osif_err("Failed to disable TWT");
-			return ret;
+			return -EOPNOTSUPP;
 		}
 	}
 	ucfg_twt_cfg_set_congestion_timeout(psoc, 0);
@@ -1158,7 +1209,7 @@ int osif_twt_setup_req(struct wlan_objmgr_vdev *vdev,
 	ret = osif_twt_send_requestor_enable_cmd(psoc, pdev_id);
 	if (ret) {
 		osif_err("Failed to Enable TWT");
-		return ret;
+		return -EOPNOTSUPP;
 	}
 
 	return osif_send_twt_setup_req(vdev, psoc, &params);
@@ -1336,127 +1387,412 @@ int osif_twt_sta_teardown_req(struct wlan_objmgr_vdev *vdev,
 	return osif_send_sta_twt_teardown_req(vdev, psoc, &params);
 }
 
+#ifdef FEATURE_WLAN_SUPPORT_P2P_R2
+/**
+ * osif_twt_is_p2p_go_wfd_r2_mode() - This function finds VDEV for P2P GO mode
+ * and checks WFD mode.
+ * @psoc: Pointer to PSOC object
+ *
+ * Return: true if P2P GO is in WFD R2 mode, otherwise false
+ */
+static bool osif_twt_is_p2p_go_wfd_r2_mode(struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_objmgr_vdev *vdev;
+	uint8_t vdev_id;
+
+	vdev = wlan_objmgr_get_vdev_by_opmode_from_psoc(psoc, QDF_P2P_GO_MODE,
+							WLAN_TWT_ID);
+	if (!vdev) {
+		osif_err("vdev is null for P2P Go opmode");
+		return false;
+	}
+
+	vdev_id = wlan_vdev_get_id(vdev);
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_TWT_ID);
+
+	if (wlan_vdev_p2p_is_wfd_r2_mode(psoc, vdev_id))
+		return true;
+
+	return false;
+}
+
+/**
+ * osif_twt_is_p2p_cli_wfd_r2_mode() - This function finds VDEV for P2P CLI mode
+ * and checks WFD mode.
+ * @psoc: Pointer to PSOC object
+ *
+ * Return: true if P2P CLI is in WFD R2 mode, otherwise false
+ */
+static bool osif_twt_is_p2p_cli_wfd_r2_mode(struct wlan_objmgr_psoc *psoc)
+{
+	struct wlan_objmgr_vdev *vdev;
+	uint8_t vdev_id;
+
+	vdev = wlan_objmgr_get_vdev_by_opmode_from_psoc(psoc,
+							QDF_P2P_CLIENT_MODE,
+							WLAN_TWT_ID);
+	if (!vdev) {
+		osif_err("vdev is null for P2P GO opmode");
+		return false;
+	}
+
+	vdev_id = wlan_vdev_get_id(vdev);
+	wlan_objmgr_vdev_release_ref(vdev, WLAN_TWT_ID);
+
+	if (wlan_vdev_p2p_is_wfd_r2_mode(psoc, vdev_id))
+		return true;
+
+	return false;
+}
+
+/**
+ * osif_twt_check_and_set_wfd_mode() - This function checks P2P R2 mode for
+ * P2P GO and CLI and set it in TWT concurrency context.
+ *
+ * @pdev: Pointer to PDEV object
+ * @object: pointer to object
+ * @arg: pointer to argument
+ *
+ * Return: None
+ */
+static void osif_twt_check_and_set_wfd_mode(struct wlan_objmgr_pdev *pdev,
+					    void *object, void *arg)
+{
+	struct wlan_objmgr_vdev *vdev = object;
+	struct twt_conc_context *twt_arg = arg;
+	struct wlan_objmgr_psoc *psoc;
+	QDF_STATUS status;
+	enum QDF_OPMODE opmode;
+	enum wlan_vdev_state vdev_state;
+	bool is_p2p_go_conc_support;
+
+	if (!vdev) {
+		osif_err("vdev is null");
+		return;
+	}
+
+	vdev_state = wlan_vdev_mlme_get_state(vdev);
+	if (vdev_state != WLAN_VDEV_S_UP)
+		return;
+
+	psoc = wlan_pdev_get_psoc(pdev);
+	if (!psoc) {
+		osif_err("psoc is null");
+		return;
+	}
+
+	opmode = wlan_vdev_mlme_get_opmode(vdev);
+	if (opmode != QDF_P2P_GO_MODE && opmode != QDF_P2P_CLIENT_MODE)
+		return;
+
+	status = ucfg_twt_tgt_caps_get_p2p_go_concurrency_support(
+						psoc,
+						&is_p2p_go_conc_support);
+	if (QDF_IS_STATUS_ERROR(status))
+		return;
+
+	if (is_p2p_go_conc_support &&
+	    wlan_vdev_p2p_is_wfd_r2_mode(psoc, wlan_vdev_get_id(vdev)))
+		twt_arg->p2p_r2_mode = true;
+}
+
+/**
+ * osif_twt_iterate_all_concurrency_vdev() - This functions iterate to all VDEV
+ * to check and set P2P R2 mode
+ *
+ * @pdev: Pointer to PDEV object
+ * @twt_arg: pointer to TWT concurrency context
+ *
+ * Return: None
+ */
+static QDF_STATUS
+osif_twt_iterate_all_concurrency_vdev(struct wlan_objmgr_pdev *pdev,
+				      struct twt_conc_context *twt_arg)
+{
+	QDF_STATUS status;
+
+	twt_arg->p2p_r2_mode = false;
+	status = wlan_objmgr_pdev_iterate_obj_list(
+					pdev, WLAN_VDEV_OP,
+					osif_twt_check_and_set_wfd_mode,
+					twt_arg, 0, WLAN_TWT_ID);
+	if (QDF_IS_STATUS_ERROR(status)) {
+		osif_err("TWT set mode fails");
+		return status;
+	}
+
+	return QDF_STATUS_SUCCESS;
+}
+#else
+static inline bool osif_twt_is_p2p_go_wfd_r2_mode(struct wlan_objmgr_psoc *psoc)
+{
+	return false;
+}
+
+static inline bool
+osif_twt_is_p2p_cli_wfd_r2_mode(struct wlan_objmgr_psoc *psoc)
+{
+	return false;
+}
+
+static inline QDF_STATUS
+osif_twt_iterate_all_concurrency_vdev(struct wlan_objmgr_pdev *pdev,
+				      struct twt_conc_context *twt_arg)
+{
+	twt_arg->p2p_r2_mode = false;
+	return QDF_STATUS_SUCCESS;
+}
+#endif /* FEATURE_WLAN_SUPPORT_P2P_R2 */
+
+QDF_STATUS
+osif_twt_send_responder_disable_per_vdev(struct wlan_objmgr_psoc *psoc,
+					 uint8_t vdev_id, uint8_t mode,
+					 uint8_t twt_resp_cfg)
+{
+	bool sap_resp_enable = true;
+	bool ll_lt_sap_resp_enable = true;
+	bool p2p_go_resp_enable = true;
+	bool twt_rsp_disable_svc;
+	QDF_STATUS status = QDF_STATUS_SUCCESS;
+
+	ucfg_twt_tgt_caps_get_resp_disable_per_vdev(psoc, &twt_rsp_disable_svc);
+	if (!twt_rsp_disable_svc && !twt_resp_cfg)
+		return QDF_STATUS_E_NOSUPPORT;
+
+	switch (mode) {
+	case QDF_SAP_MODE:
+		if (policy_mgr_is_vdev_ll_lt_sap(psoc, vdev_id))
+			ll_lt_sap_resp_enable =
+			twt_resp_cfg & BIT(TWT_RESPONDER_LL_LT_SAP_MODE);
+		else
+			sap_resp_enable =
+				twt_resp_cfg & BIT(TWT_RESPONDER_SAP_MODE);
+		break;
+	case QDF_P2P_GO_MODE:
+		p2p_go_resp_enable =
+				twt_resp_cfg & BIT(TWT_RESPONDER_P2P_GO_MODE);
+		break;
+	default:
+		osif_err("TWT responder is not supported for mode %d", mode);
+		return QDF_STATUS_E_INVAL;
+	}
+
+	if (!sap_resp_enable || !ll_lt_sap_resp_enable || !p2p_go_resp_enable)
+		status = ucfg_twt_send_responder_disable_per_vdev(psoc,
+								  vdev_id);
+	return status;
+}
+
+/**
+ * osif_twt_concurrency_update_on_scc_mcc() - This function updates TWT for SCC
+ * or MCC concurrency.
+ *
+ * @pdev: Pointer to PDEV object
+ * @object: pointer to object
+ * @arg: pointer to argument
+ *
+ * Return: None
+ */
 static void
-osif_twt_concurrency_update_on_scc(struct wlan_objmgr_pdev *pdev,
-				   void *object, void *arg)
+osif_twt_concurrency_update_on_scc_mcc(struct wlan_objmgr_pdev *pdev,
+				       void *object, void *arg)
 {
 	struct wlan_objmgr_vdev *vdev = object;
 	struct twt_conc_context *twt_arg = arg;
 	QDF_STATUS status;
 	uint8_t mac_id;
-	uint32_t reason;
 	uint8_t vdev_id;
-
-	vdev_id = wlan_vdev_get_id(vdev);
-	mac_id = policy_mgr_mode_get_macid_by_vdev_id(twt_arg->psoc, vdev_id);
-
-	if (vdev->vdev_mlme.vdev_opmode == QDF_SAP_MODE &&
-	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
-		if (policy_mgr_is_vdev_ll_lt_sap(twt_arg->psoc, vdev_id))
-			return;
-
-		osif_debug("Concurrency exist on SAP vdev");
-		reason = HOST_TWT_DISABLE_REASON_CONCURRENCY_SCC;
-		status = osif_twt_send_responder_disable_cmd(twt_arg->psoc,
-							     mac_id, reason);
-		if (QDF_IS_STATUS_ERROR(status)) {
-			osif_err("TWT responder disable cmd to fw failed");
-			return;
-		}
-		ucfg_twt_update_beacon_template();
-	}
-
-	if (vdev->vdev_mlme.vdev_opmode == QDF_STA_MODE &&
-	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
-		osif_debug("Concurrency exist on STA vdev");
-		reason = HOST_TWT_DISABLE_REASON_CONCURRENCY_SCC;
-		status = osif_twt_send_requestor_disable_cmd(twt_arg->psoc,
-							     mac_id, reason);
-		if (QDF_IS_STATUS_ERROR(status)) {
-			osif_err("TWT requestor disable cmd to fw failed");
-			return;
-		}
-	}
-}
-
-static void
-osif_twt_concurrency_update_on_mcc(struct wlan_objmgr_pdev *pdev,
-				   void *object, void *arg)
-{
-	struct wlan_objmgr_vdev *vdev = object;
-	struct twt_conc_context *twt_arg = arg;
-	QDF_STATUS status;
-	uint8_t mac_id = policy_mgr_mode_get_macid_by_vdev_id(
-						pdev->pdev_objmgr.wlan_psoc,
-						wlan_vdev_get_id(vdev));
 	uint32_t reason;
-	uint8_t vdev_id;
+	enum QDF_OPMODE opmode;
+	enum wlan_vdev_state vdev_state;
 	struct wlan_objmgr_psoc *psoc;
+	uint8_t twt_res_cfg;
+	bool twt_rsp_disable_svc;
 
-	vdev_id = wlan_vdev_get_id(vdev);
-	psoc = wlan_pdev_get_psoc(pdev);
-
-	if (vdev->vdev_mlme.vdev_opmode == QDF_SAP_MODE &&
-	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
-		if (policy_mgr_is_vdev_ll_lt_sap(psoc, vdev_id))
-			return;
-
-		osif_debug("Concurrency exist on SAP vdev");
-		reason = HOST_TWT_DISABLE_REASON_CONCURRENCY_MCC;
-		status = osif_twt_send_responder_disable_cmd(twt_arg->psoc,
-							     mac_id, reason);
-		if (QDF_IS_STATUS_ERROR(status)) {
-			osif_err("TWT responder disable cmd to fw failed");
-			return;
-		}
-		ucfg_twt_update_beacon_template();
+	if (!vdev) {
+		osif_err("vdev is null");
+		return;
 	}
 
-	if (vdev->vdev_mlme.vdev_opmode == QDF_STA_MODE &&
-	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
-		osif_debug("Concurrency exist on STA vdev");
-		reason = HOST_TWT_DISABLE_REASON_CONCURRENCY_MCC;
-		status = osif_twt_send_requestor_disable_cmd(twt_arg->psoc,
-							     mac_id, reason);
+	vdev_state = wlan_vdev_mlme_get_state(vdev);
+	if (vdev_state != WLAN_VDEV_S_UP)
+		return;
+
+	psoc = wlan_pdev_get_psoc(pdev);
+	if (!psoc) {
+		osif_err("psoc is null");
+		return;
+	}
+
+	vdev_id = wlan_vdev_get_id(vdev);
+	mac_id = policy_mgr_mode_get_macid_by_vdev_id(psoc, vdev_id);
+	opmode = wlan_vdev_mlme_get_opmode(vdev);
+	ucfg_twt_tgt_caps_get_resp_disable_per_vdev(psoc, &twt_rsp_disable_svc);
+
+	switch (opmode) {
+	case QDF_P2P_GO_MODE:
+		if (!wlan_vdev_p2p_is_wfd_r2_mode(psoc, vdev_id))
+			return;
+		fallthrough;
+	case QDF_SAP_MODE:
+		if (policy_mgr_is_vdev_ll_lt_sap(psoc, vdev_id) &&
+		    !twt_rsp_disable_svc)
+			return;
+
+		osif_debug("Concurrency exist on SAP/P2P GO vdev");
+		if (twt_arg->p2p_r2_mode || twt_rsp_disable_svc) {
+			status = osif_twt_send_responder_enable_cmd(psoc,
+								    mac_id);
+			if (QDF_IS_STATUS_ERROR(status)) {
+				osif_err("TWT responder enable cmd to fw failed %d",
+					 status);
+				return;
+			}
+			ucfg_twt_cfg_get_responder(psoc, &twt_res_cfg);
+			status = osif_twt_send_responder_disable_per_vdev(
+								psoc, vdev_id,
+								opmode,
+								twt_res_cfg);
+			if (QDF_IS_STATUS_ERROR(status) &&
+			    status != QDF_STATUS_E_NOSUPPORT) {
+				osif_err("TWT responder VDEV disable cmd fails %d",
+					 status);
+				return;
+			}
+		} else {
+			if (policy_mgr_current_concurrency_is_mcc(psoc))
+				reason =
+					HOST_TWT_DISABLE_REASON_CONCURRENCY_MCC;
+			else
+				reason =
+					HOST_TWT_DISABLE_REASON_CONCURRENCY_SCC;
+
+			status = osif_twt_send_responder_disable_cmd(psoc,
+								     mac_id,
+								     reason);
+			if (QDF_IS_STATUS_ERROR(status)) {
+				osif_err("TWT disable responder cmd to fw failed %d",
+					 status);
+				return;
+			}
+		}
+		ucfg_twt_update_beacon_template();
+		break;
+	case QDF_P2P_CLIENT_MODE:
+		if (!wlan_vdev_p2p_is_wfd_r2_mode(psoc, vdev_id))
+			return;
+		fallthrough;
+	case QDF_STA_MODE:
+		osif_debug("Concurrency exist on STA/P2P CLI vdev");
+		if (twt_arg->p2p_r2_mode) {
+			status = osif_twt_send_requestor_enable_cmd(psoc,
+								    mac_id);
+		} else {
+			if (policy_mgr_current_concurrency_is_mcc(psoc))
+				reason =
+					HOST_TWT_DISABLE_REASON_CONCURRENCY_MCC;
+			else
+				reason =
+					HOST_TWT_DISABLE_REASON_CONCURRENCY_SCC;
+
+			status = osif_twt_send_requestor_disable_cmd(psoc,
+								     mac_id,
+								     reason);
+		}
 		if (QDF_IS_STATUS_ERROR(status)) {
-			osif_err("TWT requestor disable cmd to fw failed");
+			osif_err("TWT requestor cmd to fw failed");
 			return;
 		}
+		break;
+	default:
+		osif_err("TWT not supported for mode %d", opmode);
+		break;
 	}
 }
 
+/**
+ * osif_twt_concurrency_update_on_dbs() - This function updates TWT for DBS
+ * concurrency.
+ *
+ * @pdev: Pointer to PDEV object
+ * @object: pointer to object
+ * @arg: pointer to argument
+ *
+ * Return: None
+ */
 static void
 osif_twt_concurrency_update_on_dbs(struct wlan_objmgr_pdev *pdev,
 				   void *object, void *arg)
 {
 	struct wlan_objmgr_vdev *vdev = object;
-	struct twt_conc_context *twt_arg = arg;
 	QDF_STATUS status;
-	uint8_t mac_id = policy_mgr_mode_get_macid_by_vdev_id(
-						pdev->pdev_objmgr.wlan_psoc,
-						wlan_vdev_get_id(vdev));
+	uint8_t mac_id;
+	uint8_t vdev_id;
+	enum QDF_OPMODE opmode;
+	enum wlan_vdev_state vdev_state;
+	struct wlan_objmgr_psoc *psoc;
+	uint8_t twt_res_cfg;
 
-	if (vdev->vdev_mlme.vdev_opmode == QDF_SAP_MODE &&
-	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
-		osif_debug("SAP vdev exist");
-		status = osif_twt_send_responder_enable_cmd(twt_arg->psoc,
-							    mac_id);
+	if (!vdev) {
+		osif_err("vdev is null");
+		return;
+	}
+
+	vdev_state = wlan_vdev_mlme_get_state(vdev);
+	if (vdev_state != WLAN_VDEV_S_UP)
+		return;
+
+	psoc = wlan_pdev_get_psoc(pdev);
+	if (!psoc) {
+		osif_err("psoc is null");
+		return;
+	}
+
+	vdev_id = wlan_vdev_get_id(vdev);
+	mac_id = policy_mgr_mode_get_macid_by_vdev_id(psoc, vdev_id);
+	opmode = wlan_vdev_mlme_get_opmode(vdev);
+
+	switch (opmode) {
+	case QDF_P2P_GO_MODE:
+		if (!wlan_vdev_p2p_is_wfd_r2_mode(psoc, vdev_id))
+			return;
+		fallthrough;
+	case QDF_SAP_MODE:
+		osif_debug("Concurrency exist on SAP/P2P GO vdev");
+		status = osif_twt_send_responder_enable_cmd(psoc, mac_id);
 		if (QDF_IS_STATUS_ERROR(status)) {
-			osif_err("TWT responder enable cmd to firmware failed");
+			osif_err("TWT responder enable cmd to fw failed");
+			return;
+		}
+
+		ucfg_twt_cfg_get_responder(psoc, &twt_res_cfg);
+		status = osif_twt_send_responder_disable_per_vdev(
+								psoc, vdev_id,
+								opmode,
+								twt_res_cfg);
+		if (QDF_IS_STATUS_ERROR(status) &&
+		    status != QDF_STATUS_E_NOSUPPORT) {
+			osif_err("TWT responder disable per vdev cmd to fw failed %d",
+				 status);
 			return;
 		}
 		ucfg_twt_update_beacon_template();
-	}
-
-	if (vdev->vdev_mlme.vdev_opmode == QDF_STA_MODE &&
-	    vdev->vdev_mlme.mlme_state == WLAN_VDEV_S_UP) {
-		osif_debug("STA vdev exist");
-		status = osif_twt_send_requestor_enable_cmd(twt_arg->psoc,
-							    mac_id);
+		break;
+	case QDF_P2P_CLIENT_MODE:
+		if (!wlan_vdev_p2p_is_wfd_r2_mode(psoc, vdev_id))
+			return;
+		fallthrough;
+	case QDF_STA_MODE:
+		osif_debug("Concurrency exist on STA/P2P CLI vdev");
+		status = osif_twt_send_requestor_enable_cmd(psoc, mac_id);
 		if (QDF_IS_STATUS_ERROR(status)) {
-			osif_err("TWT requestor enable cmd to firmware failed");
+			osif_err("TWT requestor enable cmd to fw failed");
 			return;
 		}
+		break;
+	default:
+		osif_err("TWT not supported for mode %d", opmode);
+		break;
 	}
 }
 
@@ -1471,6 +1807,8 @@ void osif_twt_concurrency_update_handler(struct wlan_objmgr_psoc *psoc,
 	uint8_t vdev_id_list[MAX_NUMBER_OF_CONC_CONNECTIONS];
 	uint32_t freq_list[MAX_NUMBER_OF_CONC_CONNECTIONS];
 	uint8_t mac_id;
+	uint8_t twt_res_cfg;
+	enum QDF_OPMODE opmode;
 
 	num_connections = policy_mgr_get_connection_count(psoc);
 	sta_count = policy_mgr_mode_specific_connection_count(psoc,
@@ -1494,7 +1832,8 @@ void osif_twt_concurrency_update_handler(struct wlan_objmgr_psoc *psoc,
 		   p2p_go_count);
 	switch (num_connections) {
 	case 1:
-		if (sta_count || p2p_cli_count) {
+		if (sta_count ||
+		    (p2p_cli_count && osif_twt_is_p2p_cli_wfd_r2_mode(psoc))) {
 			if (sta_count)
 				policy_mgr_get_mode_specific_conn_info(
 								psoc, freq_list,
@@ -1510,15 +1849,19 @@ void osif_twt_concurrency_update_handler(struct wlan_objmgr_psoc *psoc,
 					pdev->pdev_objmgr.wlan_psoc,
 					vdev_id_list[0]);
 			osif_twt_send_requestor_enable_cmd(psoc, mac_id);
-		} else if (sap_count || p2p_go_count) {
-			if (sap_count)
+		} else if (sap_count || (p2p_go_count &&
+			   osif_twt_is_p2p_go_wfd_r2_mode(psoc))) {
+			if (sap_count) {
 				policy_mgr_get_sap_mode_info(psoc, freq_list,
 							     vdev_id_list);
-			else
+				opmode = QDF_SAP_MODE;
+			} else {
 				policy_mgr_get_mode_specific_conn_info(
 							psoc, freq_list,
 							vdev_id_list,
 							PM_P2P_GO_MODE);
+				opmode = QDF_P2P_GO_MODE;
+			}
 
 			mac_id = policy_mgr_mode_get_macid_by_vdev_id(
 					pdev->pdev_objmgr.wlan_psoc,
@@ -1528,30 +1871,37 @@ void osif_twt_concurrency_update_handler(struct wlan_objmgr_psoc *psoc,
 			reason = HOST_TWT_DISABLE_REASON_NONE;
 			osif_twt_send_requestor_disable_cmd(psoc, mac_id,
 							    reason);
+			ucfg_twt_cfg_get_responder(psoc, &twt_res_cfg);
+			status = osif_twt_send_responder_disable_per_vdev(
+								psoc,
+								vdev_id_list[0],
+								opmode,
+								twt_res_cfg);
+			if (QDF_IS_STATUS_ERROR(status) &&
+			    status != QDF_STATUS_E_NOSUPPORT) {
+				osif_err("TWT responder VDEV disable cmd fails %d",
+					 status);
+				return;
+			}
+
 			ucfg_twt_update_beacon_template();
 		}
 		break;
 	case 2:
-		if (policy_mgr_current_concurrency_is_scc(psoc)) {
-			status = wlan_objmgr_pdev_iterate_obj_list(
-					pdev,
-					WLAN_VDEV_OP,
-					osif_twt_concurrency_update_on_scc,
-					&twt_arg, 0,
-					WLAN_TWT_ID);
-			if (QDF_IS_STATUS_ERROR(status)) {
-				osif_err("2port conc: SAP/STA not in SCC");
+		if (policy_mgr_current_concurrency_is_scc(psoc) ||
+		    policy_mgr_current_concurrency_is_mcc(psoc)) {
+			status = osif_twt_iterate_all_concurrency_vdev(
+								pdev, &twt_arg);
+			if (QDF_IS_STATUS_ERROR(status))
 				return;
-			}
-		} else if (policy_mgr_current_concurrency_is_mcc(psoc)) {
 			status = wlan_objmgr_pdev_iterate_obj_list(
 					pdev,
 					WLAN_VDEV_OP,
-					osif_twt_concurrency_update_on_mcc,
+					osif_twt_concurrency_update_on_scc_mcc,
 					&twt_arg, 0,
 					WLAN_TWT_ID);
 			if (QDF_IS_STATUS_ERROR(status)) {
-				osif_err("2port conc: SAP/STA not in MCC");
+				osif_err("2port SCC/MCC conc fails");
 				return;
 			}
 		} else if (policy_mgr_is_current_hwmode_dbs(psoc)) {
@@ -1562,32 +1912,26 @@ void osif_twt_concurrency_update_handler(struct wlan_objmgr_psoc *psoc,
 					&twt_arg, 0,
 					WLAN_TWT_ID);
 			if (QDF_IS_STATUS_ERROR(status)) {
-				osif_err("SAP not in DBS case");
+				osif_err("2port DBS conc fails");
 				return;
 			}
 		}
 		break;
 	case 3:
-		if (policy_mgr_current_concurrency_is_scc(psoc)) {
-			status = wlan_objmgr_pdev_iterate_obj_list(
-					pdev,
-					WLAN_VDEV_OP,
-					osif_twt_concurrency_update_on_scc,
-					&twt_arg, 0,
-					WLAN_TWT_ID);
-			if (QDF_IS_STATUS_ERROR(status)) {
-				osif_err("3port conc: SAP/STA not in SCC");
+		if (policy_mgr_current_concurrency_is_scc(psoc) ||
+		    policy_mgr_current_concurrency_is_mcc(psoc)) {
+			status = osif_twt_iterate_all_concurrency_vdev(
+								pdev, &twt_arg);
+			if (QDF_IS_STATUS_ERROR(status))
 				return;
-			}
-		} else if (policy_mgr_current_concurrency_is_mcc(psoc)) {
 			status = wlan_objmgr_pdev_iterate_obj_list(
 					pdev,
 					WLAN_VDEV_OP,
-					osif_twt_concurrency_update_on_mcc,
+					osif_twt_concurrency_update_on_scc_mcc,
 					&twt_arg, 0,
 					WLAN_TWT_ID);
 			if (QDF_IS_STATUS_ERROR(status)) {
-				osif_err("3port conc: SAP/STA not in MCC");
+				osif_err("3port SCC/MCC conc fails");
 				return;
 			}
 		}
@@ -1640,6 +1984,7 @@ int osif_twt_pause_req(struct wlan_objmgr_vdev *vdev,
 		osif_debug("TWT param not present. flow id set to zero");
 	}
 
+	params.vdev_id = vdev_id;
 	osif_debug("twt_pause: vdev_id %d dialog_id %d peer mac_addr "
 		  QDF_MAC_ADDR_FMT, vdev_id, params.dialog_id,
 		  QDF_MAC_ADDR_REF(params.peer_macaddr.bytes));
@@ -1680,6 +2025,7 @@ int osif_twt_resume_req(struct wlan_objmgr_vdev *vdev,
 	if (ret)
 		return ret;
 
+	params.vdev_id = vdev_id;
 	id = QCA_WLAN_VENDOR_ATTR_TWT_RESUME_FLOW_ID;
 	if (tb[id])
 		params.dialog_id = nla_get_u8(tb[id]);
@@ -1740,6 +2086,7 @@ int osif_twt_nudge_req(struct wlan_objmgr_vdev *vdev,
 	if (ret)
 		return ret;
 
+	params.vdev_id = vdev_id;
 	id = QCA_WLAN_VENDOR_ATTR_TWT_NUDGE_MAC_ADDR;
 	if (tb[id]) {
 		nla_memcpy(params.peer_macaddr.bytes, tb[id],
@@ -2485,6 +2832,8 @@ static int osif_twt_add_ac_config(struct wlan_objmgr_vdev *vdev,
 	int ret = 0;
 	struct wlan_objmgr_psoc *psoc;
 	enum QDF_OPMODE device_mode;
+	uint8_t twt_resp_cfg;
+	uint8_t vdev_id;
 
 	psoc = wlan_vdev_get_psoc(vdev);
 	if (!psoc)
@@ -2497,7 +2846,10 @@ static int osif_twt_add_ac_config(struct wlan_objmgr_vdev *vdev,
 		return -EINVAL;
 	}
 
-	ucfg_twt_cfg_get_responder(psoc, &is_responder_en);
+	vdev_id = wlan_vdev_get_id(vdev);
+	ucfg_twt_cfg_get_responder(psoc, &twt_resp_cfg);
+	is_responder_en = ucfg_twt_resp_check_bit(psoc, vdev_id, device_mode,
+						  twt_resp_cfg);
 
 	if (device_mode == QDF_SAP_MODE && is_responder_en) {
 		ret = ucfg_twt_ac_pdev_param_send(psoc,

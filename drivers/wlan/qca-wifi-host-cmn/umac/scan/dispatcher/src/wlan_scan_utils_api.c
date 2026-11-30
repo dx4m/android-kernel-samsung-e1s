@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2017-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -104,26 +104,6 @@ util_scan_get_ev_reason_name(enum scan_completion_reason reason)
 		return "UNKNOWN";
 
 	return reason_name[reason];
-}
-
-qdf_time_t
-util_get_last_scan_time(struct wlan_objmgr_vdev *vdev)
-{
-	uint8_t pdev_id;
-	struct wlan_scan_obj *scan_obj;
-
-	if (!vdev) {
-		scm_warn("null vdev");
-		QDF_ASSERT(0);
-		return 0;
-	}
-	pdev_id = wlan_scan_vdev_get_pdev_id(vdev);
-	scan_obj = wlan_vdev_get_scan_obj(vdev);
-
-	if (scan_obj)
-		return scan_obj->pdev_info[pdev_id].last_scan_time;
-	else
-		return 0;
 }
 
 #ifdef WLAN_FEATURE_11BE_MLO
@@ -358,7 +338,7 @@ util_scan_get_phymode_11be(struct wlan_objmgr_pdev *pdev,
 #endif
 
 #ifdef CONFIG_BAND_6GHZ
-static struct he_oper_6g_param *util_scan_get_he_6g_params(uint8_t *he_ops)
+struct he_oper_6g_param *util_scan_get_he_6g_params(uint8_t *he_ops)
 {
 	uint8_t len;
 	uint32_t he_oper_params;
@@ -1124,7 +1104,7 @@ util_scan_update_rnr(struct rnr_bss_info *rnr,
 		fallthrough;
 	case TBTT_NEIGHBOR_AP_SHORTSSID:
 		rnr->channel_number = ap_info->channel_number;
-		rnr->operating_class = ap_info->operting_class;
+		rnr->operating_class = ap_info->operating_class;
 		qdf_mem_copy(&rnr->short_ssid, &data[1], SHORT_SSID_LEN);
 		break;
 
@@ -1136,7 +1116,7 @@ util_scan_update_rnr(struct rnr_bss_info *rnr,
 		fallthrough;
 	case TBTT_NEIGHBOR_AP_BSSID:
 		rnr->channel_number = ap_info->channel_number;
-		rnr->operating_class = ap_info->operting_class;
+		rnr->operating_class = ap_info->operating_class;
 		qdf_mem_copy(&rnr->bssid, &data[1], QDF_MAC_ADDR_SIZE);
 		break;
 
@@ -1151,7 +1131,7 @@ util_scan_update_rnr(struct rnr_bss_info *rnr,
 		fallthrough;
 	case TBTT_NEIGHBOR_AP_BSSSID_S_SSID:
 		rnr->channel_number = ap_info->channel_number;
-		rnr->operating_class = ap_info->operting_class;
+		rnr->operating_class = ap_info->operating_class;
 		qdf_mem_copy(&rnr->bssid, &data[1], QDF_MAC_ADDR_SIZE);
 		qdf_mem_copy(&rnr->short_ssid, &data[7], SHORT_SSID_LEN);
 		break;
@@ -1184,7 +1164,7 @@ util_scan_parse_rnr_ie(struct scan_cache_entry *scan_entry,
 		fieldtype = neighbor_ap_info->tbtt_header.tbbt_info_fieldtype;
 		scm_debug("chan %d, opclass %d tbtt_cnt %d, tbtt_len %d, fieldtype %d",
 			  neighbor_ap_info->channel_number,
-			  neighbor_ap_info->operting_class,
+			  neighbor_ap_info->operating_class,
 			  tbtt_count, tbtt_length, fieldtype);
 		data += sizeof(struct neighbor_ap_info_field);
 
@@ -2563,6 +2543,29 @@ static inline void util_scan_update_ml_info(struct wlan_objmgr_pdev *pdev,
 }
 #endif
 
+#ifdef CONFIG_BAND_6GHZ
+static void util_scan_get_ap_pwr_type_6g(struct scan_cache_entry *scan_params)
+{
+	struct he_oper_6g_param *he_6g_params;
+	uint8_t *he_ops;
+
+	scan_params->ap_pwr_type_6g = REG_MAX_AP_TYPE;
+	he_ops = util_scan_entry_heop(scan_params);
+	if (!util_scan_entry_hecap(scan_params) || !he_ops)
+		return;
+
+	he_6g_params = util_scan_get_he_6g_params(he_ops);
+	if (!he_6g_params)
+		return;
+
+	scan_params->ap_pwr_type_6g = he_6g_params->reg_info;
+}
+#else
+static inline void
+util_scan_get_ap_pwr_type_6g(struct scan_cache_entry *scan_params)
+{}
+#endif
+
 static QDF_STATUS
 util_scan_gen_scan_entry(struct wlan_objmgr_pdev *pdev,
 			 uint8_t *frame, qdf_size_t frame_len,
@@ -2622,6 +2625,7 @@ util_scan_gen_scan_entry(struct wlan_objmgr_pdev *pdev,
 	scan_entry->pdev_id = wlan_objmgr_pdev_get_pdev_id(pdev);
 
 	recv_freq = rx_param->chan_freq;
+	scan_entry->recv_freq = recv_freq;
 	/* Copy per chain rssi to scan entry */
 	qdf_mem_copy(scan_entry->per_chain_rssi, rx_param->rssi_ctl,
 		     WLAN_MGMT_TXRX_HOST_MAX_ANTENNA);
@@ -2695,6 +2699,8 @@ util_scan_gen_scan_entry(struct wlan_objmgr_pdev *pdev,
 		}
 	}
 
+	util_scan_get_ap_pwr_type_6g(scan_entry);
+
 	if (chan_freq)
 		scan_entry->channel.chan_freq = chan_freq;
 
@@ -2740,6 +2746,14 @@ util_scan_gen_scan_entry(struct wlan_objmgr_pdev *pdev,
 		qdf_mem_free(scan_entry);
 		scm_err("failed to allocate memory for scan_node");
 		return QDF_STATUS_E_FAILURE;
+	}
+
+	if (!IS_WLAN_PHYMODE_EHT(scan_entry->phy_mode) &&
+	    (util_scan_entry_ehtcap(scan_entry) ||
+	     util_scan_entry_bv_ml_ie(scan_entry))) {
+		scm_debug("EHT cap present but phymode %d not EHT, reset eht info",
+			  scan_entry->phy_mode);
+		util_scan_entry_reset_11be_caps(scan_entry);
 	}
 
 	util_scan_update_ml_info(pdev, scan_entry);
@@ -3020,7 +3034,7 @@ static int util_handle_rnr_ie_for_mbssid(const uint8_t *rnr,
 		tbtt_type = neighbor_ap_info->tbtt_header.tbbt_info_fieldtype;
 		scm_debug("channel number %d, op class %d, bssid_index %d",
 			  neighbor_ap_info->channel_number,
-			  neighbor_ap_info->operting_class, bssid_index);
+			  neighbor_ap_info->operating_class, bssid_index);
 		scm_debug("tbtt_count %d, tbtt_length %d, tbtt_type %d",
 			  tbtt_count, tbtt_len, tbtt_type);
 
@@ -3157,12 +3171,16 @@ static uint8_t *util_copy_reporting_ap_vendor_ies(struct wlan_objmgr_psoc *psoc,
 						  uint8_t *buf_ie)
 {
 	struct action_oui_search_attr attr = {0};
-	enum action_oui_id oui_id = ACTION_OUI_RESTRICT_MAX_MLO_LINKS;
+	enum action_oui_id oui_id1 = ACTION_OUI_RESTRICT_MAX_MLO_LINKS;
+	enum action_oui_id oui_id2 = ACTION_OUI_DISABLE_DYNAMIC_SMPS;
+	enum action_oui_id oui_id3 = ACTION_OUI_EXT_MLD_CAP_OP;
 
 	attr.ie_data = (uint8_t *)ie;
 	attr.ie_length = ie_len;
 
-	if (wlan_action_oui_search(psoc, &attr, oui_id)) {
+	if (wlan_action_oui_search(psoc, &attr, oui_id1) ||
+	    wlan_action_oui_search(psoc, &attr, oui_id2) ||
+	    wlan_action_oui_search(psoc, &attr, oui_id3)) {
 		qdf_mem_copy(buf_ie, ie, ie_len);
 		buf_ie += ie_len;
 	}
@@ -4221,19 +4239,6 @@ util_scan_unpack_beacon_frame(struct wlan_objmgr_pdev *pdev, uint8_t *frame,
 	return scan_list;
 }
 
-QDF_STATUS
-util_scan_entry_update_mlme_info(struct wlan_objmgr_pdev *pdev,
-	struct scan_cache_entry *scan_entry)
-{
-
-	if (!pdev || !scan_entry) {
-		scm_err("pdev 0x%pK, scan_entry: 0x%pK", pdev, scan_entry);
-		return QDF_STATUS_E_INVAL;
-	}
-
-	return scm_update_scan_mlme_info(pdev, scan_entry);
-}
-
 bool util_is_scan_completed(struct scan_event *event, bool *success)
 {
 	if ((event->type == SCAN_EVENT_TYPE_COMPLETED) ||
@@ -4282,6 +4287,7 @@ bool util_is_bssid_non_tx(struct wlan_objmgr_psoc *psoc,
 	if (!rnr_channel_db)
 		return false;
 
+	qdf_mutex_acquire(&rnr_channel_db->rnr_db_lock);
 	for (i = 0; i < QDF_ARRAY_SIZE(rnr_channel_db->channel); i++) {
 		channel = &rnr_channel_db->channel[i];
 		if (channel->chan_freq != freq)
@@ -4307,6 +4313,7 @@ bool util_is_bssid_non_tx(struct wlan_objmgr_psoc *psoc,
 			cur_node = next_node;
 		}
 	}
+	qdf_mutex_release(&rnr_channel_db->rnr_db_lock);
 
 	return ret;
 }
@@ -4333,6 +4340,11 @@ util_scan_entry_renew_timestamp(struct wlan_objmgr_pdev *pdev,
 	scan_entry->boottime_ns = qdf_get_bootbased_boottime_ns();
 
 	scan_obj = wlan_psoc_get_scan_obj(wlan_pdev_get_psoc(pdev));
+	if (!scan_obj) {
+		scm_err("scan_obj is NULL");
+		return;
+	}
+
 	if (scan_obj->cb.inform_beacon)
 		scan_obj->cb.inform_beacon(pdev, scan_entry);
 }
@@ -4400,21 +4412,21 @@ util_scan_is_valid_rsn_present(struct scan_cache_entry *entry,
 
 	rsn_ie = util_scan_entry_rsn(entry);
 	if (rsn_ie) {
-		status = wlan_crypto_rsnie_check(params, rsn_ie);
+		status = wlan_crypto_rsnie_check(params, rsn_ie, NULL);
 		if (QDF_IS_STATUS_SUCCESS(status))
 			return status;
 	}
 
 	rsn_ie = util_scan_entry_wifi6_rsno(entry);
 	if (rsn_ie) {
-		status = wlan_crypto_rsnie_check(params, rsn_ie);
+		status = wlan_crypto_rsnie_check(params, rsn_ie, NULL);
 		if (QDF_IS_STATUS_SUCCESS(status))
 			return status;
 	}
 
 	rsn_ie = util_scan_entry_wifi7_rsno(entry);
 	if (rsn_ie) {
-		status = wlan_crypto_rsnie_check(params, rsn_ie);
+		status = wlan_crypto_rsnie_check(params, rsn_ie, NULL);
 		if (QDF_IS_STATUS_SUCCESS(status))
 			return status;
 	}

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -624,6 +624,7 @@ QDF_STATUS htt_h2t_rx_cce_super_rule_setup(struct htt_soc *soc, void *param)
 				     htt_logger_bufp);
 
 	if (status != QDF_STATUS_SUCCESS) {
+		dp_ipa_debug("failed sending htt msg to FW");
 		qdf_nbuf_free(msg);
 		htt_htc_pkt_free(soc, pkt);
 	}
@@ -757,6 +758,7 @@ QDF_STATUS htt_h2t_tx_super_rule_setup(struct htt_soc *soc, void *param)
 				     htt_logger_bufp);
 
 	if (status != QDF_STATUS_SUCCESS) {
+		dp_ipa_debug("failed to send htt msg to FW");
 		qdf_nbuf_free(msg);
 		htt_htc_pkt_free(soc, pkt);
 	}
@@ -1281,7 +1283,6 @@ int htt_h2t_rx_ring_cfg(struct htt_soc *htt_soc, int pdev_id,
 		htt_ring_id = HTT_RXDMA_NON_MONITOR_DEST_RING;
 		htt_ring_type = HTT_HW_TO_SW_RING;
 		break;
-
 	default:
 		QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_ERROR,
 			"%s: Ring currently not supported", __func__);
@@ -2474,6 +2475,18 @@ void htt_t2h_stats_handler(void *context)
 	dp_process_htt_stat_msg(&htt_stats, soc);
 }
 
+#ifdef WLAN_FEATURE_CE_RX_BUFFER_REUSE
+static inline qdf_nbuf_t dp_htt_nbuf_copy(qdf_nbuf_t nbuf)
+{
+	return qdf_nbuf_copy(nbuf);
+}
+#else
+static inline qdf_nbuf_t dp_htt_nbuf_copy(qdf_nbuf_t nbuf)
+{
+	return qdf_nbuf_clone(nbuf);
+}
+#endif
+
 /**
  * dp_txrx_fw_stats_handler() - Function to process HTT EXT stats
  * @soc: DP SOC handle
@@ -2504,7 +2517,7 @@ static inline void dp_txrx_fw_stats_handler(struct dp_soc *soc,
 	 * The original T2H message buffers gets freed in the T2H HTT event
 	 * handler
 	 */
-	msg_copy = qdf_nbuf_clone(htt_t2h_msg);
+	msg_copy = dp_htt_nbuf_copy(htt_t2h_msg);
 
 	if (!msg_copy) {
 		QDF_TRACE(QDF_MODULE_ID_TXRX, QDF_TRACE_LEVEL_INFO,
@@ -3216,6 +3229,72 @@ dp_get_tcl_status_ring_state_from_hal(struct dp_pdev *pdev,
 }
 #endif
 
+#ifdef CONFIG_BORON
+static inline QDF_STATUS
+dp_get_rx_rel_ring_state_from_hal(struct dp_pdev *pdev,
+				  struct dp_srng_ring_state *ring_state)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline QDF_STATUS
+dp_get_reo_cmd_ring_state_from_hal(struct dp_pdev *pdev,
+				   struct dp_srng_ring_state *ring_state)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline QDF_STATUS
+dp_get_reo_status_ring_state_from_hal(struct dp_pdev *pdev,
+				      struct dp_srng_ring_state *ring_state)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+
+static inline QDF_STATUS
+dp_get_reo_reinject_ring_state_from_hal(struct dp_pdev *pdev,
+					struct dp_srng_ring_state *ring_state)
+{
+	return QDF_STATUS_E_NOSUPPORT;
+}
+#else
+static inline QDF_STATUS
+dp_get_rx_rel_ring_state_from_hal(struct dp_pdev *pdev,
+				  struct dp_srng_ring_state *ring_state)
+{
+	return dp_get_srng_ring_state_from_hal(pdev->soc, pdev,
+					       &pdev->soc->rx_rel_ring,
+					       WBM2SW_RELEASE, ring_state);
+}
+
+static inline QDF_STATUS
+dp_get_reo_cmd_ring_state_from_hal(struct dp_pdev *pdev,
+				   struct dp_srng_ring_state *ring_state)
+{
+	return dp_get_srng_ring_state_from_hal(pdev->soc, pdev,
+					       &pdev->soc->reo_cmd_ring,
+					       REO_CMD, ring_state);
+}
+
+static inline QDF_STATUS
+dp_get_reo_status_ring_state_from_hal(struct dp_pdev *pdev,
+				      struct dp_srng_ring_state *ring_state)
+{
+	return dp_get_srng_ring_state_from_hal(pdev->soc, pdev,
+					       &pdev->soc->reo_status_ring,
+					       REO_STATUS, ring_state);
+}
+
+static inline QDF_STATUS
+dp_get_reo_reinject_ring_state_from_hal(struct dp_pdev *pdev,
+					struct dp_srng_ring_state *ring_state)
+{
+	return dp_get_srng_ring_state_from_hal(pdev->soc, pdev,
+					       &pdev->soc->reo_reinject_ring,
+					       REO_REINJECT, ring_state);
+}
+#endif
+
 /**
  * dp_queue_ring_stats() - Print pdev hal level ring stats
  * dp_queue_ring_stats(): Print pdev hal level ring stats
@@ -3252,11 +3331,8 @@ static void dp_queue_ring_stats(struct dp_pdev *pdev)
 			return;
 	}
 
-	status = dp_get_srng_ring_state_from_hal
-				(pdev->soc, pdev,
-				 &pdev->soc->reo_reinject_ring,
-				 REO_REINJECT,
-				 &soc_srngs_state->ring_state[j]);
+	status = dp_get_reo_reinject_ring_state_from_hal
+				(pdev, &soc_srngs_state->ring_state[j]);
 
 	if (status == QDF_STATUS_SUCCESS) {
 		j++;
@@ -3264,11 +3340,8 @@ static void dp_queue_ring_stats(struct dp_pdev *pdev)
 			return;
 	}
 
-	status = dp_get_srng_ring_state_from_hal
-				(pdev->soc, pdev,
-				 &pdev->soc->reo_cmd_ring,
-				 REO_CMD,
-				 &soc_srngs_state->ring_state[j]);
+	status = dp_get_reo_cmd_ring_state_from_hal
+				(pdev, &soc_srngs_state->ring_state[j]);
 
 	if (status == QDF_STATUS_SUCCESS) {
 		j++;
@@ -3276,11 +3349,8 @@ static void dp_queue_ring_stats(struct dp_pdev *pdev)
 			return;
 	}
 
-	status = dp_get_srng_ring_state_from_hal
-				(pdev->soc, pdev,
-				 &pdev->soc->reo_status_ring,
-				 REO_STATUS,
-				 &soc_srngs_state->ring_state[j]);
+	status = dp_get_reo_status_ring_state_from_hal
+				(pdev, &soc_srngs_state->ring_state[j]);
 
 	if (status == QDF_STATUS_SUCCESS) {
 		j++;
@@ -3288,11 +3358,8 @@ static void dp_queue_ring_stats(struct dp_pdev *pdev)
 			return;
 	}
 
-	status = dp_get_srng_ring_state_from_hal
-				(pdev->soc, pdev,
-				 &pdev->soc->rx_rel_ring,
-				 WBM2SW_RELEASE,
-				 &soc_srngs_state->ring_state[j]);
+	status = dp_get_rx_rel_ring_state_from_hal
+				(pdev, &soc_srngs_state->ring_state[j]);
 
 	if (status == QDF_STATUS_SUCCESS) {
 		j++;
@@ -3433,21 +3500,23 @@ static void dp_queue_ring_stats(struct dp_pdev *pdev)
 		}
 	}
 
-	for (i = 0; i < soc->wlan_cfg_ctx->num_rxdma_dst_rings_per_pdev; i++) {
-		lmac_id = dp_get_lmac_id_for_pdev_id(pdev->soc,
-						     i, pdev->pdev_id);
+	if (!soc->rxdma2sw_rings_not_supported) {
+		for (i = 0; i < soc->wlan_cfg_ctx->num_rxdma_dst_rings_per_pdev; i++) {
+			lmac_id = dp_get_lmac_id_for_pdev_id(pdev->soc,
+							     i, pdev->pdev_id);
 
-		status = dp_get_srng_ring_state_from_hal
-				(pdev->soc, pdev,
-				 &pdev->soc->rxdma_err_dst_ring
-				 [lmac_id],
-				 RXDMA_DST,
-				 &soc_srngs_state->ring_state[j]);
+			status = dp_get_srng_ring_state_from_hal
+					(pdev->soc, pdev,
+					 &pdev->soc->rxdma_err_dst_ring
+					 [lmac_id],
+					 RXDMA_DST,
+					 &soc_srngs_state->ring_state[j]);
 
-		if (status == QDF_STATUS_SUCCESS) {
-			j++;
-			if (dp_validate_ring_num(j))
-				break;
+			if (status == QDF_STATUS_SUCCESS) {
+				j++;
+				if (dp_validate_ring_num(j))
+					break;
+			}
 		}
 	}
 	soc_srngs_state->max_ring_id = j;
@@ -3631,6 +3700,8 @@ static void dp_htt_mlo_peer_map_handler(struct htt_soc *soc,
 	MLO_PEER_MAP_TLV_TAG_ID tlv_type = 0xff;
 	uint16_t tlv_len = 0;
 	int i = 0;
+	uint8_t is_classify_idx_valid;
+	uint8_t peer_classify_info_idx;
 
 	mlo_peer_id = HTT_RX_MLO_PEER_MAP_MLO_PEER_ID_GET(*msg_word);
 	num_links =
@@ -3638,6 +3709,14 @@ static void dp_htt_mlo_peer_map_handler(struct htt_soc *soc,
 	mlo_peer_mac_addr =
 	htt_t2h_mac_addr_deswizzle((u_int8_t *)(msg_word + 1),
 				   &mac_addr_deswizzle_buf[0]);
+
+	is_classify_idx_valid =
+	  HTT_RX_MLO_PEER_MAP_CLASSIFY_INFO_IDX_VALID_FLAG_GET(*(msg_word + 2));
+
+	if (is_classify_idx_valid) {
+		peer_classify_info_idx =
+		     HTT_RX_MLO_PEER_MAP_CLASSIFY_INFO_IDX_GET(*(msg_word + 2));
+	}
 
 	mlo_flow_info[0].ast_idx =
 		HTT_RX_MLO_PEER_MAP_PRIMARY_AST_INDEX_GET(*(msg_word + 3));
@@ -3702,6 +3781,18 @@ static void dp_htt_mlo_peer_map_handler(struct htt_soc *soc,
 	dp_rx_mlo_peer_map_handler(soc->dp_soc, mlo_peer_id,
 				   mlo_peer_mac_addr,
 				   mlo_flow_info, mlo_link_info);
+
+	if (is_classify_idx_valid) {
+		uint16_t ml_peer_id = dp_gen_ml_peer_id(soc->dp_soc,
+							mlo_peer_id);
+
+		dp_htt_info("HTT_T2H_MSG_TYPE_MLO_RX_PEER_MAP for peer id %d classify_idx valid %d classify_info_idx %d",
+			    ml_peer_id, is_classify_idx_valid,
+			    peer_classify_info_idx);
+		dp_peer_set_tx_classify_idx(soc->dp_soc, ml_peer_id,
+					    DP_VDEV_ALL,
+					    peer_classify_info_idx);
+	}
 }
 
 #ifdef QCA_SUPPORT_PRIMARY_LINK_MIGRATE
@@ -3947,11 +4038,11 @@ static void dp_ipa_rx_cce_super_rule_setup_done_handler(struct htt_soc *soc,
 				 */
 				soc->stats.abort_count++;
 				soc->stats.reserve_fail_cnt = 0;
-				dp_info(
+				dp_ipa_debug(
 				  "opt_dp: Filter reserve failed max attempts");
 			}
-			dp_info("opt_dp:: Filter reserve failed. Rules avail %d",
-				num_rules_avail);
+			dp_ipa_debug("opt_dp:: Filter reserve failed. Rules avail %d",
+				     num_rules_avail);
 		}
 		dp_ipa_wdi_opt_dpath_notify_flt_rsvd(is_success);
 		break;
@@ -3990,6 +4081,9 @@ static void dp_ipa_rx_cce_super_rule_setup_done_handler(struct htt_soc *soc,
 		resp_type, is_rules_enough);
 	dp_info("num_rules_avail: %d, rslt0: %d, rslt1: %d",
 		num_rules_avail, filter0_result, filter1_result);
+	dp_ipa_debug("opt_dp: pdev_id: %d resp_type: %d, rules_enough: %d, rslt0: %d, rslt1: %d",
+		     pdev_id, resp_type, is_rules_enough, filter0_result,
+		     filter1_result);
 }
 
 #ifdef IPA_OPT_WIFI_DP_CTRL
@@ -4004,8 +4098,8 @@ static void dp_ipa_tx_super_rule_setup_done_handler(struct htt_soc *soc,
 	pdev_id = HTT_TX_LCE_SUPER_RULE_SETUP_DONE_PDEV_ID_GET(*msg_word);
 	resp_type = HTT_TX_LCE_SUPER_RULE_SETUP_DONE_RESPONSE_TYPE_GET(
 								*msg_word);
-	dp_info("opt_dp_ctrl:: tx_super_rule_rsp, pdev_id: %d resp_type: %d",
-		pdev_id, resp_type);
+	dp_ipa_debug("opt_dp_ctrl:: tx_super_rule_rsp, pdev_id: %d resp_type: %d",
+		     pdev_id, resp_type);
 
 	for (i = 0; i < TX_SUPER_RULE_SETUP_NUM; i++) {
 		msg_word++;
@@ -4105,6 +4199,102 @@ static void dp_htt_rx_nbuf_free(qdf_nbuf_t nbuf)
 static inline void dp_htt_rx_nbuf_free(qdf_nbuf_t nbuf)
 {
 	return qdf_nbuf_free(nbuf);
+}
+#endif
+
+/**
+ * dp_check_is_wds_valid() - check if wds is not supported and is_wds is set.
+ * @soc: DP soc handler
+ * @peer_id: ID of peer
+ * @hw_peer_id: ast hash index
+ * @vdev_id: vdev id
+ * @peer_mac_addr: peer mac address
+ * @is_wds: wds flag
+ *
+ * Return: None
+ */
+static inline void dp_check_is_wds_valid(struct dp_soc *soc, uint16_t peer_id,
+					 uint16_t hw_peer_id, uint8_t vdev_id,
+					 uint8_t *peer_mac_addr,
+					 uint8_t is_wds)
+{
+	if (soc->wds_not_supported && is_wds) {
+		dp_err("invalid peer_map_event (soc:%pK): peer_id %d, hw_peer_id %d, peer_mac " QDF_MAC_ADDR_FMT ", vdev_id %d",
+		       soc, peer_id, hw_peer_id,
+		       QDF_MAC_ADDR_REF(peer_mac_addr), vdev_id);
+		qdf_assert_always(0);
+	}
+}
+
+#ifdef WLAN_HAPS_ENABLE
+static void dp_haps_indication(struct dp_soc *soc, uint32_t *msg_word)
+{
+	uint8_t vdev_id;
+	qdf_ktime_t time_rcvd;
+	uint32_t timer_high, timer_low;
+	struct dp_vdev *vdev;
+	struct cdp_haps_ops *haps_ops;
+	HTT_T2H_HAPS_ACTION_CODE action_code;
+	HTT_T2H_HAPS_TIME_TYPE timeout_type;
+
+	action_code = HTT_T2H_POWER_STATE_INFO_HTT_ACTION_CODE_GET(*msg_word);
+	vdev_id = HTT_T2H_POWER_STATE_INFO_HTT_VDEV_ID_GET(*msg_word);
+
+	if (vdev_id >= MAX_VDEV_CNT) {
+		dp_err("HAPS: invalid vdev_id");
+		return;
+	}
+
+	vdev = soc->vdev_id_map[vdev_id];
+	if (qdf_unlikely(!vdev)) {
+		dp_err("HAPS: vdev is NULL");
+		return;
+	}
+
+	timeout_type = HTT_T2H_POWER_STATE_INFO_HTT_TIME_TYPE_GET(*msg_word);
+
+	if (timeout_type != HTT_T2H_HAPS_TIME_TYPE_HOST_QTIME) {
+		dp_err("HAPS: Only Qtime is supported");
+		return;
+	}
+
+	timer_high = HTT_T2H_POWER_STATE_INFO_HTT_TIME_HIGH_GET(*(msg_word + 2));
+	timer_low = HTT_T2H_POWER_STATE_INFO_HTT_TIME_LOW_GET(*(msg_word + 1));
+
+	time_rcvd = ((uint64_t)timer_high << 32) | timer_low;
+
+	if (!soc->cdp_soc.ops ||
+	    !soc->cdp_soc.ops->haps_ops ||
+	    !soc->cdp_soc.ops->haps_ops->haps_handle_ind) {
+		dp_err_rl("HAPS: ops is NULL");
+		return;
+	}
+
+	haps_ops = soc->cdp_soc.ops->haps_ops;
+
+	switch (action_code) {
+	case HTT_T2H_HAPS_ACTION_PAUSE:
+		haps_ops->haps_handle_ind(vdev->osif_vdev, STATE_PAUSE,
+					  time_rcvd, false, false);
+		break;
+
+	case HTT_T2H_HAPS_ACTION_PAUSE_WITH_ONESHOT_UNPAUSE:
+		haps_ops->haps_handle_ind(vdev->osif_vdev, STATE_PAUSE,
+					  time_rcvd, true, false);
+		break;
+
+	case HTT_T2H_HAPS_ACTION_UNPAUSE:
+		haps_ops->haps_handle_ind(vdev->osif_vdev, STATE_UNPAUSE,
+					  time_rcvd, false, false);
+		break;
+
+	default:
+		qdf_rl_debug("HAPS: Unknown cmd received");
+	}
+}
+#else
+static void dp_haps_indication(struct dp_soc *soc, uint32_t *msg_word)
+{
 }
 #endif
 
@@ -4326,6 +4516,24 @@ dp_htt_tx_latency_stats_handler(struct htt_soc *soc,
 }
 #endif
 
+static inline void
+dp_htt_mlo_latency_req(struct htt_soc *soc, uint32_t *msg_word)
+{
+	uint8_t vdev_id;
+	bool enable;
+	uint16_t interval;
+
+	vdev_id = HTT_T2H_MSG_TYPE_MLO_LATENCY_REQ_VDEV_ID_GET(*msg_word);
+	enable = HTT_T2H_MSG_TYPE_MLO_LATENCY_REQ_ENABLE_GET(*msg_word);
+	interval =
+		HTT_T2H_MSG_TYPE_MLO_LATENCY_REQ_PERIODIC_INTVL_GET(*msg_word);
+
+	dp_info("vdev id: %d enable: %d interval: %d",
+		vdev_id, enable, interval);
+
+	dp_mlo_latency_req(soc->dp_soc, vdev_id, interval, enable);
+}
+
 void dp_htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
 {
 	struct htt_soc *soc = (struct htt_soc *) context;
@@ -4385,6 +4593,8 @@ void dp_htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
 			 * peer ast_list.
 			 */
 			is_wds = !!(dpsoc->peer_id_to_obj_map[peer_id]);
+			dp_check_is_wds_valid(soc->dp_soc, peer_id, hw_peer_id,
+					      vdev_id, peer_mac_addr, is_wds);
 			dp_rx_peer_map_handler(soc->dp_soc, peer_id, hw_peer_id,
 					       vdev_id, peer_mac_addr, 0,
 					       is_wds);
@@ -4709,6 +4919,8 @@ void dp_htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
 		u_int8_t vdev_id;
 		uint8_t is_wds;
 		u_int16_t ast_hash = 0;
+		uint8_t is_classify_idx_valid;
+		uint8_t peer_classify_info_idx;
 
 		peer_id = HTT_RX_PEER_MAP_V3_SW_PEER_ID_GET(*msg_word);
 		vdev_id = HTT_RX_PEER_MAP_V3_VDEV_ID_GET(*msg_word);
@@ -4718,14 +4930,29 @@ void dp_htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
 		hw_peer_id = HTT_RX_PEER_MAP_V3_HW_PEER_ID_GET(*(msg_word + 3));
 		ast_hash = HTT_RX_PEER_MAP_V3_CACHE_SET_NUM_GET(*(msg_word + 3));
 		is_wds = HTT_RX_PEER_MAP_V3_NEXT_HOP_GET(*(msg_word + 4));
+		is_classify_idx_valid =
+		HTT_RX_PEER_MAP_V3_CLASSIFY_INFO_IDX_VALID_FLAG_GET(*(msg_word +
+								      4));
 
-		dp_htt_info("HTT_T2H_MSG_TYPE_PEER_MAP_V3 msg for peer id %d vdev id %d n",
+		dp_htt_info("HTT_T2H_MSG_TYPE_PEER_MAP_V3 msg for peer id %d vdev id %d",
 			    peer_id, vdev_id);
 
 		dp_rx_peer_map_handler(soc->dp_soc, peer_id,
 				       hw_peer_id, vdev_id,
 				       peer_mac_addr, ast_hash,
 				       is_wds);
+		if (is_classify_idx_valid) {
+			peer_classify_info_idx =
+			HTT_RX_PEER_MAP_V3_CLASSIFY_INFO_IDX_GET(*(msg_word +
+								   5));
+			dp_htt_info("HTT_T2H_MSG_TYPE_PEER_MAP_V3 msg for peer id %d vdev id %d classify_idx_valid %d classify_info_idx %d",
+				    peer_id, vdev_id, is_classify_idx_valid,
+				    peer_classify_info_idx);
+			dp_peer_set_tx_classify_idx(soc->dp_soc, peer_id,
+						    vdev_id,
+						    peer_classify_info_idx);
+		}
+
 
 		break;
 	}
@@ -4798,6 +5025,16 @@ void dp_htt_t2h_msg_handler(void *context, HTC_PACKET *pkt)
 	case HTT_T2H_MSG_TYPE_SDWF_MSDUQ_CFG_IND:
 	{
 		dp_sawf_msduq_recfg_ind(soc, msg_word);
+		break;
+	}
+	case HTT_T2H_MSG_TYPE_MLO_LATENCY_REQ:
+	{
+		dp_htt_mlo_latency_req(soc, msg_word);
+		break;
+	}
+	case HTT_T2H_MSG_TYPE_HAPS:
+	{
+		dp_haps_indication(soc->dp_soc, msg_word);
 		break;
 	}
 	default:
@@ -5233,6 +5470,7 @@ QDF_STATUS dp_h2t_3tuple_config_send(struct dp_pdev *pdev,
 	uint8_t *htt_logger_bufp;
 	int mac_for_pdev;
 	int target_pdev_id;
+	QDF_STATUS status;
 
 	msg = dp_htt_htc_msg_alloc(
 			soc->osdev,
@@ -5293,8 +5531,12 @@ QDF_STATUS dp_h2t_3tuple_config_send(struct dp_pdev *pdev,
 			HTC_TX_PACKET_TAG_RUNTIME_PUT);
 
 	SET_HTC_PACKET_NET_BUF_CONTEXT(&pkt->htc_pkt, msg);
-	DP_HTT_SEND_HTC_PKT(soc, pkt, HTT_H2T_MSG_TYPE_3_TUPLE_HASH_CFG,
-			    htt_logger_bufp);
+	status = DP_HTT_SEND_HTC_PKT(soc, pkt,
+				     HTT_H2T_MSG_TYPE_3_TUPLE_HASH_CFG,
+				     htt_logger_bufp);
+
+	if (status != QDF_STATUS_SUCCESS)
+		return status;
 
 	return QDF_STATUS_SUCCESS;
 }
@@ -6210,3 +6452,82 @@ QDF_STATUS dp_htt_umac_reset_send_start_pre_reset_cmd(
 	return status;
 }
 #endif
+
+QDF_STATUS
+dp_h2t_tx_mlo_latency_stats_msg_send(struct dp_soc *dp_soc,
+				     struct dp_mlo_latency_stats *stats)
+{
+	struct htt_soc *soc = dp_soc->htt_handle;
+	struct dp_htt_htc_pkt *pkt;
+	uint8_t *htt_logger_bufp;
+	qdf_nbuf_t msg;
+	uint32_t *msg_word;
+	QDF_STATUS status;
+	qdf_size_t size;
+
+	size = sizeof(struct htt_h2t_mlo_latency_stats);
+	msg = dp_htt_htc_msg_alloc(
+			soc->osdev, HTT_MSG_BUF_SIZE(size),
+			HTC_HEADER_LEN + HTC_HDR_ALIGNMENT_PADDING,
+			4, TRUE);
+	if (!msg)
+		return QDF_STATUS_E_NOMEM;
+
+	/*
+	 * Set the length of the message.
+	 * The contribution from the HTC_HDR_ALIGNMENT_PADDING is added
+	 * separately during the below call to qdf_nbuf_push_head.
+	 * The contribution from the HTC header is added separately inside HTC.
+	 */
+	if (!qdf_nbuf_put_tail(msg, size)) {
+		dp_htt_err("Failed to expand head");
+		qdf_nbuf_free(msg);
+		return QDF_STATUS_E_FAILURE;
+	}
+
+	msg_word = (uint32_t *)qdf_nbuf_data(msg);
+	memset(msg_word, 0, size);
+
+	qdf_nbuf_push_head(msg, HTC_HDR_ALIGNMENT_PADDING);
+	htt_logger_bufp = (uint8_t *)msg_word;
+	*msg_word = 0;
+	HTT_H2T_MSG_TYPE_SET(*msg_word, HTT_H2T_MSG_TYPE_MLO_LATENCY_STATS_RESP);
+	HTT_H2T_MSG_TYPE_MLO_LATENCY_STATS_VDEV_ID_SET(*msg_word, stats->vdev_id);
+	HTT_H2T_MSG_TYPE_MLO_LATENCY_STATS_AVG_LATENCY_MS_SET(*msg_word, stats->avg_latency_ms);
+	msg_word++;
+	*msg_word = 0;
+	HTT_H2T_MSG_TYPE_MLO_LATENCY_STATS_AVG_JITTER_MS_SET(*msg_word, stats->avg_jitter_ms);
+	HTT_H2T_MSG_TYPE_MLO_LATENCY_STATS_NUM_OF_TX_PKT_SET(*msg_word, stats->num_of_tx_pkt);
+
+	pkt = htt_htc_pkt_alloc(soc);
+	if (!pkt) {
+		dp_htt_err("Fail to allocate dp_htt_htc_pkt buffer");
+		qdf_nbuf_free(msg);
+		return QDF_STATUS_E_NOMEM;
+	}
+
+	pkt->soc_ctxt = NULL;
+
+	/* macro to set packet parameters for TX */
+	SET_HTC_PACKET_INFO_TX(
+			&pkt->htc_pkt,
+			dp_htt_h2t_send_complete_free_netbuf,
+			qdf_nbuf_data(msg),
+			qdf_nbuf_len(msg),
+			soc->htc_endpoint,
+			HTC_TX_PACKET_TAG_RUNTIME_PUT);
+
+	SET_HTC_PACKET_NET_BUF_CONTEXT(&pkt->htc_pkt, msg);
+
+	status = DP_HTT_SEND_HTC_PKT(
+			soc, pkt,
+			HTT_H2T_MSG_TYPE_MLO_LATENCY_STATS_RESP,
+			htt_logger_bufp);
+
+	if (QDF_IS_STATUS_ERROR(status)) {
+		qdf_nbuf_free(msg);
+		htt_htc_pkt_free(soc, pkt);
+	}
+
+	return status;
+}

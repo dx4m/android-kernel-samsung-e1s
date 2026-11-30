@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -201,6 +201,11 @@ static inline int pld_ipci_get_thermal_state(struct device *dev,
 	return 0;
 }
 
+static inline bool pld_ipci_ce_cmn_cfg_supported(struct device *dev)
+{
+	return false;
+}
+
 static inline int pld_ipci_exit_power_save(struct device *dev)
 {
 	return 0;
@@ -246,6 +251,52 @@ static inline
 int pld_ipci_request_bus_bandwidth(struct device *dev, int bandwidth)
 {
 	return 0;
+}
+
+static inline bool pld_ipci_is_direct_link_supported(struct device *dev)
+{
+	return false;
+}
+
+static inline bool pld_ipci_audio_is_direct_link_supported(struct device *dev)
+{
+	return false;
+}
+
+static inline int pld_ipci_get_direct_link_sid(struct device *dev,
+					       uint16_t *sid)
+{
+	return -EINVAL;
+}
+
+static inline bool pld_ipci_is_audio_shared_iommu_group(struct device *dev)
+{
+	return false;
+}
+
+static inline
+int pld_ipci_audio_smmu_map(struct device *dev, phys_addr_t paddr,
+			    dma_addr_t iova, size_t size)
+{
+	return 0;
+}
+
+static inline
+void pld_ipci_audio_smmu_unmap(struct device *dev, dma_addr_t iova, size_t size)
+{
+}
+
+static inline
+int pld_ipci_get_fw_lpass_shared_mem(struct device *dev, dma_addr_t *iova,
+				     size_t *size)
+{
+	return -EINVAL;
+}
+
+static inline int
+pld_ipci_get_iova_info(struct device *dev, uint64_t *addr, uint64_t *size)
+{
+	return -EINVAL;
 }
 #else
 /**
@@ -482,6 +533,18 @@ static inline int pld_ipci_get_thermal_state(struct device *dev,
 	return icnss_get_curr_therm_cdev_state(dev, thermal_state, mon_id);
 }
 
+#ifdef CE_CMN_REG_CFG_QMI
+static inline bool pld_ipci_ce_cmn_cfg_supported(struct device *dev)
+{
+	return icnss_get_fw_cap(dev, ICNSS_FW_CAP_CE_CMN_CFG_SUPPORT);
+}
+#else
+static inline bool pld_ipci_ce_cmn_cfg_supported(struct device *dev)
+{
+	return false;
+}
+#endif
+
 static inline int pld_ipci_exit_power_save(struct device *dev)
 {
 	return icnss_exit_power_save(dev);
@@ -539,6 +602,97 @@ static inline
 int pld_ipci_request_bus_bandwidth(struct device *dev, int bandwidth)
 {
 	return icnss_request_bus_bandwidth(dev, bandwidth);
+}
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
+static inline bool pld_ipci_is_direct_link_supported(struct device *dev)
+{
+	return icnss_get_fw_direct_link_cap(dev);
+}
+
+static inline bool pld_ipci_audio_is_direct_link_supported(struct device *dev)
+{
+	return icnss_audio_is_direct_link_supported(dev);
+}
+
+static inline bool pld_ipci_is_audio_shared_iommu_group(struct device *dev)
+{
+	return icnss_get_audio_shared_iommu_group_cap(dev);
+}
+
+static inline
+int pld_ipci_audio_smmu_map(struct device *dev, phys_addr_t paddr,
+			    dma_addr_t iova, size_t size)
+{
+	return icnss_audio_smmu_map(dev, paddr, iova, size);
+}
+
+static inline
+void pld_ipci_audio_smmu_unmap(struct device *dev, dma_addr_t iova, size_t size)
+{
+	icnss_audio_smmu_unmap(dev, iova, size);
+}
+
+static inline
+int pld_ipci_get_fw_lpass_shared_mem(struct device *dev, dma_addr_t *iova,
+				     size_t *size)
+{
+	return icnss_get_fw_lpass_shared_mem(dev, iova, size);
+}
+#else
+static inline bool pld_ipci_is_direct_link_supported(struct device *dev)
+{
+	return false;
+}
+
+static inline bool pld_ipci_audio_is_direct_link_supported(struct device *dev)
+{
+	return false;
+}
+
+static inline bool pld_ipci_is_audio_shared_iommu_group(struct device *dev)
+{
+	return false;
+}
+
+static inline
+int pld_ipci_audio_smmu_map(struct device *dev, phys_addr_t paddr,
+			    dma_addr_t iova, size_t size)
+{
+	return 0;
+}
+
+static inline
+void pld_ipci_audio_smmu_unmap(struct device *dev, dma_addr_t iova, size_t size)
+{
+}
+
+static inline
+int pld_ipci_get_fw_lpass_shared_mem(struct device *dev, dma_addr_t *iova,
+				     size_t *size)
+{
+	return -EINVAL;
+}
+#endif
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0))
+static inline int pld_ipci_get_direct_link_sid(struct device *dev,
+					       uint16_t *sid)
+{
+	return icnss_get_direct_link_sid(dev, sid);
+}
+#else
+static inline int pld_ipci_get_direct_link_sid(struct device *dev,
+					       uint16_t *sid)
+{
+	return -EINVAL;
+}
+#endif
+
+static inline int
+pld_ipci_get_iova_info(struct device *dev, uint64_t *addr, uint64_t *size)
+{
+	return icnss_get_iova_info(dev, addr, size);
 }
 #endif
 #endif

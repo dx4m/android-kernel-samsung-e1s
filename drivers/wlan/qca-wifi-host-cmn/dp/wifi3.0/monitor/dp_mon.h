@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -52,6 +52,11 @@
 /* 320MHZ BW 16 20MHZ sub bands */
 #define SUB320BW 16
 
+/* Lengths of various fields in the 802.11 header */
+#define QOS_CTRL_LEN	2
+#define HTC_CTRL_LEN	4
+#define CCMP_PARAM_LEN	8
+
 #define RNG_ERR		"SRNG setup failed for"
 #define dp_mon_info(params...) \
 	__QDF_TRACE_FL(QDF_TRACE_LEVEL_INFO_HIGH, QDF_MODULE_ID_MON, ## params)
@@ -69,6 +74,8 @@
 #else
 #define IS_LOCAL_PKT_CAPTURE_RUNNING(var, field) 0
 #endif
+
+#define INVALID_MON_CHAN_NUM	0xFFFF
 
 extern const struct dp_rx_defrag_cipher dp_f_ccmp;
 
@@ -121,6 +128,30 @@ static const uint8_t encrypt_map[11] = {
 	cdp_sec_type_aes_gcmp,
 	cdp_sec_type_aes_gcmp_256
 };
+
+#ifdef DP_TX_MON_BUF_RING_HISTORY
+/**
+ * dp_tx_mon_buf_ring_record_entry() - Record an entry into TX monitor buffer
+ *                                     ring history
+ * @soc: Datapath soc structure
+ * @hal_ring_hdl:
+ * @num_req: number of buffers requested for refill
+ * @num_refill: number of buffers refilled
+ *
+ * Return: None
+ */
+void
+dp_tx_mon_buf_ring_record_entry(struct dp_soc *soc,
+				hal_ring_handle_t hal_ring_hdl,
+				uint32_t num_req, uint32_t num_refill);
+#else
+static inline void
+dp_tx_mon_buf_ring_record_entry(struct dp_soc *soc,
+				hal_ring_handle_t hal_ring_hdl,
+				uint32_t num_req, uint32_t num_refill)
+{
+}
+#endif
 
 #ifndef WLAN_TX_PKT_CAPTURE_ENH
 static inline void
@@ -704,6 +735,10 @@ struct dp_mon_ops {
 				   struct dp_intr *int_ctx,
 				   uint32_t mac_id,
 				   uint32_t quota);
+	hal_ring_handle_t (*tx_mon_get_hal_ring)(struct dp_soc *soc,
+						 uint32_t mac_id,
+						 enum hal_ring_type ring_type);
+	void (*print_lpc_coc_stats)(struct dp_pdev *pdev);
 	void (*print_txmon_ring_stat)(struct dp_pdev *pdev);
 #endif
 	void (*mon_peer_tx_init)(struct dp_pdev *pdev, struct dp_peer *peer);
@@ -1103,6 +1138,13 @@ struct dp_ring_ppdu_id_tracker {
 	int32_t status_hw_tp;
 };
 
+#ifdef WLAN_LOCAL_PKT_CAPTURE_SUBFILTER
+struct dp_mon_mac_link_info {
+	union dp_align_mac_addr self_link_addr;
+	uint32_t freq;
+};
+#endif
+
 struct dp_mon_mac {
 	/* mac id */
 	uint8_t mac_id;
@@ -1139,6 +1181,13 @@ struct dp_mon_mac {
 	bool first_mpdu;
 	/* LPC lock */
 	qdf_spinlock_t lpc_lock;
+	/* LPC/COC mode stats */
+	struct cdp_mon_lpc_coc_stats lpc_coc_stats;
+#ifdef WLAN_LOCAL_PKT_CAPTURE_SUBFILTER
+	uint16_t peer_id;
+	uint16_t beacon_interval;
+	uint16_t nth_beacon;
+#endif
 #endif
 };
 
@@ -1165,6 +1214,9 @@ struct  dp_mon_pdev {
 	uint16_t mo_ctrl_filter;
 	uint16_t mo_data_filter;
 	uint16_t md_data_filter;
+#ifdef WLAN_LOCAL_PKT_CAPTURE_SUBFILTER
+	struct dp_mon_subfilter fp_subfilter;
+#endif
 
 #ifdef WLAN_TX_PKT_CAPTURE_ENH
 	struct dp_pdev_tx_capture tx_capture;
@@ -1334,6 +1386,10 @@ struct  dp_mon_pdev {
 	bool mon_fcs_cap;
 	uint8_t mu_sniffer_enabled;
 	uint8_t mon_version;
+#ifdef WLAN_LOCAL_PKT_CAPTURE_SUBFILTER
+	struct dp_mon_mac_link_info link_info[DP_MAX_MLO_LINKS];
+	uint32_t num_links;
+#endif
 };
 
 struct  dp_mon_vdev {
@@ -2809,6 +2865,48 @@ uint32_t dp_tx_mon_process(struct dp_soc *soc, struct dp_intr *int_ctx,
 }
 
 static inline
+hal_ring_handle_t dp_tx_mon_get_hal_ring(struct dp_soc *soc, uint32_t mac_id,
+					 enum hal_ring_type ring_type)
+{
+	struct dp_mon_soc *mon_soc = soc->monitor_soc;
+	struct dp_mon_ops *monitor_ops;
+
+	if (!mon_soc) {
+		dp_mon_debug("monitor soc is NULL");
+		return NULL;
+	}
+
+	monitor_ops = mon_soc->mon_ops;
+	if (!monitor_ops || !monitor_ops->tx_mon_get_hal_ring) {
+		dp_mon_debug("callback not registered");
+		return NULL;
+	}
+
+	return monitor_ops->tx_mon_get_hal_ring(soc, mac_id, ring_type);
+}
+
+static inline
+void dp_print_lpc_coc_stats(struct dp_pdev *pdev)
+{
+	struct dp_soc *soc = pdev->soc;
+	struct dp_mon_soc *mon_soc = soc->monitor_soc;
+	struct dp_mon_ops *monitor_ops;
+
+	if (!mon_soc) {
+		dp_mon_debug("monitor soc is NULL");
+		return;
+	}
+
+	monitor_ops = mon_soc->mon_ops;
+	if (!monitor_ops || !monitor_ops->print_lpc_coc_stats) {
+		dp_mon_debug("callback not registered");
+		return;
+	}
+
+	return monitor_ops->print_lpc_coc_stats(pdev);
+}
+
+static inline
 uint32_t dp_tx_mon_buf_refill(struct dp_intr *int_ctx)
 {
 	struct dp_soc *soc = int_ctx->soc;
@@ -2884,6 +2982,13 @@ dp_tx_mon_process(struct dp_soc *soc, struct dp_intr *int_ctx,
 		  uint32_t mac_id, uint32_t quota)
 {
 	return 0;
+}
+
+static inline
+hal_ring_handle_t dp_tx_mon_get_hal_ring(struct dp_soc *soc, uint32_t mac_id,
+					 enum hal_ring_type ring_type)
+{
+	return NULL;
 }
 
 static inline
@@ -3483,25 +3588,6 @@ static inline QDF_STATUS dp_monitor_config_enh_tx_capture(struct dp_pdev *pdev,
 	}
 
 	return monitor_ops->mon_config_enh_tx_capture(pdev, val, mac_id);
-}
-
-/**
- * dp_mon_enh_tx_capt_wrapper() - configure tx capture wrapper
- * @pdev: Datapath PDEV handle
- * @val: mode
- *
- * Return: status
- */
-static inline QDF_STATUS
-dp_mon_enh_tx_capt_wrapper(struct dp_pdev *pdev, cdp_config_param_type val)
-{
-	struct dp_mon_pdev *mon_pdev = pdev->monitor_pdev;
-
-	mon_pdev->mon_version = val.cdp_monitor_version;
-
-	return dp_monitor_config_enh_tx_capture(pdev,
-						val.cdp_pdev_param_en_tx_cap,
-						0);
 }
 
 /**
@@ -4192,11 +4278,13 @@ void dp_monitor_pdev_set_mon_vdev(struct dp_vdev *vdev)
 	/* Need to initialize both mon_mac to same vdev for ML LPC */
 	for (mac_id = 0; mac_id < MAX_NUM_LMAC_HW; mac_id++) {
 		mon_mac = dp_get_mon_mac(vdev->pdev, mac_id);
-		if (!mon_mac->mvdev)
+		if (!mon_mac->mvdev) {
 			mon_mac->mvdev = vdev;
-		else
+			mon_mac->vdev_id = vdev->vdev_id;
+		} else {
 			dp_info("skip to set mvdev - vdev_id: %u, mac_id: %u",
 				vdev->vdev_id, mac_id);
+		}
 	}
 }
 
@@ -5232,6 +5320,26 @@ void dp_mon_register_tx_pkt_enh_ops_1_0(struct dp_mon_ops *mon_ops);
 QDF_STATUS dp_local_pkt_capture_tx_config(struct dp_pdev *pdev);
 
 /*
+ * dp_is_local_pkt_capture_allowed() - Check if local packet capture mode
+ * is supported/enabled in the current con_mode
+ * @soc: DP SOC handle
+ *
+ * Return: True if local packet capture feature is enabled and
+ * device is in mission mode, else false
+ */
+static inline bool
+dp_is_local_pkt_capture_allowed(struct dp_soc *soc)
+{
+	if (wlan_cfg_get_local_pkt_capture(soc->wlan_cfg_ctx) &&
+	    soc->cdp_soc.ol_ops->get_con_mode &&
+	    soc->cdp_soc.ol_ops->get_con_mode() ==
+		QDF_GLOBAL_MISSION_MODE)
+		return true;
+
+	return false;
+}
+
+/*
  * dp_mon_mode_local_pkt_capture() - Check if in LPC mode
  * @soc: DP SOC handle
  *
@@ -5250,7 +5358,7 @@ dp_mon_mode_local_pkt_capture(struct dp_soc *soc)
 	 * monitor interface add driver will consider current mode
 	 * as STA+MON mode, LPC otherwise.
 	 */
-	if (wlan_cfg_get_local_pkt_capture(soc->wlan_cfg_ctx) &&
+	if (dp_is_local_pkt_capture_allowed(soc) &&
 	    !(soc->mon_flags & QDF_MONITOR_FLAG_OTHER_BSS))
 		return true;
 
@@ -5261,6 +5369,12 @@ static inline
 QDF_STATUS dp_local_pkt_capture_tx_config(struct dp_pdev *pdev)
 {
 	return QDF_STATUS_SUCCESS;
+}
+
+static inline bool
+dp_is_local_pkt_capture_allowed(struct dp_soc *soc)
+{
+	return false;
 }
 
 static inline bool
@@ -5290,6 +5404,21 @@ dp_mon_rx_ppdu_status_reset(struct dp_mon_mac *mon_mac)
 		     sizeof(mon_mac->ppdu_info.rx_status));
 }
 
+/**
+ * dp_set_monitor_version() - Set monitor version
+ * @pdev: pointer to dp pdev
+ * @version: monitor version
+ *
+ * Return: none
+ */
+static inline void
+dp_set_monitor_version(struct dp_pdev *pdev, uint8_t version) {
+	if (!pdev || !pdev->monitor_pdev)
+		return;
+
+	pdev->monitor_pdev->mon_version = version;
+}
+
 #else
 void
 dp_check_and_dump_full_mon_info(struct dp_soc *soc, struct dp_pdev *pdev,
@@ -5311,7 +5440,7 @@ dp_mon_pdev_filter_init(struct dp_mon_pdev *mon_pdev)
 		return;
 
 	mon_pdev->mon_filter_mode = MON_FILTER_ALL;
-	mon_pdev->fp_mgmt_filter = FILTER_MGMT_ALL;
+	mon_pdev->fp_mgmt_filter = FP_MGMT_FILTER;
 	mon_pdev->fp_ctrl_filter = FILTER_CTRL_ALL;
 	mon_pdev->fp_data_filter = FILTER_DATA_ALL;
 	mon_pdev->mo_mgmt_filter = FILTER_MGMT_ALL;
@@ -5354,4 +5483,31 @@ dp_convert_enc_to_cdp_enc(struct mon_rx_user_status *rx_user_status,
 QDF_STATUS
 dp_pdev_set_mu_sniffer(struct cdp_soc_t *soc_hdl, uint8_t pdev_id,
 		       uint32_t mode);
+
+#ifdef WLAN_LOCAL_PKT_CAPTURE_SUBFILTER
+
+/*
+ * dp_mon_update_nth_beacon() Calculates the value of nth beacon
+ * @pdev: Pointer to data path physical device object
+ *
+ * Return: none
+ */
+static inline void
+dp_mon_update_nth_beacon(struct dp_pdev *pdev)
+{
+	struct dp_mon_mac *mon_mac = dp_get_mon_mac(pdev, 0);
+	struct dp_mon_subfilter *filter = &pdev->monitor_pdev->fp_subfilter;
+
+	if (mon_mac->beacon_interval &&
+	    filter->connected_beacon_interval > mon_mac->beacon_interval) {
+		mon_mac->nth_beacon = (filter->connected_beacon_interval /
+				       mon_mac->beacon_interval) - 1;
+	}
+}
+#else
+static inline void
+dp_mon_update_nth_beacon(struct dp_pdev *pdev)
+{
+}
+#endif
 #endif /* _DP_MON_H_ */

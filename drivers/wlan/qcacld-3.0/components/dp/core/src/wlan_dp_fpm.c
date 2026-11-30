@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -19,7 +19,7 @@
 #include <qdf_status.h>
 #include "wlan_dp_priv.h"
 #include "wlan_dp_metadata.h"
-
+#include "wlan_dp_bus_bandwidth.h"
 #ifdef WLAN_DP_FEATURE_STC
 #include <wlan_dp_spm.h>
 #include <wlan_dp_fim.h>
@@ -33,9 +33,6 @@
 #endif
 
 #ifdef WLAN_DP_FEATURE_STC
-#define SAWFISH_FLOW_ID_MAX 0x3F
-#define SAWFISH_INVALID_FLOW_ID 0xFFFF
-
 /**
  * wlan_dp_sawfish_update_metadata() - Parse flow info from skb and update svc
  *				       data
@@ -58,6 +55,10 @@ int wlan_dp_sawfish_update_metadata(struct wlan_dp_intf *dp_intf,
 	if (!dp_intf->spm_intf_ctx)
 		return QDF_STATUS_E_NOSUPPORT;
 
+	if (dp_rtpm_tput_policy_get_vote(dp_intf->dp_ctx) &
+	    BIT(WLAN_DP_POLICY_SPM_DISABLE_BIT))
+		return QDF_STATUS_E_ABORTED;
+
 	sk = skb->sk;
 	if (qdf_unlikely(!qdf_nbuf_sock_is_valid_fullsock(skb))) {
 		skb->mark = FLOW_INVALID_METADATA;
@@ -68,6 +69,18 @@ int wlan_dp_sawfish_update_metadata(struct wlan_dp_intf *dp_intf,
 
 	/* sk_tx_flow_id != 0 means flow_id valid */
 	if (qdf_unlikely(!sk_tx_flow_id)) {
+		/* Bypass special packets so that it does not
+		 * consume TX flow table entries.
+		 */
+		if (qdf_nbuf_data_is_ipv6_pkt(skb->data) ||
+		    qdf_nbuf_data_is_dns_query(skb) ||
+		    qdf_nbuf_data_is_dns_response(skb) ||
+		    qdf_nbuf_data_is_ipv4_dhcp_pkt(skb->data) ||
+		    !qdf_nbuf_is_ipv4_first_fragment(skb)) {
+			skb->mark = FLOW_INVALID_METADATA;
+			return QDF_STATUS_E_INVAL;
+		}
+
 		dp_fim_parse_skb_flow_info(skb, &flow);
 		if (qdf_unlikely(!flow.flags ||
 				 flow.flags & FLOW_INFO_PRESENT_IP_FRAGMENT)) {
@@ -92,17 +105,17 @@ int wlan_dp_sawfish_update_metadata(struct wlan_dp_intf *dp_intf,
 
 	status = wlan_dp_spm_svc_get_metadata(dp_intf, skb, sk_tx_flow_id,
 					      (uint64_t)sk);
-	if (qdf_unlikely(status != QDF_STATUS_SUCCESS)) {
+	if (qdf_unlikely(status == QDF_STATUS_E_NOENT)) {
 		/*
 		 * Flow is possibly evicted, so mark for invalid flow.
 		 * Subsequent packets of flow will have new flow allocated.
 		 */
 		sk->sk_txtime_unused = 0;
 
-		return QDF_STATUS_E_INVAL;
+		return QDF_STATUS_E_NOENT;
 	}
 
-	return QDF_STATUS_SUCCESS;
+	return status;
 }
 #endif
 
@@ -336,7 +349,8 @@ QDF_STATUS fpm_policy_update(struct fpm_table *fpm, struct dp_policy *policy)
 	ret = fpm_policy_update_with_policyid(fpm, policy);
 	switch (ret) {
 	case QDF_STATUS_E_NOENT:
-		dp_err("no policy found with policy_id:%lx", policy->policy_id);
+		dp_err("no policy found with policy_id:%llx",
+		       policy->policy_id);
 		break;
 	case QDF_STATUS_E_INVAL:
 		dp_err("new svc_id:%u is not valid", policy->svc_id);
@@ -442,7 +456,7 @@ QDF_STATUS fpm_policy_add(struct fpm_table *fpm, struct dp_policy *policy)
 		return QDF_STATUS_E_INVAL;
 	}
 
-	dp_info("new_policy:[flags:0x%x][prio:%u][policy_id:0x%lx]"
+	dp_info("new_policy:[flags:0x%x][prio:%u][policy_id:0x%llx]"
 		"[src_ip:%x][dst_ip:%x][src_port:%u][dst_port:%u][proto:%u]"
 		"[tid:%u][svc:%u]",
 		policy->flags, policy->prio, policy->policy_id,
@@ -604,7 +618,7 @@ fpm_policy_flow_match(struct wlan_dp_intf *dp_intf, qdf_nbuf_t skb,
 
 		qdf_hl_for_each_entry_rcu(policy, lhead, node) {
 			if (fpm_flow_regex_match(&policy->flow, flow)) {
-				dp_info("flow matched policy_id:%d",
+				dp_info("flow matched policy_id:%llu",
 					policy->policy_id);
 				*policy_id = policy->policy_id;
 				found = fpm_get_metadata(policy, skb, metadata);

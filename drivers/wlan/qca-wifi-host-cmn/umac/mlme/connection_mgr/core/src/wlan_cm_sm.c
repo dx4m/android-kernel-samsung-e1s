@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2015,2020-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -286,6 +286,8 @@ bool cm_handle_fw_roam_connected_event(struct cnx_mgr *cm_ctx, uint16_t event,
 		break;
 	case WLAN_CM_SM_EV_ROAM_ABORT:
 	case WLAN_CM_SM_EV_ROAM_INVOKE_FAIL:
+		cm_roam_abort_event(cm_ctx->vdev);
+		fallthrough;
 	case WLAN_CM_SM_EV_ROAM_HO_FAIL:
 		cm_remove_cmd(cm_ctx, data);
 		break;
@@ -932,7 +934,6 @@ static bool cm_subst_join_active_event(void *ctx, uint16_t event,
 	return event_handled;
 }
 
-#ifdef CONN_MGR_ADV_FEATURE
 /**
  * cm_subst_idle_due_to_link_switch_entry() - Entry API for idle due to
  * link switch substate for connection manager.
@@ -1059,22 +1060,6 @@ static bool cm_subst_idle_due_to_link_switch_event(void *ctx, uint16_t event,
 
 	return event_handled;
 }
-#else
-static inline void cm_subst_idle_due_to_link_switch_entry(void *ctx)
-{
-}
-
-static inline void cm_subst_idle_due_to_link_switch_exit(void *ctx)
-{
-}
-
-static inline bool
-cm_subst_idle_due_to_link_switch_event(void *ctx, uint16_t event,
-				       uint16_t data_len, void *data)
-{
-	return false;
-}
-#endif
 
 struct wlan_sm_state_info cm_sm_info[] = {
 	{
@@ -1341,8 +1326,7 @@ QDF_STATUS cm_sm_create(struct cnx_mgr *cm_ctx)
 	struct wlan_sm *sm;
 	uint8_t name[WLAN_SM_ENGINE_MAX_NAME];
 
-	qdf_scnprintf(name, sizeof(name), "CM-PS_%d-VD_%d",
-		      wlan_psoc_get_id(wlan_vdev_get_psoc(cm_ctx->vdev)),
+	qdf_scnprintf(name, sizeof(name), "CM-%d",
 		      wlan_vdev_get_id(cm_ctx->vdev));
 	sm = wlan_sm_create(name, cm_ctx,
 			    WLAN_CM_S_INIT,

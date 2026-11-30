@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -49,6 +49,7 @@
 #include "wlan_dp_stc.h"
 #include "wlan_dp_spm.h"
 #include "wlan_dp_telemetry_priv.h"
+#include "wlan_dp_haps.h"
 
 #ifdef WLAN_DP_PROFILE_SUPPORT
 /* Memory profile table based on supported caps */
@@ -238,7 +239,7 @@ QDF_STATUS dp_get_hlp_peer_state(struct wlan_dp_intf *dp_intf,
 	if (hlp_node && hlp_node->is_processing)
 		return QDF_STATUS_SUCCESS;
 
-	dp_debug_rl("Failed to get peer state");
+	dp_err_rl("Failed to get peer state");
 	return QDF_STATUS_E_FAILURE;
 }
 
@@ -758,6 +759,26 @@ dp_nud_tracking_cfg_update(struct wlan_dp_psoc_cfg *config,
 }
 #endif
 
+#ifdef WLAN_HAPS_ENABLE
+/**
+ * dp_haps_cfg_update() - initialize HAPS config
+ * @config : Configuration parameters
+ * @psoc: psoc handle
+ */
+static void
+dp_haps_cfg_update(struct wlan_dp_psoc_cfg *config,
+		   struct wlan_objmgr_psoc *psoc)
+{
+	config->haps_config = cfg_get(psoc, CFG_HAPS_CONFIG);
+}
+#else
+static void
+dp_haps_cfg_update(struct wlan_dp_psoc_cfg *config,
+		   struct wlan_objmgr_psoc *psoc)
+{
+}
+#endif
+
 #ifdef QCA_SUPPORT_TXRX_DRIVER_TCP_DEL_ACK
 /**
  * dp_ini_tcp_del_ack_settings() - initialize TCP delack config
@@ -872,6 +893,22 @@ void dp_direct_link_cfg_init(struct wlan_dp_psoc_cfg *config,
 }
 #endif
 
+#ifdef NDP_TX_BW_FLOW_CTRL
+static inline
+void dp_ndp_bw_flow_ctrl_cfg_init(struct wlan_dp_psoc_cfg *config,
+				  struct wlan_objmgr_psoc *psoc)
+{
+	config->is_ndp_bw_flow_ctrl_enabled =
+				cfg_get(psoc, CFG_DP_NDP_BW_FLOW_CTRL_ENABLE);
+}
+#else
+static inline
+void dp_ndp_bw_flow_ctrl_cfg_init(struct wlan_dp_psoc_cfg *config,
+				  struct wlan_objmgr_psoc *psoc)
+{
+}
+#endif
+
 /**
  * dp_cfg_init() - initialize target specific configuration
  * @ctx: dp context handle
@@ -930,10 +967,12 @@ static void dp_cfg_init(struct wlan_dp_psoc_context *ctx)
 	dp_fisa_cfg_init(config, psoc);
 	dp_direct_link_cfg_init(config, psoc);
 	wlan_dp_stc_cfg_init(config, psoc);
+	dp_ndp_bw_flow_ctrl_cfg_init(config, psoc);
 
 	config->dp_irq_affinity_mask = cfg_get(psoc, CFG_DP_IRQ_AFFINITY_MASK);
 	config->dp_rx_thread_affinity_mask =
 				cfg_get(psoc, CFG_DP_RX_THREAD_AFFINITY_MASK);
+	dp_haps_cfg_update(config, psoc);
 }
 
 /**
@@ -1436,6 +1475,8 @@ dp_vdev_obj_create_notification(struct wlan_objmgr_vdev *vdev, void *arg)
 		dp_flow_priortization_init(dp_intf);
 		wlan_dp_spm_intf_ctx_init(dp_intf);
 		dp_telemetry_init(dp_intf);
+		dp_vdev_haps_attach(wlan_psoc_get_dp_handle(psoc), dp_intf,
+				    vdev->vdev_objmgr.vdev_id);
 
 		if (dp_intf->device_mode == QDF_SAP_MODE ||
 		    dp_intf->device_mode == QDF_P2P_GO_MODE) {
@@ -1522,6 +1563,7 @@ dp_vdev_obj_destroy_notification(struct wlan_objmgr_vdev *vdev, void *arg)
 		 * Interface level operations are stopped when last
 		 * link is deleted
 		 */
+		dp_vdev_haps_detach(dp_intf);
 		wlan_dp_spm_intf_ctx_deinit(dp_intf);
 		dp_flow_priortization_deinit(dp_intf);
 		dp_telemetry_deinit(dp_intf);
@@ -1618,7 +1660,8 @@ dp_pdev_obj_create_notification(struct wlan_objmgr_pdev *pdev, void *arg)
 	 * 2) FISA will not start before pdev create, so its safe to attach
 	 * STC after FISA, though there is a dependency on FISA.
 	 */
-	wlan_dp_stc_attach(dp_ctx);
+	if (QDF_IS_STATUS_ERROR(wlan_dp_stc_attach(dp_ctx)))
+		wlan_dp_spm_flow_table_detach(dp_ctx);
 
 	return status;
 }
@@ -1810,7 +1853,7 @@ wlan_dp_intf *dp_get_interface(struct wlan_dp_psoc_context *dp_ctx,
 
 void dp_send_rps_ind(struct wlan_dp_intf *dp_intf)
 {
-	int i;
+	int i, radio;
 	uint8_t cpu_map_list_len = 0;
 	struct wlan_dp_psoc_context *dp_ctx = dp_intf->dp_ctx;
 	struct wlan_rps_data rps_data;
@@ -1829,6 +1872,12 @@ void dp_send_rps_ind(struct wlan_dp_intf *dp_intf)
 	/* in case no cpu map list is provided, simply return */
 	if (!strlen(dp_ctx->dp_cfg.cpu_map_list)) {
 		dp_info("no cpu map list found");
+		goto err;
+	}
+
+	radio = cds_get_radio_index();
+	if (radio == -EINVAL) {
+		dp_err("Invalid radio index");
 		goto err;
 	}
 
@@ -1852,8 +1901,7 @@ void dp_send_rps_ind(struct wlan_dp_intf *dp_intf)
 
 	strscpy(rps_data.ifname, qdf_netdev_get_devname(dp_intf->dev),
 		sizeof(rps_data.ifname));
-	dp_ctx->dp_ops.dp_send_svc_nlink_msg(cds_get_radio_index(),
-					     WLAN_SVC_RPS_ENABLE_IND,
+	dp_ctx->dp_ops.dp_send_svc_nlink_msg(radio, WLAN_SVC_RPS_ENABLE_IND,
 					     &rps_data, sizeof(rps_data));
 
 	cds_cfg->rps_enabled = true;
@@ -1882,6 +1930,7 @@ void dp_try_send_rps_ind(struct wlan_objmgr_vdev *vdev)
 
 void dp_send_rps_disable_ind(struct wlan_dp_intf *dp_intf)
 {
+	int radio;
 	struct wlan_rps_data rps_data;
 	struct cds_config_info *cds_cfg;
 
@@ -1889,6 +1938,12 @@ void dp_send_rps_disable_ind(struct wlan_dp_intf *dp_intf)
 
 	if (!cds_cfg) {
 		dp_err("cds_cfg is NULL");
+		return;
+	}
+
+	radio = cds_get_radio_index();
+	if (radio == -EINVAL) {
+		dp_err("Invalid radio index");
 		return;
 	}
 
@@ -1900,7 +1955,7 @@ void dp_send_rps_disable_ind(struct wlan_dp_intf *dp_intf)
 
 	strscpy(rps_data.ifname, qdf_netdev_get_devname(dp_intf->dev),
 		sizeof(rps_data.ifname));
-	dp_intf->dp_ctx->dp_ops.dp_send_svc_nlink_msg(cds_get_radio_index(),
+	dp_intf->dp_ctx->dp_ops.dp_send_svc_nlink_msg(radio,
 				    WLAN_SVC_RPS_ENABLE_IND,
 				    &rps_data, sizeof(rps_data));
 
@@ -2407,7 +2462,8 @@ void *wlan_dp_txrx_soc_attach(struct dp_txrx_soc_attach_params *params,
 		   params->target_type == TARGET_TYPE_MANGO ||
 		   params->target_type == TARGET_TYPE_PEACH ||
 		   params->target_type == TARGET_TYPE_WCN7750 ||
-		   params->target_type == TARGET_TYPE_QCC2072) {
+		   params->target_type == TARGET_TYPE_QCC2072 ||
+		   params->target_type == TARGET_TYPE_FIG) {
 		dp_soc = cdp_soc_attach(BERYLLIUM_DP, hif_context,
 					params->target_psoc,
 					htc_ctx, qdf_ctx,
@@ -2752,11 +2808,8 @@ QDF_STATUS dp_config_direct_link(struct wlan_dp_intf *dp_intf,
 {
 	struct wlan_dp_psoc_context *dp_ctx = dp_intf->dp_ctx;
 	struct direct_link_info *config = &dp_intf->direct_link_config;
-	struct wlan_dp_link *dp_link, *dp_link_next;
 	void *htc_handle;
 	bool prev_ll, update_ll;
-	cdp_config_param_type vdev_param = {0};
-	QDF_STATUS status;
 
 	if (!dp_ctx || !dp_ctx->psoc) {
 		dp_err("DP Handle is NULL");
@@ -2779,15 +2832,6 @@ QDF_STATUS dp_config_direct_link(struct wlan_dp_intf *dp_intf,
 	update_ll = config_direct_link ? enable_low_latency : prev_ll;
 	config->config_set = config_direct_link;
 	config->low_latency = enable_low_latency;
-	dp_for_each_link_held_safe(dp_intf, dp_link, dp_link_next) {
-		vdev_param.cdp_vdev_tx_to_fw = config_direct_link;
-		status = cdp_txrx_set_vdev_param(
-				wlan_psoc_get_dp_handle(dp_ctx->psoc),
-				dp_link->link_id, CDP_VDEV_TX_TO_FW,
-				vdev_param);
-		if (QDF_IS_STATUS_ERROR(status))
-			break;
-	}
 
 	if (config_direct_link) {
 		if (update_ll)
@@ -2806,7 +2850,7 @@ QDF_STATUS dp_config_direct_link(struct wlan_dp_intf *dp_intf,
 	}
 	qdf_mutex_release(&dp_ctx->dp_direct_link_lock);
 
-	return status;
+	return QDF_STATUS_SUCCESS;
 }
 
 QDF_STATUS

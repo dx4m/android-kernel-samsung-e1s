@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -1811,6 +1811,9 @@ lim_process_auth_frame(struct mac_context *mac_ctx, uint8_t *rx_pkt_info,
 		return;
 	}
 
+	if (LIM_IS_AP_ROLE(pe_session) && lim_mismatch_bssid_da(mac_hdr))
+		return;
+
 	if (qdf_atomic_read(&pe_session->vdev->is_ap_suspend)) {
 		pe_err("SAP is suspended, reject peer auth");
 		return;
@@ -1824,10 +1827,21 @@ lim_process_auth_frame(struct mac_context *mac_ctx, uint8_t *rx_pkt_info,
 		return;
 	}
 
+	if (wlan_vdev_mlme_is_mlo_link_removal_in_progress(pe_session->vdev)) {
+		pe_debug("vdev %d is link removal, drop auth frame sa:" QDF_MAC_ADDR_FMT,
+			 pe_session->vdev_id,
+			 QDF_MAC_ADDR_REF(mac_hdr->sa));
+		return;
+	}
+
 	curr_seq_num = (mac_hdr->seqControl.seqNumHi << 4) |
 		(mac_hdr->seqControl.seqNumLo);
 
-	if (pe_session->prev_auth_seq_num == curr_seq_num &&
+	/* Need to check in case of STA, As in case of SAP
+	 * mode reconnects may use same sequence number.
+	 */
+	if (!LIM_IS_AP_ROLE(pe_session) &&
+	    pe_session->prev_auth_seq_num == curr_seq_num &&
 	    !qdf_mem_cmp(pe_session->prev_auth_mac_addr, &mac_hdr->sa,
 			 ETH_ALEN) &&
 	    mac_hdr->fc.retry) {
@@ -1839,10 +1853,18 @@ lim_process_auth_frame(struct mac_context *mac_ctx, uint8_t *rx_pkt_info,
 	/* Duplicate Auth frame from peer */
 	auth_node = lim_search_pre_auth_list(mac_ctx, mac_hdr->sa);
 	if (auth_node && (auth_node->seq_num == curr_seq_num)) {
-		pe_err("Received an already processed auth frame with seq_num : %d",
-		       curr_seq_num);
+		pe_debug("Received an already processed auth frame with seq_num : %d",
+			 curr_seq_num);
+		if (LIM_IS_AP_ROLE(pe_session))
+			lim_del_stale_auth_node_assoc_req_timeout(mac_ctx,
+								  auth_node);
 		return;
 	}
+
+	/* allow new auth if previous one was too old */
+	if (auth_node && LIM_IS_AP_ROLE(pe_session))
+		lim_del_stale_auth_node_assoc_req_timeout(mac_ctx,
+							  auth_node);
 
 	/* save seq number and mac_addr in pe_session */
 	pe_session->prev_auth_seq_num = curr_seq_num;
@@ -2376,7 +2398,8 @@ lim_get_vdev_id_from_macaddr(struct wlan_objmgr_pdev *pdev, uint8_t *mac_addr)
 			return WLAN_UMAC_VDEV_ID_MAX;
 		}
 
-		wlan_objmgr_vdev_get_ref(vdev, WLAN_MGMT_RX_ID);
+		vdev_id =  wlan_vdev_get_id(vdev);
+		return vdev_id;
 	}
 
 	vdev_id =  wlan_vdev_get_id(vdev);

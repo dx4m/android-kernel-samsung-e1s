@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -42,6 +42,8 @@
 #include "cdp_txrx_host_stats.h"
 #include "wlan_cm_roam_api.h"
 #include "hif_main.h"
+#include "wlan_dp_stc.h"
+#include "wlan_dp_haps.h"
 
 #ifdef FEATURE_BUS_BANDWIDTH_MGR
 /*
@@ -567,6 +569,30 @@ void dp_rtpm_tput_policy_deinit(struct wlan_objmgr_psoc *psoc)
 	qdf_runtime_lock_deinit(&dp_ctx->rtpm_tput_policy_ctx.rtpm_lock);
 }
 
+#ifdef WLAN_DP_FEATURE_STC
+static inline
+void dp_rtpm_tput_spm_policy_update(struct dp_rtpm_tput_policy_context *ctx,
+				    enum tput_level tput_level)
+{
+	if ((tput_level >= WLAN_DP_POLICY_SPM_TPUT_THRESH) &&
+	    !qdf_atomic_test_bit(WLAN_DP_POLICY_SPM_DISABLE_BIT,
+				&ctx->high_tput_vote))
+		qdf_atomic_set_bit(WLAN_DP_POLICY_SPM_DISABLE_BIT,
+				   &ctx->high_tput_vote);
+	else if ((tput_level < WLAN_DP_POLICY_SPM_TPUT_THRESH) &&
+		 qdf_atomic_test_bit(WLAN_DP_POLICY_SPM_DISABLE_BIT,
+				     &ctx->high_tput_vote))
+		qdf_atomic_clear_bit(WLAN_DP_POLICY_SPM_DISABLE_BIT,
+				     &ctx->high_tput_vote);
+}
+#else
+static inline
+void dp_rtpm_tput_spm_policy_update(struct dp_rtpm_tput_policy_context *ctx,
+				    enum tput_level tput_level)
+{
+}
+#endif
+
 void dp_rtpm_tput_policy_apply(struct wlan_dp_psoc_context *dp_ctx,
 			       enum tput_level tput_level)
 {
@@ -587,6 +613,8 @@ void dp_rtpm_tput_policy_apply(struct wlan_dp_psoc_context *dp_ctx,
 		cdp_set_rtpm_tput_policy_requirement(soc, false);
 		qdf_runtime_pm_allow_suspend(&ctx->rtpm_lock);
 	}
+
+	dp_rtpm_tput_spm_policy_update(ctx, tput_level);
 }
 
 unsigned long dp_rtpm_tput_policy_get_vote(struct wlan_dp_psoc_context *dp_ctx)
@@ -649,6 +677,7 @@ void wlan_dp_update_tcp_rx_param(struct wlan_dp_psoc_context *dp_ctx,
 				 struct wlan_rx_tp_data *data)
 {
 	struct wlan_dp_psoc_callbacks *dp_ops = &dp_ctx->dp_ops;
+	int radio;
 
 	if (!dp_ctx) {
 		dp_err("psoc is null");
@@ -660,15 +689,21 @@ void wlan_dp_update_tcp_rx_param(struct wlan_dp_psoc_context *dp_ctx,
 		return;
 	}
 
-	if (dp_ctx->dp_cfg.enable_tcp_param_update)
+	if (dp_ctx->dp_cfg.enable_tcp_param_update) {
 		dp_ops->osif_dp_send_tcp_param_update_event(dp_ctx->psoc,
 							    (union wlan_tp_data *)data,
 							    1);
-	else
-		dp_ops->dp_send_svc_nlink_msg(cds_get_radio_index(),
-					      WLAN_SVC_WLAN_TP_IND,
-					      (void *)data,
-					      sizeof(struct wlan_rx_tp_data));
+		return;
+	}
+
+	radio = cds_get_radio_index();
+	if (radio == -EINVAL) {
+		dp_err("Invalid radio index");
+		return;
+	}
+
+	dp_ops->dp_send_svc_nlink_msg(radio, WLAN_SVC_WLAN_TP_IND, (void *)data,
+				      sizeof(struct wlan_rx_tp_data));
 }
 
 /**
@@ -681,6 +716,7 @@ void wlan_dp_update_tcp_rx_param(struct wlan_dp_psoc_context *dp_ctx,
 static void wlan_dp_update_tcp_tx_param(struct wlan_dp_psoc_context *dp_ctx,
 					struct wlan_tx_tp_data *data)
 {
+	int radio;
 	enum wlan_tp_level next_tx_level;
 	struct wlan_tx_tp_data *tx_tp_data;
 	struct wlan_dp_psoc_callbacks *dp_ops = &dp_ctx->dp_ops;
@@ -698,15 +734,21 @@ static void wlan_dp_update_tcp_tx_param(struct wlan_dp_psoc_context *dp_ctx,
 	tx_tp_data = (struct wlan_tx_tp_data *)data;
 	next_tx_level = tx_tp_data->level;
 
-	if (dp_ctx->dp_cfg.enable_tcp_param_update)
+	if (dp_ctx->dp_cfg.enable_tcp_param_update) {
 		dp_ops->osif_dp_send_tcp_param_update_event(dp_ctx->psoc,
 							    (union wlan_tp_data *)data,
 							    0);
-	else
-		dp_ops->dp_send_svc_nlink_msg(cds_get_radio_index(),
-					      WLAN_SVC_WLAN_TP_TX_IND,
-					      &next_tx_level,
-					      sizeof(next_tx_level));
+		return;
+	}
+
+	radio = cds_get_radio_index();
+	if (radio == -EINVAL) {
+		dp_err("Invalid radio index");
+		return;
+	}
+
+	dp_ops->dp_send_svc_nlink_msg(radio, WLAN_SVC_WLAN_TP_TX_IND,
+				      &next_tx_level, sizeof(next_tx_level));
 }
 
 /**
@@ -772,7 +814,7 @@ static void dp_ipa_set_perf_level(struct wlan_dp_psoc_context *dp_ctx,
 				  uint64_t *tx_pkts, uint64_t *rx_pkts,
 				  uint32_t *ipa_tx_pkts, uint32_t *ipa_rx_pkts)
 {
-	if (ucfg_ipa_is_fw_wdi_activated(dp_ctx->pdev)) {
+	if (ucfg_ipa_is_fw_wdi_activated(dp_ctx->psoc)) {
 		ucfg_ipa_uc_stat_query(dp_ctx->pdev, ipa_tx_pkts,
 				       ipa_rx_pkts);
 		*tx_pkts += *ipa_tx_pkts;
@@ -1159,6 +1201,9 @@ static void dp_display_periodic_stats(struct wlan_dp_psoc_context *dp_ctx,
 				(ctx, QDF_STATS_VERBOSITY_LEVEL_LOW);
 			cdp_display_txrx_hw_info(soc);
 			qdf_dp_trace_dump_stats();
+			wlan_dp_stc_dump_periodic_stats(dp_ctx);
+			ucfg_ipa_dump_logging_stats();
+			dp_print_haps_stats(dp_ctx->psoc);
 		}
 		counter = 0;
 		data_in_time_period = false;
@@ -1493,6 +1538,20 @@ static inline void dp_set_tx_irq_affinity(struct wlan_dp_psoc_context *dp_ctx,
 	}
 }
 
+#ifdef IPA_OPT_WIFI_DP
+static inline
+bool dp_ipa_is_fw_wdi_activated(struct wlan_dp_psoc_context *dp_ctx)
+{
+	return false;
+}
+#else
+static inline
+bool dp_ipa_is_fw_wdi_activated(struct wlan_dp_psoc_context *dp_ctx)
+{
+	return ucfg_ipa_is_fw_wdi_activated(dp_ctx->psoc);
+}
+#endif
+
 /**
  * dp_pld_request_bus_bandwidth() - Function to control bus bandwidth
  * @dp_ctx: handle to DP context
@@ -1572,12 +1631,12 @@ static void dp_pld_request_bus_bandwidth(struct wlan_dp_psoc_context *dp_ctx,
 	 * only when TPUT can reach VHT80 KPI and IPA is disabled,
 	 * for other cases, follow general voting logic
 	 */
-	if (!ucfg_ipa_is_fw_wdi_activated(dp_ctx->pdev) &&
+	if (!dp_ipa_is_fw_wdi_activated(dp_ctx) &&
 	    policy_mgr_is_current_hwmode_dbs(dp_ctx->psoc) &&
 	    (total_pkts > dp_ctx->dp_cfg.bus_bw_dbs_threshold) &&
 	    (tput_level < TPUT_LEVEL_SUPER_HIGH)) {
-		next_vote_level = PLD_BUS_WIDTH_ULTRA_HIGH;
-		tput_level = TPUT_LEVEL_ULTRA_HIGH;
+		next_vote_level = PLD_BUS_WIDTH_MAX;
+		tput_level = TPUT_LEVEL_SUPER_HIGH;
 	}
 
 	param.policy = BBM_TPUT_POLICY;
@@ -1697,7 +1756,7 @@ static void dp_pld_request_bus_bandwidth(struct wlan_dp_psoc_context *dp_ctx,
 	}
 
 	if (vote_level_change || tx_level_change || rx_level_change) {
-		dp_info("tx:%llu[%llu(off)+%llu(no-off)] rx:%llu[%llu(off)+%llu(no-off)] next_level(vote %u rx %u tx %u rtpm %u) pm_qos(rx:%u,%*pb tx:%u,%*pb on_low_tput:%u)",
+		dp_info("tx:%llu[%llu(off)+%llu(no-off)] rx:%llu[%llu(off)+%llu(no-off)] next_level(vote %u rx %u tx %u rtpm %lu) pm_qos(rx:%u,%*pb tx:%u,%*pb on_low_tput:%u)",
 			tx_packets,
 			dp_ctx->prev_tx_offload_pkts,
 			dp_ctx->prev_no_tx_offload_pkts,
@@ -1941,6 +2000,7 @@ static void __dp_bus_bw_work_handler(struct wlan_dp_psoc_context *dp_ctx)
 	uint64_t curr_time_us;
 	uint32_t bw_interval_us;
 	hdd_cb_handle ctx = dp_ctx->dp_ops.callback_ctx;
+	ol_txrx_soc_handle soc = cds_get_context(QDF_MODULE_ID_SOC);
 
 	if (wlan_dp_validate_context(dp_ctx))
 		goto stop_work;
@@ -1953,6 +2013,11 @@ static void __dp_bus_bw_work_handler(struct wlan_dp_psoc_context *dp_ctx)
 	curr_time_us = qdf_get_log_timestamp();
 	diff_us = qdf_log_timestamp_to_usecs(
 			curr_time_us - dp_ctx->bw_vote_time);
+	if (!diff_us) {
+		dp_err_rl("diff_us can't be 0 which will be used as divisor");
+		return;
+	}
+
 	dp_ctx->bw_vote_time = curr_time_us;
 
 	dp_for_each_intf_held_safe(dp_ctx, dp_intf, dp_intf_next) {
@@ -1998,6 +2063,8 @@ static void __dp_bus_bw_work_handler(struct wlan_dp_psoc_context *dp_ctx)
 			if (dp_intf->link_monitoring.enabled)
 				dp_link_monitoring(dp_ctx, dp_intf);
 		}
+
+		cdp_process_ul_delay(soc, dp_intf->def_link->link_id);
 
 		ret = A_ERROR;
 		fwd_tx_packets = 0;

@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -428,6 +428,30 @@ int pld_wlan_disable(struct device *dev, enum pld_driver_mode mode)
 		break;
 	case PLD_BUS_TYPE_IPCI:
 		ret = pld_ipci_wlan_disable(dev, mode);
+		break;
+	default:
+		ret = -EINVAL;
+		break;
+	}
+
+	return ret;
+}
+
+int pld_set_host_param(struct device *dev, const char *chip_name)
+{
+	int ret = 0;
+
+	switch (pld_get_bus_type(dev)) {
+	case PLD_BUS_TYPE_PCIE:
+		ret = pld_pcie_set_host_param(dev, chip_name);
+		break;
+	case PLD_BUS_TYPE_SNOC:
+	case PLD_BUS_TYPE_SNOC_FW_SIM:
+	case PLD_BUS_TYPE_PCIE_FW_SIM:
+	case PLD_BUS_TYPE_IPCI_FW_SIM:
+	case PLD_BUS_TYPE_SDIO:
+	case PLD_BUS_TYPE_USB:
+	case PLD_BUS_TYPE_IPCI:
 		break;
 	default:
 		ret = -EINVAL;
@@ -889,7 +913,24 @@ bool pld_is_direct_link_supported(struct device *dev)
 	case PLD_BUS_TYPE_SNOC_FW_SIM:
 	case PLD_BUS_TYPE_SNOC:
 	case PLD_BUS_TYPE_IPCI:
+		ret = pld_ipci_is_direct_link_supported(dev);
+		break;
 	case PLD_BUS_TYPE_SDIO:
+	default:
+		break;
+	}
+
+	return ret;
+}
+
+bool pld_ce_cmn_cfg_supported(struct device *dev)
+{
+	bool ret = false;
+
+	switch (pld_get_bus_type(dev)) {
+	case PLD_BUS_TYPE_IPCI:
+		ret = pld_ipci_ce_cmn_cfg_supported(dev);
+		break;
 	default:
 		break;
 	}
@@ -910,7 +951,27 @@ bool pld_audio_is_direct_link_supported(struct device *dev)
 	case PLD_BUS_TYPE_SNOC_FW_SIM:
 	case PLD_BUS_TYPE_SNOC:
 	case PLD_BUS_TYPE_IPCI:
+		ret = pld_ipci_audio_is_direct_link_supported(dev);
+		break;
 	case PLD_BUS_TYPE_SDIO:
+	default:
+		break;
+	}
+
+	return ret;
+}
+
+int pld_get_direct_link_sid(struct device *dev, uint16_t *sid)
+{
+	int ret = -EINVAL;
+
+	switch (pld_get_bus_type(dev)) {
+	case PLD_BUS_TYPE_PCIE:
+		ret = pld_pcie_get_direct_link_sid(dev, sid);
+		break;
+	case PLD_BUS_TYPE_IPCI:
+		ret = pld_ipci_get_direct_link_sid(dev, sid);
+		break;
 	default:
 		break;
 	}
@@ -925,6 +986,9 @@ bool pld_is_audio_shared_iommu_group(struct device *dev)
 	switch (pld_get_bus_type(dev)) {
 	case PLD_BUS_TYPE_PCIE:
 		ret = pld_pcie_is_audio_shared_iommu_group(dev);
+		break;
+	case PLD_BUS_TYPE_IPCI:
+		ret = pld_ipci_is_audio_shared_iommu_group(dev);
 		break;
 	default:
 		break;
@@ -1683,7 +1747,8 @@ void *pld_smmu_get_mapping(struct device *dev)
 }
 #endif
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
+#if ((LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)) || \
+	defined(CNSS_PLAT_WIFI_KOBJ_SUPPORT))
 struct kobject *pld_get_wifi_kobj(struct device *dev)
 {
 	struct kobject *wifi_kobj = NULL;
@@ -2791,6 +2856,27 @@ void pld_set_tsf_sync_period(struct device *dev, u32 val)
 	}
 }
 
+int pld_get_tsf_gpio(struct device *dev)
+{
+	switch (pld_get_bus_type(dev)) {
+	case PLD_BUS_TYPE_PCIE:
+		return pld_pcie_get_tsf_gpio(dev);
+	case PLD_BUS_TYPE_PCIE_FW_SIM:
+	case PLD_BUS_TYPE_IPCI_FW_SIM:
+	case PLD_BUS_TYPE_SNOC_FW_SIM:
+	case PLD_BUS_TYPE_SNOC:
+	case PLD_BUS_TYPE_IPCI:
+	case PLD_BUS_TYPE_SDIO:
+	case PLD_BUS_TYPE_USB:
+		break;
+	default:
+		pr_err("Invalid device type\n");
+		break;
+	}
+
+	return -EINVAL;
+}
+
 void pld_reset_tsf_sync_period(struct device *dev)
 {
 	switch (pld_get_bus_type(dev)) {
@@ -2908,6 +2994,9 @@ int pld_audio_smmu_map(struct device *dev, phys_addr_t paddr, dma_addr_t iova,
 	case PLD_BUS_TYPE_PCIE:
 		ret = pld_pcie_audio_smmu_map(dev, paddr, iova, size);
 		break;
+	case PLD_BUS_TYPE_IPCI:
+		ret = pld_ipci_audio_smmu_map(dev, paddr, iova, size);
+		break;
 	default:
 		ret = -EINVAL;
 		break;
@@ -2922,6 +3011,9 @@ void pld_audio_smmu_unmap(struct device *dev, dma_addr_t iova, size_t size)
 	case PLD_BUS_TYPE_PCIE:
 		pld_pcie_audio_smmu_unmap(dev, iova, size);
 		break;
+	case PLD_BUS_TYPE_IPCI:
+		pld_ipci_audio_smmu_unmap(dev, iova, size);
+		break;
 	default:
 		break;
 	}
@@ -2935,6 +3027,9 @@ int pld_get_fw_lpass_shared_mem(struct device *dev, dma_addr_t *iova,
 	switch (pld_get_bus_type(dev)) {
 	case PLD_BUS_TYPE_PCIE:
 		ret = pld_pcie_get_fw_lpass_shared_mem(dev, iova, size);
+		break;
+	case PLD_BUS_TYPE_IPCI:
+		ret = pld_ipci_get_fw_lpass_shared_mem(dev, iova, size);
 		break;
 	default:
 		ret = -EINVAL;
@@ -2982,6 +3077,26 @@ void pld_get_cpumask_for_wlan_tx_comp_interrupts(struct device *dev,
 	default:
 		break;
 	}
+}
+#endif
+
+#if defined(DP_FEATURE_RX_BUFFER_RECYCLE) && defined(IPA_OFFLOAD)
+int pld_get_iova_info(struct device *dev, uint64_t *addr, uint64_t *size)
+{
+	int ret;
+
+	switch (pld_get_bus_type(dev)) {
+	case PLD_BUS_TYPE_PCIE:
+		ret = pld_pcie_get_iova_info(dev, addr, size);
+		break;
+	case PLD_BUS_TYPE_IPCI:
+		ret = pld_ipci_get_iova_info(dev, addr, size);
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	return ret;
 }
 #endif
 

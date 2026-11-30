@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2016-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -60,6 +60,9 @@
 #define mgmttxrx_nofl_debug(params...) \
 	QDF_TRACE_DEBUG_NO_FL(QDF_MODULE_ID_MGMT_TXRX, params)
 
+#define MAX_LINK_RECFG_CMD_ALLOWED 15
+
+#define WLAN_MAX_ML_RECFG_LINK 15
 /**
  * mgmt_txrx_frame_hex_dump() - Print the type and dump the rx tx frame
  * @frame_data: The base address of the mgmt frame data to be logged.
@@ -548,6 +551,9 @@ enum twt_actioncode {
  * @EHT_EPCS_REQUEST: EPCS request action frame
  * @EHT_EPCS_RESPONSE: EPCS response action frame
  * @EHT_EPCS_TEARDOWN: EPCS teardown action frame
+ * @EHT_LINK_RECONFIG_NOTIFY: Link Reconfiguration Notify action Frame
+ * @EHT_LINK_RECONFIG_REQUEST: Link Reconfiguration Request action Frame
+ * @EHT_LINK_RECONFIG_RESPONSE: Link Reconfiguration Response action Frame
  */
 enum eht_actioncode {
 	EHT_T2LM_REQUEST = 0,
@@ -556,6 +562,9 @@ enum eht_actioncode {
 	EHT_EPCS_REQUEST = 3,
 	EHT_EPCS_RESPONSE = 4,
 	EHT_EPCS_TEARDOWN = 5,
+	EHT_LINK_RECONFIG_NOTIFY = 10,
+	EHT_LINK_RECONFIG_REQUEST = 11,
+	EHT_LINK_RECONFIG_RESPONSE = 12,
 };
 
 /**
@@ -708,6 +717,9 @@ struct action_frm_hdr {
  * @MGMT_ACTION_FTM_REQUEST: FTM request frame
  * @MGMT_ACTION_FTM_RESPONSE: FTM response frame
  * @MGMT_ACTION_FILS_DISCOVERY: FILS Discovery frame
+ * @MGMT_ACTION_EHT_LINK_RECONFIG_NOTIFY: Link reconfig notify frame
+ * @MGMT_ACTION_EHT_LINK_RECONFIG_REQUEST: Link reconfig request frame
+ * @MGMT_ACTION_EHT_LINK_RECONFIG_RESPONSE: Link reconfig response frame
  * @MGMT_MAX_FRAME_TYPE:         max. mgmt frame types
  */
 enum mgmt_frame_type {
@@ -848,6 +860,9 @@ enum mgmt_frame_type {
 	MGMT_ACTION_FTM_REQUEST,
 	MGMT_ACTION_FTM_RESPONSE,
 	MGMT_ACTION_FILS_DISCOVERY,
+	MGMT_ACTION_EHT_LINK_RECONFIG_NOTIFY,
+	MGMT_ACTION_EHT_LINK_RECONFIG_REQUEST,
+	MGMT_ACTION_EHT_LINK_RECONFIG_RESPONSE,
 	MGMT_MAX_FRAME_TYPE,
 };
 
@@ -913,6 +928,20 @@ struct mgmt_rx_event_ext_params {
 	} u;
 };
 
+/**
+ * enum mlo_vdev_pause_type - pause type
+ * @MLO_VDEV_PAUSE_TYPE_UNKNOWN: invalid type
+ * @MLO_VDEV_PAUSE_TYPE_MLO_LINK: pause by qos null pm = 1 to ap
+ * @MLO_VDEV_PAUSE_TYPE_TX: pause tx without qos null
+ * @MLO_VDEV_PAUSE_TYPE_TX_DATA: pause data frame without qos null
+ */
+enum mlo_vdev_pause_type {
+	MLO_VDEV_PAUSE_TYPE_UNKNOWN = 0,
+	MLO_VDEV_PAUSE_TYPE_MLO_LINK = 1,
+	MLO_VDEV_PAUSE_TYPE_TX = 2,
+	MLO_VDEV_PAUSE_TYPE_TX_DATA = 3,
+};
+
 #ifdef WLAN_FEATURE_11BE_MLO
 #define CU_VDEV_MAP_MASK 0xFFFF
 /*
@@ -958,12 +987,47 @@ struct mlo_bcast_t2lm_info {
  * struct mlo_vdev_pause - ML vdev pause info
  * @vdev_id: vdev id of vdev to be paused
  * @vdev_pause_duration: vdev pause duration
+ * @type: pause type
  */
 struct mlo_vdev_pause {
 	uint16_t vdev_id;
 	uint32_t vdev_pause_duration;
+	enum mlo_vdev_pause_type type;
 };
 #endif
+
+/**
+ * struct mlo_link_reconfig_param - MLO reconfig param
+ * @link_id: link id
+ * @link_addr: link addr
+ * @vdev_id: vdev id only in case of add link
+ * @bss: BSS pointer
+ */
+struct mlo_link_reconfig_param {
+	uint8_t link_id;
+	uint8_t link_addr[QDF_MAC_ADDR_SIZE];
+/** which vdev to repurpose on with del link_id if it's not 0xff **/
+	uint8_t vdev_id;
+	void *bss;
+};
+
+/**
+ * struct mlo_link_recfg_user_req_params - MLO reconfig user req param
+ * @vdev_id: vdev id on which user command triggered
+ * @mld_addr: mld address
+ * @add_link: add link array of structures
+ * @num_link_add_param: no of add link requested
+ * @del_link: delete link array of structures
+ * @num_link_del_param: no of delete link requested
+ */
+struct mlo_link_recfg_user_req_params {
+	uint8_t vdev_id;
+	uint8_t mld_addr[QDF_MAC_ADDR_SIZE];
+	struct mlo_link_reconfig_param add_link[MAX_LINK_RECFG_CMD_ALLOWED];
+	uint32_t num_link_add_param;
+	struct mlo_link_reconfig_param del_link[MAX_LINK_RECFG_CMD_ALLOWED];
+	uint32_t num_link_del_param;
+};
 
 /**
  * struct mgmt_rx_event_params - host mgmt header params

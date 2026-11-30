@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2012-2021 The Linux Foundation. All rights reserved.
- * Copyright (c) 2021-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -59,15 +59,16 @@
 #define WEIGHT_OF_DISALLOWED_CHANNELS 0
 
 #define MAX_MAC 2
+#define DEFAULT_MAC_ID 255
 
-#ifdef FEATURE_FIFTH_CONNECTION
+#if defined(FEATURE_SIXTH_CONNECTION)
+#define MAX_NUMBER_OF_CONC_CONNECTIONS 6
+#elif defined(FEATURE_FIFTH_CONNECTION)
 #define MAX_NUMBER_OF_CONC_CONNECTIONS 5
-#else
-#ifdef FEATURE_FOURTH_CONNECTION
+#elif defined(FEATURE_FOURTH_CONNECTION)
 #define MAX_NUMBER_OF_CONC_CONNECTIONS 4
 #else
 #define MAX_NUMBER_OF_CONC_CONNECTIONS 3
-#endif
 #endif
 
 #ifdef WLAN_FEATURE_11BE_MLO
@@ -144,6 +145,7 @@ enum sap_csa_reason_code {
  * ml_nlink_update_disallow_modes again.
  * @link_ctrl_f_dont_reschedule_workqueue: don't reschedule force scc workqueue
  * after set link response
+ * @link_ctrl_f_link_recfg: link recfg set link. It will not be serialized
  */
 enum link_control_flags {
 	link_ctrl_f_overwrite_active_bitmap =   1 << 0,
@@ -153,6 +155,7 @@ enum link_control_flags {
 	link_ctrl_f_sync_set_link =             1 << 4,
 	link_ctrl_f_dont_update_disallow_bitmap = 1 << 5,
 	link_ctrl_f_dont_reschedule_workqueue = 1 << 6,
+	link_ctrl_f_link_recfg =                1 << 7,
 };
 
 /* Define the max number of consecutive re-evaluate number. usually, we have
@@ -516,6 +519,7 @@ enum policy_mgr_mac_use {
  * 2.4 GHz channels.
  * @PM_SCC_ON_5G_HIGH_CH_24G: SCC channels on 5G high frequencies followed by
  * 2.4 GHz channels.
+ * @PM_SCC_STA_ON_24_OR_5: SCC on STA 2 GHz or 5  GHz
  *
  * @PM_MAX_PCL_TYPE: Max place holder
  *
@@ -576,6 +580,7 @@ enum policy_mgr_pcl_type {
 	PM_SCC_ON_5G_HIGH_MCC_ON_5G_LOW,
 	PM_SCC_ON_5G_LOW_CH_24G,
 	PM_SCC_ON_5G_HIGH_CH_24G,
+	PM_SCC_STA_ON_24_OR_5,
 
 	PM_MAX_PCL_TYPE
 };
@@ -1277,7 +1282,9 @@ enum policy_mgr_two_connection_mode {
  * @PM_STA_STA_5_HIGH_MCC_SAP_5_LOW_SBS : First STA on high 5 GHZ & Second STA
  * on high 5 GHZ MCC on mac0 and SAP on low 5 GHZ on mac1 doing SBS
  * @PM_STA_24_STA_5_MCC_SAP_5_HIGH_SBS: MLO STA 2+5/6 GHz, SAP on 5/6 GHz
- * high band, the current hw mode is SBS.
+ * high band, the current hw mode is SBS
+ * @PM_STA_SAP_5_HIGH_SAP_5_LOW_SBS: First SAP on high 5 GHZ & STA on high
+ * 5 GHZ SCC/MCC on mac 0 and second SAP on low 5GHz on mac 1 doing SBS.
  * @PM_MCC_SCC_5G_LOW_PLUS_5_HIGH_SBS: Any 2 link on low 5 GHZ mac
  * and one link on high 5 GHZ freq doing SBS
  * @PM_STA_24_SAP_5_LOW_MCC_STA_5_HIGH_SBS : First STA on 2.4 GHZ & SAP on low
@@ -1291,7 +1298,9 @@ enum policy_mgr_two_connection_mode {
  * @PM_STA_STA_5_LOW_MCC_SAP_5_HIGH_SBS : First STA on high 5 GHZ & Second STA
  * on high 5 GHZ MCC on mac0 and SAP on low 5 GHZ on mac1 doing SBS
  * @PM_STA_24_STA_5_MCC_SAP_5_LOW_SBS: MLO STA 2+5/6 GHz, SAP on 5/6 GHz
- * low band, the current hw mode is SBS.
+ * low band, the current hw mode is SBS
+ * @PM_STA_SAP_5_LOW_SAP_5_HIGH_SBS: First SAP on low 5 GHZ & STA on low 5 GHZ
+ * SCC/MCC on mac0 and second SAP on high 5 GHZ on mac1 doing SBS.
  * @PM_24_5_PLUS_5_LOW_N_HIGH_SHARE_SBS:
  * @PM_SAP_24_STA_5_STA_5_LOW_N_HIGH_SHARE_SBS: The 2.4 GHZ SAP creating MCC/SCC
  * with STA of low 5 GHZ or high 5 GHZ (dynamic SBS) on mac 0 and one STA on
@@ -1384,6 +1393,8 @@ enum policy_mgr_three_connection_mode {
 		PM_MCC_SCC_5G_HIGH_PLUS_5_LOW_SBS,
 	PM_STA_24_STA_5_MCC_SAP_5_HIGH_SBS =
 		PM_MCC_SCC_5G_HIGH_PLUS_5_LOW_SBS,
+	PM_STA_SAP_5_HIGH_SAP_5_LOW_SBS =
+		PM_MCC_SCC_5G_HIGH_PLUS_5_LOW_SBS,
 	PM_MCC_SCC_5G_LOW_PLUS_5_HIGH_SBS,
 	PM_STA_24_SAP_5_LOW_MCC_STA_5_HIGH_SBS =
 		PM_MCC_SCC_5G_LOW_PLUS_5_HIGH_SBS,
@@ -1396,6 +1407,8 @@ enum policy_mgr_three_connection_mode {
 	PM_STA_STA_5_LOW_MCC_SAP_5_HIGH_SBS =
 		PM_MCC_SCC_5G_LOW_PLUS_5_HIGH_SBS,
 	PM_STA_24_STA_5_MCC_SAP_5_LOW_SBS =
+		PM_MCC_SCC_5G_LOW_PLUS_5_HIGH_SBS,
+	PM_STA_SAP_5_LOW_SAP_5_HIGH_SBS =
 		PM_MCC_SCC_5G_LOW_PLUS_5_HIGH_SBS,
 	PM_24_5_PLUS_5_LOW_N_HIGH_SHARE_SBS,
 	PM_SAP_24_STA_5_STA_5_LOW_N_HIGH_SHARE_SBS =
@@ -1427,6 +1440,14 @@ enum policy_mgr_three_connection_mode {
  * @PM_NAN_DISC_STA_STA_P2P_5_SCC_MCC_DBS: NAN on 2GHz and ML-STA & P2P on 5GHz
  * @PM_NAN_DISC_24_NDI_STA_STA_SCC_MCC_DBS : NAN on 2GHz, NDI on 2GHz/5GHz
  * and both STA SCC or MCC on 2GHz/5GHz,
+ * @PM_SAP_SAP_24G_SAP_SAP_5G_DBS: AP+AP on 2 GHz, AP+AP on 5 GHz
+ * @PM_SAP_SAP_SAP_24G_SAP_5G_DBS: AP+AP+AP on 2 GHz, AP on 5 GHz
+ * @PM_SAP_SAP_SAP_5G_SAP_24G_DBS: AP+AP+AP on 5 GHz, AP on 2 GHz
+ * @PM_SAP_SAP_5G_SAP_SAP_5G_SBS: AP+AP on 5 GHz high, AP+AP on 5 GHz low
+ * @PM_SAP_SAP_SAP_5G_LOW_SAP_5G_HIGH_SBS: AP+AP+AP on 5 GHz low,
+ *					   AP on 5 GHz high
+ * @PM_SAP_SAP_SAP_5G_HIGH_SAP_5G_LOW_SBS: AP+AP+AP on 5 GHz high,
+ *					   AP on 5 GHz low
  * @PM_MAX_FOUR_CONNECTION_MODE: Maximum enumeration
  */
 enum policy_mgr_four_connection_mode {
@@ -1444,7 +1465,37 @@ enum policy_mgr_four_connection_mode {
 
 	/* NAN disc + NDI + ML-STA */
 	PM_NAN_DISC_24_NDI_STA_STA_SCC_MCC_DBS,
+
+	/* 4 SAP */
+	PM_SAP_SAP_24G_SAP_SAP_5G_DBS,
+	PM_SAP_SAP_SAP_24G_SAP_5G_DBS,
+	PM_SAP_SAP_SAP_5G_SAP_24G_DBS,
+	PM_SAP_SAP_5G_SAP_SAP_5G_SBS,
+	PM_SAP_SAP_SAP_5G_LOW_SAP_5G_HIGH_SBS,
+	PM_SAP_SAP_SAP_5G_HIGH_SAP_5G_LOW_SBS,
+
 	PM_MAX_FOUR_CONNECTION_MODE,
+};
+
+/**
+ * enum policy_mgr_five_connection_mode - Combination of first five
+ * connection type, concurrency state, band used.
+ * @PM_SAP_SAP_SAP_24G_SAP_SAP_5G_DBS: AP+AP+AP on 2 GHz, AP+AP on 5 GHz
+ * @PM_SAP_SAP_SAP_5G_SAP_SAP_24G_DBS: AP+AP+AP on 5 GHz, AP+AP on 2 GHz
+ * @PM_SAP_SAP_SAP_5G_LOW_SAP_SAP_5G_HIGH_SBS: AP+AP+AP on 5 GHz low,
+ * AP+AP on 5 GHz high
+ * @PM_SAP_SAP_SAP_5G_HIGH_SAP_SAP_5G_LOW_SBS: AP+AP+AP on 5 GHz high,
+ * AP+AP on 5 GHz low
+ * @PM_MAX_FIVE_CONNECTION_MODE: Maximum enumeration
+ */
+enum policy_mgr_five_connection_mode {
+	/* 5 SAP */
+	PM_SAP_SAP_SAP_24G_SAP_SAP_5G_DBS,
+	PM_SAP_SAP_SAP_5G_SAP_SAP_24G_DBS,
+	PM_SAP_SAP_SAP_5G_LOW_SAP_SAP_5G_HIGH_SBS,
+	PM_SAP_SAP_SAP_5G_HIGH_SAP_SAP_5G_LOW_SBS,
+
+	PM_MAX_FIVE_CONNECTION_MODE,
 };
 
 /**
@@ -1795,11 +1846,13 @@ struct policy_mgr_hw_mode_params {
  * @scan_config: Scan configuration
  * @fw_mode_config: FW mode configuration
  * @set_dual_mac_cb: Callback function to be executed on response to the command
+ * @vdev_id: vdev id to serialize the mac config cmd
  */
 struct policy_mgr_dual_mac_config {
 	uint32_t scan_config;
 	uint32_t fw_mode_config;
 	dual_mac_cb set_dual_mac_cb;
+	uint8_t vdev_id;
 };
 
 /**
@@ -1973,11 +2026,11 @@ enum policy_mgr_pri_id {
 
 /**
  * struct policy_mgr_user_cfg - Policy manager user config variables
- * @enable2x2: 2x2 chain mask user config
+ * @enable_mimo: user config siso/mimo chains
  * @sub_20_mhz_enabled: Is 5 or 10 Mhz enabled
  */
 struct policy_mgr_user_cfg {
-	bool enable2x2;
+	uint8_t enable_mimo;
 	bool sub_20_mhz_enabled;
 };
 
